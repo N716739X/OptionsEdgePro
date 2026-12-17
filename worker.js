@@ -140,6 +140,10 @@ async function initDB(db) {
   await db.prepare(
     "CREATE TABLE IF NOT EXISTS user_mr_signals (user_id TEXT NOT NULL, ticker TEXT NOT NULL, signal TEXT, mr_value REAL, interval TEXT, source TEXT DEFAULT 'webhook', updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, ticker))"
   ).run();
+  // Last good CC / Synth / MSL scores. Created here so a deploy needs no manual migration.
+  await db.prepare(
+    "CREATE TABLE IF NOT EXISTS score_cache (ticker TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)"
+  ).run();
 }
 
 function json(data, status = 200) {
@@ -1021,6 +1025,16 @@ function isMonthlyOpex(dateStr) {
   return isThirdFriday(y + '-' + m + '-' + dd);
 }
 
+// Income CSP/CC duration. A 3rd-Friday monthly (including MarketData's Thursday
+// settlement date) passes at 27–50 DTE, the same grace findBestExpiry uses.
+// Weeklies stay on the strict 30–45 window, so 29 DTE fails unless it is monthly OPEX.
+export function incomeDtePass(dte, expiry) {
+  if (dte == null || !Number.isFinite(Number(dte))) return null;
+  const n = Number(dte);
+  if (expiry && isMonthlyOpex(expiry)) return n >= 27 && n <= 50;
+  return n >= 30 && n <= 45;
+}
+
 // For the standard 30–45 DTE income window (or an explicit preferMonthly), a 3rd-Friday
 // monthly gets a 27–50 DTE grace window and beats a non-monthly weekly inside 30–45.
 // That keeps a 29-DTE monthly OPEX ahead of a 36-DTE weekly.
@@ -1078,6 +1092,47 @@ function badgeInfo(score, total, isScored) {
   if (pct >= 75) return { cls: 'badge-ideal', txt: 'IDEAL \u00b7 ' + score + '/' + total };
   if (pct >= 40) return { cls: 'badge-watch', txt: 'WATCH \u00b7 ' + score + '/' + total };
   return { cls: 'badge-notready', txt: 'WAIT \u00b7 ' + score + '/' + total };
+}
+
+// Structure is "ready" at the same 70% the dashboard uses for an Ideal badge.
+export const MR_STRONG_PCT = 0.70;
+
+// Fold a live MR reading into a structure-only score.
+// direction 'bull' passes at MR <= -2 (CSP, synthetic long, MSL).
+// direction 'call' passes at MR >= +2 (covered call).
+// No reading keeps the structure-only total and the CONFIRM MR action.
+export function liveMrScore({ structureScore, structureTotal, mr, direction }) {
+  const passes = Math.max(0, Number(structureScore) || 0);
+  const base = Math.max(0, Number(structureTotal) || 0);
+  const n = finiteMr(mr);
+  const structureStrong = base > 0 && passes / base >= MR_STRONG_PCT;
+  if (n == null) {
+    return {
+      score: passes,
+      total: base,
+      grade: scoreToGrade(passes, base),
+      action: 'CONFIRM MR',
+      mrPass: null,
+      hasMr: false,
+      structureStrong,
+    };
+  }
+  const mrPass = direction === 'call' ? n >= 2 : n <= -2;
+  const score = passes + (mrPass ? 1 : 0);
+  const total = base + 1;
+  let action = null;
+  if (structureStrong && mrPass) action = 'ENTRY READY';
+  else if (structureStrong && !mrPass) action = 'WAIT FOR MR';
+  return {
+    score, total, grade: scoreToGrade(score, total),
+    action, mrPass, hasMr: true, structureStrong,
+  };
+}
+
+function countTrue(flags) {
+  let n = 0;
+  for (const f of flags) if (f === true) n++;
+  return n;
 }
 
 // ── Pure helpers shared with the analyzers (keep the frontend copies in sync) ──
@@ -1362,8 +1417,20 @@ export function toLiveModeUrl(rawUrl) {
   return u.toString();
 }
 
-// mode=cached is 1 credit for the whole chain. 200 and 203 are hits.
-// 204 (nothing cached) and 402/403 (plan can't use cached mode) retry once live.
+// A cached miss falls through to a live chain. Cap strikes on that live call only,
+// so an uncached LEAPS chain cannot bill hundreds of credits. Side-filtered chains
+// keep 40 strikes; a combined chain (no side) keeps 30. An existing strikeLimit wins.
+export function liveFallbackUrl(rawUrl) {
+  const u = new URL(toLiveModeUrl(rawUrl));
+  if (!u.searchParams.has('strikeLimit')) {
+    const side = (u.searchParams.get('side') || '').trim();
+    u.searchParams.set('strikeLimit', side ? '40' : '30');
+  }
+  return u.toString();
+}
+
+// mode=cached is 1 credit for the whole chain. 200 and 203 are hits — no strikeLimit.
+// 204 (nothing cached) and 402/403 (plan can't use cached mode) retry once live, capped.
 export async function resolveChainFetch(url, get) {
   if (!isOptionChainUrl(url)) {
     const one = await get(url);
@@ -1382,7 +1449,7 @@ export async function resolveChainFetch(url, get) {
     return Object.assign({}, first, { chainMode: 'cached', url: cachedUrl });
   }
   if (first.status === 204 || first.status === 402 || first.status === 403) {
-    const liveUrl = toLiveModeUrl(url);
+    const liveUrl = liveFallbackUrl(url);
     const second = await get(liveUrl);
     return Object.assign({}, second, { chainMode: 'live', url: liveUrl });
   }
@@ -1920,7 +1987,194 @@ async function computeIvRank(env, ticker, liveIv) {
   return resolveIvRankSource(ticker, liveIv, acc);
 }
 
-async function scoreTicker(ticker, env, mrRecord) {
+// One combined chain when CSP and CC share an expiry. Split into put + call.
+// Fall back to side=put / side=call only when the payload has no side array.
+async function loadNearTermChains(fetchChain, ticker, token, bestExpiry, ccExpiry) {
+  const base = 'https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=';
+  const tok = '&token=' + token;
+  const fetchSide = async (exp, side) => {
+    try { return neutralOi(await fetchChain(base + exp + '&side=' + side + tok)); }
+    catch (e) { return null; }
+  };
+  let putChain = null, callChain = null;
+  if (bestExpiry && ccExpiry && bestExpiry === ccExpiry) {
+    let both = null;
+    try { both = await fetchChain(base + bestExpiry + tok); } catch (e) { both = null; }
+    const split = splitChainBySide(both);
+    if (split) {
+      putChain = neutralOi(split.put);
+      callChain = neutralOi(split.call);
+    } else {
+      putChain = await fetchSide(bestExpiry, 'put');
+      callChain = await fetchSide(ccExpiry, 'call');
+    }
+  } else {
+    if (bestExpiry) putChain = await fetchSide(bestExpiry, 'put');
+    if (ccExpiry) callChain = await fetchSide(ccExpiry, 'call');
+  }
+  return { putChain, callChain };
+}
+
+const SCORE_CACHE_DDL = 'CREATE TABLE IF NOT EXISTS score_cache (ticker TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)';
+
+async function ensureScoreCache(db) {
+  if (!db) return;
+  try { await db.prepare(SCORE_CACHE_DDL).run(); } catch (e) { /* table create is best-effort */ }
+}
+
+async function readScoreCache(env, ticker) {
+  if (!env || !env.DB) return null;
+  try {
+    await ensureScoreCache(env.DB);
+    const row = await env.DB.prepare('SELECT payload FROM score_cache WHERE ticker = ?').bind(ticker).first();
+    if (!row || !row.payload) return null;
+    return JSON.parse(row.payload);
+  } catch (e) { return null; }
+}
+
+function mergeScoreCachePayload(prev, next) {
+  const base = (prev && typeof prev === 'object') ? Object.assign({}, prev) : {};
+  if (!next) return base;
+  if (next.ccValid) {
+    base.cc = next.cc;
+    base.ccValid = true;
+    base.ccExpiry = next.ccExpiry;
+    base.ccDte = next.ccDte;
+    base.ccStrike = next.ccStrike;
+    base.ccPremium = next.ccPremium;
+    base.ccPremPct = next.ccPremPct;
+  }
+  if (next.synthValid) {
+    base.synth = next.synth;
+    base.synthValid = true;
+    if (next.leapsExpiry) base.leapsExpiry = next.leapsExpiry;
+  }
+  if (next.mslValid) {
+    base.msl = next.msl;
+    base.mslValid = true;
+    if (next.leapsExpiry) base.leapsExpiry = next.leapsExpiry;
+  }
+  if (next.ivRank != null) {
+    base.ivRank = next.ivRank;
+    base.ivRankSource = next.ivRankSource;
+    base.ivSamples = next.ivSamples;
+  }
+  if (next.chainScored) base.chainScored = true;
+  return base;
+}
+
+async function writeScoreCache(env, ticker, partial) {
+  if (!env || !env.DB || !partial) return;
+  try {
+    await ensureScoreCache(env.DB);
+    let prev = null;
+    try {
+      const row = await env.DB.prepare('SELECT payload FROM score_cache WHERE ticker = ?').bind(ticker).first();
+      if (row && row.payload) prev = JSON.parse(row.payload);
+    } catch (e) { prev = null; }
+    const merged = mergeScoreCachePayload(prev, partial);
+    await env.DB.prepare(
+      'INSERT OR REPLACE INTO score_cache (ticker, payload, updated_at) VALUES (?, ?, ?)'
+    ).bind(ticker, JSON.stringify(merged), Date.now()).run();
+  } catch (e) { /* cache write is best-effort */ }
+}
+
+function refreshCachedStrategy(part, kind, mr) {
+  if (!part) return part;
+  const n = finiteMr(mr);
+  if (kind === 'cc') {
+    const c2 = n == null ? null : n >= 2;
+    const flags = [part.c3, part.c4, part.c5, part.c6, part.c7];
+    const folded = liveMrScore({
+      structureScore: countTrue(flags),
+      structureTotal: part.c4 == null ? 4 : 5,
+      mr: n, direction: 'call',
+    });
+    return Object.assign({}, part, { c2, score: folded.score, total: folded.total, grade: folded.grade, action: folded.action });
+  }
+  if (kind === 'synth') {
+    const c1 = mrAtMost(n, -2);
+    const flags = [part.c3, part.c4, part.c7];
+    const folded = liveMrScore({
+      structureScore: countTrue(flags), structureTotal: 3, mr: n, direction: 'bull',
+    });
+    return Object.assign({}, part, {
+      c1, mr: n, chainScored: part.chainScored !== false,
+      score: folded.score, total: folded.total, grade: folded.grade, action: folded.action,
+    });
+  }
+  if (kind === 'msl') {
+    const c1 = mrAtMost(n, -2);
+    const hasC9 = part.c9 === true || part.c9 === false;
+    const flags = [part.c2, part.c3, part.c4, part.c5, part.c8].concat(hasC9 ? [part.c9] : []);
+    const folded = liveMrScore({
+      structureScore: countTrue(flags),
+      structureTotal: hasC9 ? 6 : 5,
+      mr: n, direction: 'bull',
+    });
+    const weighted = (c1 === true ? 2 : 0) + (part.c2 === true ? 2 : 0) + (part.c8 === true ? 2 : 0) +
+      (part.c3 === true ? 1 : 0) + (part.c5 === true ? 1 : 0) + (part.c4 === true ? 1 : 0) + (part.c9 === true ? 1 : 0);
+    const t1Pass = c1 === true && part.c2 === true && part.c8 === true && !part.oiHardReject;
+    return Object.assign({}, part, {
+      c1, mr: n, chainScored: true, weighted, t1Pass,
+      score: folded.score, total: folded.total, grade: folded.grade, action: folded.action,
+    });
+  }
+  return part;
+}
+
+function cachedCcUsable(cached) {
+  if (!cached || cached.ccValid === false || !cached.cc) return false;
+  return cached.ccStrike != null || cached.ccPremium != null || cached.cc.c5 != null || cached.cc.c6 != null;
+}
+
+// Fill CC / Synth / MSL from a score_cache row when this cycle's chains failed.
+// MR criteria are recomputed from the live reading so a stale cache doesn't keep yesterday's timing.
+export function backfillFromScoreCache(live, cached, mr) {
+  if (!live || !cached) return live;
+  const n = finiteMr(mr && typeof mr === 'object' && Object.prototype.hasOwnProperty.call(mr, 'value') ? mr.value : mr);
+  const out = Object.assign({}, live, {
+    cc: live.cc ? Object.assign({}, live.cc) : live.cc,
+    synth: live.synth ? Object.assign({}, live.synth) : live.synth,
+    msl: live.msl ? Object.assign({}, live.msl) : live.msl,
+  });
+  let filled = false;
+  const ccBlank = out.ccStrike == null && out.ccPremium == null && (!out.cc || (out.cc.c5 == null && out.cc.c6 == null));
+  const ccMissing = out.ccChainOk === false || (out.ccChainOk == null && ccBlank);
+  if (ccMissing && cachedCcUsable(cached)) {
+    out.cc = refreshCachedStrategy(cached.cc, 'cc', n);
+    if (cached.ccExpiry != null) out.ccExpiry = cached.ccExpiry;
+    if (cached.ccDte != null) out.ccDte = cached.ccDte;
+    if (cached.ccStrike != null) out.ccStrike = cached.ccStrike;
+    if (cached.ccPremium != null) out.ccPremium = cached.ccPremium;
+    if (cached.ccPremPct != null) out.ccPremPct = cached.ccPremPct;
+    out.ccFromCache = true;
+    filled = true;
+  }
+  if ((!out.synth || !out.synth.chainScored) && cached.synth && cached.synth.chainScored) {
+    out.synth = refreshCachedStrategy(cached.synth, 'synth', n);
+    out.synthFromCache = true;
+    if (cached.leapsExpiry && !out.mslExpiry) out.mslExpiry = cached.leapsExpiry;
+    filled = true;
+  }
+  if ((!out.msl || !out.msl.chainScored) && cached.msl && cached.msl.chainScored) {
+    out.msl = refreshCachedStrategy(cached.msl, 'msl', n);
+    if (cached.leapsExpiry) out.mslExpiry = cached.leapsExpiry;
+    out.mslFromCache = true;
+    filled = true;
+  }
+  if (filled) {
+    out.staleChains = true;
+    if (out.ivRank == null && cached.ivRank != null) {
+      out.ivRank = cached.ivRank;
+      if (cached.ivRankSource) out.ivRankSource = cached.ivRankSource;
+    }
+    out.chainScored = !!(out.synth && out.synth.chainScored && out.msl && out.msl.chainScored);
+  }
+  return out;
+}
+
+export async function scoreTicker(ticker, env, mrRecord) {
   const dataSources = { quote: 'marketdata', candles: 'none', earnings: 'none', chainMode: 'cached' };
   // Same cache + chain mode=cached path as the module helper, plus telemetry for this ticker.
   async function cachedFetch(url) {
@@ -1960,9 +2214,11 @@ async function scoreTicker(ticker, env, mrRecord) {
   const rawExpirations = (expData && expData.expirations) || [];
   const expirations = normalizeExpirations(rawExpirations);
 
-  // CSP income trade: 30–45 DTE only (Laura OG, mirror of the MM45 call rule)
+  // CSP and CC share the 30–45 income window (25–45 fallback). When those expiries
+  // match, one combined chain covers both sides.
   let bestExpiry = findBestExpiry(expirations, 30, 45);
   if (!bestExpiry) bestExpiry = findBestExpiry(expirations, 25, 45);
+  let ccExpiry = findBestExpiry(expirations, 30, 45) || findBestExpiry(expirations, 25, 45);
 
   const dte = bestExpiry ? dteFromStr(bestExpiry) : null;
 
@@ -1977,13 +2233,12 @@ async function scoreTicker(ticker, env, mrRecord) {
 
   const earningsRisk = (bestExpiry && nextEarnings) ? (nextEarnings < bestExpiry) : null;
   let bestPremium = null, bestStrike = null, bestDelta = null, ivRank = null, todayAtmIv = null;
+  const near = await loadNearTermChains(cachedFetch, ticker, env && env.MD_TOKEN, bestExpiry, ccExpiry);
+  const putChain = near.putChain;
+  const callChain = near.callChain;
 
-  if (bestExpiry) {
+  if (putChain) {
     try {
-      const putChain = neutralOi(await cachedFetch(
-        'https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + bestExpiry + '&side=put&token=' + env.MD_TOKEN
-      ));
-
       // ~30–45 DTE ATM IV — the live input to Barchart-seeded IV Rank (computeIvRank).
       todayAtmIv = atmIvFromChain(putChain, price);
       // Cross-strike proxy, used only when this ticker has no Barchart seed and no accumulated range.
@@ -2048,28 +2303,22 @@ async function scoreTicker(ticker, env, mrRecord) {
 
   // ── Covered Call: score off the actual CALL chain + its own 30–45 expiry (matches the CC analyzer) ──
   // Laura OG income-call rules: 4H chart, +2 MR, 30–45 DTE, sell an OTM call (~8% OTM target).
-  let ccExpiry = findBestExpiry(expirations, 30, 45) || findBestExpiry(expirations, 25, 45);
   let ccDte = ccExpiry ? dteFromStr(ccExpiry) : null;
   let ccEarnRisk = (ccExpiry && nextEarnings) ? (nextEarnings < ccExpiry) : null;
   let ccStrike = null, ccDelta = null, ccPremium = null;
-  if (ccExpiry) {
+  if (callChain && callChain.strike) {
     try {
-      const callChain = neutralOi(await cachedFetch(
-        'https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + ccExpiry + '&side=call&token=' + env.MD_TOKEN
-      ));
-      if (callChain?.strike) {
-        // Laura OG (MM13): sell at overhead resistance (~9% OTM), taking whatever
-        // delta comes with it. Anchor on % OTM with a wide delta band so high-IV
-        // names aren't pushed far OTM by a tight delta cap.
-        const targetOTM = price * 1.09; // ~9% OTM (resistance proxy)
-        let bd = Infinity;
-        for (let i = 0; i < callChain.strike.length; i++) {
-          const dl = callChain.delta ? callChain.delta[i] : null;
-          if (dl === null) continue;
-          if (dl < 0.10 || dl > 0.55) continue; // wide band — resistance strike, not a delta target
-          const dif = Math.abs(callChain.strike[i] - targetOTM);
-          if (dif < bd) { bd = dif; ccStrike = callChain.strike[i]; ccDelta = dl; ccPremium = callChain.mid ? callChain.mid[i] : null; }
-        }
+      // Laura OG (MM13): sell at overhead resistance (~9% OTM), taking whatever
+      // delta comes with it. Anchor on % OTM with a wide delta band so high-IV
+      // names aren't pushed far OTM by a tight delta cap.
+      const targetOTM = price * 1.09; // ~9% OTM (resistance proxy)
+      let bd = Infinity;
+      for (let i = 0; i < callChain.strike.length; i++) {
+        const dl = callChain.delta ? callChain.delta[i] : null;
+        if (dl === null) continue;
+        if (dl < 0.10 || dl > 0.55) continue; // wide band — resistance strike, not a delta target
+        const dif = Math.abs(callChain.strike[i] - targetOTM);
+        if (dif < bd) { bd = dif; ccStrike = callChain.strike[i]; ccDelta = dl; ccPremium = callChain.mid ? callChain.mid[i] : null; }
       }
     } catch (e) { /* options unavailable */ }
   }
@@ -2084,8 +2333,13 @@ async function scoreTicker(ticker, env, mrRecord) {
   const put_c4 = earningsRisk === null ? null : !earningsRisk;
   const put_c5 = premPct !== null ? premPct > 2 : null;
   const put_c6 = deltaOk;
-  const put_c7 = dte !== null ? (dte >= 30 && dte <= 45) : null;
-  const putScore = [put_c2, put_c3, put_c4, put_c5, put_c6, put_c7].filter(x => x === true).length;
+  const put_c7 = incomeDtePass(dte, bestExpiry);
+  const putStructFlags = [put_c3, put_c4, put_c5, put_c6, put_c7];
+  const putFold = liveMrScore({
+    structureScore: countTrue(putStructFlags),
+    structureTotal: put_c4 == null ? 4 : 5,
+    mr: meanRev, direction: 'bull',
+  });
 
   const cc_c1 = null; // IV Rank is not one of the CC analyzer's 6 criteria
   const cc_c2 = meanRev != null ? meanRev >= 2 : null; // Laura OG: +2 MR (Deeply Overbought), 4H
@@ -2093,8 +2347,13 @@ async function scoreTicker(ticker, env, mrRecord) {
   const cc_c4 = ccEarnRisk === null ? null : !ccEarnRisk;
   const cc_c5 = ccPremPct !== null ? ccPremPct >= 2 : null; // premium from the CALL we'd sell
   const cc_c6 = ccOtmOk;                                    // strike 5–15% OTM (targets 8%)
-  const cc_c7 = ccDte !== null ? (ccDte >= 30 && ccDte <= 45) : null;
-  const ccScore = [cc_c2, cc_c3, cc_c4, cc_c5, cc_c6, cc_c7].filter(x => x === true).length;
+  const cc_c7 = incomeDtePass(ccDte, ccExpiry);
+  const ccStructFlags = [cc_c3, cc_c4, cc_c5, cc_c6, cc_c7];
+  const ccFold = liveMrScore({
+    structureScore: countTrue(ccStructFlags),
+    structureTotal: cc_c4 == null ? 4 : 5,
+    mr: meanRev, direction: 'call',
+  });
 
   // ── Synth + MSL: LEAPS-chain scoring, server-side (replaces the old client phase-3) ──
   // Fetch the farthest LEAPS chain once and score both strategies from it, so the
@@ -2134,33 +2393,83 @@ async function scoreTicker(ticker, env, mrRecord) {
     ivRankSource = seededIv.source;
     ivSamples = seededIv.samples || 0;
   }
-  const chainScored = synthCh.chainScored && mslCh.chainScored;
+  const chainScored = !!(synthCh.chainScored && mslCh.chainScored);
 
-  const synthScore = synthCh.score !== null ? synthCh.score : [synthCh.c1, synthCh.c3, synthCh.c4, synthCh.c7].filter(x => x === true).length;
-  const mslScore   = mslCh.score   !== null ? mslCh.score   : [mslCh.c1, mslCh.c2, mslCh.c3, mslCh.c4, mslCh.c5, mslCh.c8, mslCh.c9].filter(x => x === true).length;
+  const synthFlags = [synthCh.c3, synthCh.c4, synthCh.c7];
+  const synthFold = liveMrScore({
+    structureScore: countTrue(synthFlags), structureTotal: 3, mr: meanRev, direction: 'bull',
+  });
+  const mslHasC9 = mslCh.c9 === true || mslCh.c9 === false;
+  const mslFlags = [mslCh.c2, mslCh.c3, mslCh.c4, mslCh.c5, mslCh.c8].concat(mslHasC9 ? [mslCh.c9] : []);
+  const mslFold = liveMrScore({
+    structureScore: countTrue(mslFlags),
+    structureTotal: mslHasC9 ? 6 : 5,
+    mr: meanRev, direction: 'bull',
+  });
+  // Structure badge stays Ideal/Watch/Wait. `action` is the MR pill: ENTRY READY,
+  // WAIT FOR MR, or CONFIRM MR when no webhook/manual reading exists yet.
+  const putBadge = badgeInfo(countTrue(putStructFlags), putFold.hasMr ? (put_c4 == null ? 4 : 5) : putFold.total, true);
+  const ccBadge = badgeInfo(countTrue(ccStructFlags), ccFold.hasMr ? (cc_c4 == null ? 4 : 5) : ccFold.total, true);
+  const synthBadge = badgeInfo(countTrue(synthFlags), 3, false);
+  const mslBadge = badgeInfo(countTrue(mslFlags), mslHasC9 ? 6 : 5, false);
 
-  // Build response — grades + badge info + display data
-  const putBadge = badgeInfo(putScore, 6, true);
-  const ccBadge = badgeInfo(ccScore, 6, true);
-  const synthBadge = badgeInfo(synthScore, 4, false);
-  const mslBadge = badgeInfo(mslScore, 7, false);
+  const ccLive = !!(callChain && Array.isArray(callChain.strike) && callChain.strike.length);
+  const synthLive = !!synthCh.chainScored;
+  const mslLive = !!mslCh.chainScored;
 
-  return {
+  let result = {
     ticker,
     price, change, changePct, week52H, week52L, meanRev, weeklyMeanRev, ethMr, sma200,
     ivRank, ivRankSource, ivSamples, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
     atrSeries, chainScored, mslExpiry: leapsExpiry, expirations: rawExpirations, dataSources,
+    ccChainOk: ccLive,
     // Covered-call-specific display data (its own expiry/strike/premium from the call chain)
     ccExpiry, ccDte, ccStrike, ccPremium, ccPremPct,
-    put:   { score: putScore, total: 6, grade: scoreToGrade(putScore, 6), badge: putBadge, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7 },
-    cc:    { score: ccScore, total: 6, grade: scoreToGrade(ccScore, 6), badge: ccBadge, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
-    synth: { score: synthScore, total: 4, grade: scoreToGrade(synthScore, 4), badge: synthBadge, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
+    put:   { score: putFold.score, total: putFold.total, grade: putFold.grade, badge: putBadge, action: putFold.action, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7 },
+    cc:    { score: ccFold.score, total: ccFold.total, grade: ccFold.grade, badge: ccBadge, action: ccFold.action, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
+    synth: { score: synthFold.score, total: synthFold.total, grade: synthFold.grade, badge: synthBadge, action: synthFold.action, chainScored: synthLive, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
              c1: synthCh.c1, c2: synthCh.c2, c3: synthCh.c3, c4: synthCh.c4, c5: synthCh.c5, c6: synthCh.c6, c7: synthCh.c7 },
-    msl:   { score: mslScore, total: 7, grade: scoreToGrade(mslScore, 7), badge: mslBadge, weighted: mslCh.weighted, t1Pass: mslCh.t1Pass,
+    msl:   { score: mslFold.score, total: mslFold.total, grade: mslFold.grade, badge: mslBadge, action: mslFold.action, chainScored: mslLive, weighted: mslCh.weighted, t1Pass: mslCh.t1Pass,
              mr: mslCh.mr, callRatio: mslCh.callRatio, netDebitPct: mslCh.netDebitPct, riskRatio: mslCh.riskRatio, riskVsStockPct: mslCh.riskVsStockPct, expiry: mslCh.expiry,
              threeXFail: mslCh.threeXFail, target3x: mslCh.target3x, move3xPct: mslCh.move3xPct,
              c1: mslCh.c1, c2: mslCh.c2, c3: mslCh.c3, c4: mslCh.c4, c5: mslCh.c5, c6: mslCh.c6, c7: mslCh.c7, c8: mslCh.c8, c9: mslCh.c9 },
   };
+
+  const ccPriced = ccStrike != null || ccPremium != null || cc_c5 != null || cc_c6 != null;
+  if ((ccPriced || synthLive || mslLive) && env && env.DB) {
+    const partial = {};
+    if (ccPriced) {
+      partial.cc = result.cc;
+      partial.ccValid = true;
+      partial.ccExpiry = result.ccExpiry;
+      partial.ccDte = result.ccDte;
+      partial.ccStrike = result.ccStrike;
+      partial.ccPremium = result.ccPremium;
+      partial.ccPremPct = result.ccPremPct;
+    }
+    if (synthLive) {
+      partial.synth = result.synth;
+      partial.synthValid = true;
+      partial.leapsExpiry = result.mslExpiry;
+    }
+    if (mslLive) {
+      partial.msl = result.msl;
+      partial.mslValid = true;
+      partial.leapsExpiry = result.mslExpiry;
+    }
+    if (result.ivRank != null) {
+      partial.ivRank = result.ivRank;
+      partial.ivRankSource = result.ivRankSource;
+      partial.ivSamples = result.ivSamples;
+    }
+    if (synthLive && mslLive) partial.chainScored = true;
+    await writeScoreCache(env, ticker, partial);
+  }
+  if ((!ccLive || !synthLive || !mslLive) && env && env.DB) {
+    const cached = await readScoreCache(env, ticker);
+    if (cached) result = backfillFromScoreCache(result, cached, mrRecord || meanRev);
+  }
+  return result;
 }
 
 // POST /api/scores — accepts { tickers: ["TSLA","NVDA"] }
@@ -2487,7 +2796,7 @@ async function handleScores(req, env) {
 
   // Score allowed tickers with bounded concurrency — each ticker makes several
   // upstream option-chain calls, so scoring all at once can trip the rate limit.
-  const results = await mapLimit(allowedTickers, 5, async (t) => {
+  const results = await mapLimit(allowedTickers, 3, async (t) => {
     try {
       return await scoreTicker(t, env, mrMap[t] || null);
     } catch (e) {

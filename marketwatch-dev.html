@@ -550,6 +550,8 @@ header {
 .badge-score   { background: var(--surface2); color: var(--text); border: 1px solid var(--border2); letter-spacing: 0; }
 .badge-stale   { background: rgba(255,255,255,0.06); color: var(--text-muted); border: 1px solid var(--border); }
 .badge-mr      { background: rgba(120,120,140,0.15); color: var(--text); border: 1px solid var(--border2); cursor: pointer; }
+.badge-entry   { background: rgba(0,255,204,0.18); color: var(--green); border: 1px solid var(--green); box-shadow: 0 0 10px rgba(0,255,204,0.35); }
+.badge-waitmr  { background: rgba(255,152,0,0.08); color: #c9a36a; border: 1px solid rgba(255,152,0,0.45); }
 
 /* CSP intent toggle (Income vs Accumulation) */
 .csp-intent-toggle { display:inline-flex; border:1px solid var(--border2); border-radius:6px; overflow:hidden; margin-left:auto; }
@@ -564,9 +566,12 @@ header {
   margin-bottom: 8px;
 }
 /* Pill columns evenly fill the row regardless of pill count */
+.criteria-row.criteria-3 { grid-template-columns: repeat(3, 1fr); }
+.criteria-row.criteria-4 { grid-template-columns: repeat(4, 1fr); }
 .criteria-row.criteria-5 { grid-template-columns: repeat(5, 1fr); }
 .criteria-row.criteria-6 { grid-template-columns: repeat(6, 1fr); }
 .criteria-row.criteria-7 { grid-template-columns: repeat(7, 1fr); }
+.criteria-row.criteria-8 { grid-template-columns: repeat(8, 1fr); }
 .mini-box {
   text-align: center;
   padding: 3px 2px;
@@ -1437,7 +1442,7 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
   box-shadow: 0 0 8px rgba(255,34,102,0.2);
 }
 /* ── IDEAL badge shimmer ── */
-.badge-ideal { animation: badge-shimmer 2.4s ease-in-out infinite; }
+.badge-ideal, .badge-entry { animation: badge-shimmer 2.4s ease-in-out infinite; }
 @keyframes badge-shimmer {
   0%,100% { box-shadow: 0 0 4px rgba(0,255,204,0.3); }
   50%     { box-shadow: 0 0 12px rgba(0,255,204,0.8), 0 0 20px rgba(0,255,204,0.3); }
@@ -1480,7 +1485,7 @@ body.matrix .card-ideal:hover {
 body.matrix .card-notrade:hover {
   box-shadow: 0 0 8px rgba(255,51,51,0.2);
 }
-body.matrix .badge-ideal {
+body.matrix .badge-ideal, body.matrix .badge-entry {
   animation: matrix-badge-shimmer 2.4s ease-in-out infinite;
 }
 @keyframes matrix-badge-shimmer {
@@ -1537,7 +1542,7 @@ body.dark .card-ideal {
 body.dark .card-ideal:hover {
   box-shadow: 0 0 12px rgba(76,175,80,0.3), 0 0 0 1px rgba(76,175,80,0.2);
 }
-body.dark .badge-ideal {
+body.dark .badge-ideal, body.dark .badge-entry {
   animation: none;
 }
 body.dark .col-card:hover {
@@ -1578,9 +1583,11 @@ body.light .card-notrade {
 body.light .card-notrade:hover {
   box-shadow: 0 2px 8px rgba(220,38,38,0.1);
 }
-body.light .badge-ideal {
+body.light .badge-ideal, body.light .badge-entry {
   animation: none;
 }
+body.light .badge-entry { color: #047857; box-shadow: none; }
+body.light .badge-waitmr { color: #9a3412; background: rgba(234,88,12,0.08); border-color: rgba(154,52,18,0.35); }
 body.light .col-card:hover {
   border-color: var(--accent);
   box-shadow: 0 2px 8px rgba(0,0,0,0.08);
@@ -1696,7 +1703,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 }
 @media (max-width: 640px) {
   .logo-text { font-size: 15px; }
-  .criteria-row, .criteria-row.criteria-5, .criteria-row.criteria-6, .criteria-row.criteria-7 {
+  .criteria-row, .criteria-row.criteria-3, .criteria-row.criteria-4, .criteria-row.criteria-5, .criteria-row.criteria-6, .criteria-row.criteria-7, .criteria-row.criteria-8 {
     grid-template-columns: repeat(3, 1fr);
   }
   .msl-grade-go, .msl-adj-form > button { width: 100%; }
@@ -1819,7 +1826,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   </div>
   <div class="header-right">
     <div class="clock-box"><span id="clock">--:--:--</span><select class="tz-select" id="tz-sel" onchange="updateClock()"><option value="ET">ET</option><option value="CT">CT</option><option value="MT">MT</option><option value="PT">PT</option></select></div>
-    <div class="market-status closed" id="mkt-status">CLOSED</div>
+    <div class="market-status closed" id="mkt-status">OPTIONS CLOSED</div>
     <button class="hbtn" onclick="toggleTheme()">◑ THEME</button>
     <button class="hbtn" onclick="openTickerModal()">⚙ TICKERS</button>
     <button class="hbtn" id="mr-setup-btn" onclick="openMrModal()" title="TradingView IA-Mean-Reversion webhook and manual readings">TV MR</button>
@@ -1850,7 +1857,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <ol>
     <li><strong>Dashboard signal.</strong> Scan the four columns. Every watchlist ticker is listed. Tap a card, or a ticker chip — it opens the strongest setup.</li>
     <li><strong>Analyzer setup.</strong> Strikes and expiry are filled in. Use Grade Mine or Roll / Adjust when you already hold the legs.</li>
-    <li><strong>Confirm MR on your chart.</strong> Grades ignore timing. Confirm −2 (buy) or +2 (sell calls) on your TradingView extended-hours chart before you trade.</li>
+    <li><strong>Live MR.</strong> A TradingView webhook or a manual reading scores the MR pill for you: <strong>ENTRY READY</strong> when the structure is strong and MR is at −2 (buy) or +2 (sell calls), <strong>WAIT FOR MR</strong> when the structure is ready but MR has not reached that threshold. With no webhook or manual value, the grade stays structure-only and the badge stays <strong>CONFIRM MR</strong>.</li>
   </ol>
   <div class="qs-legend">Tap a label to read it: <strong>MR</strong> mean reversion · <strong>IVR</strong> IV rank · <strong>I/E</strong> intrinsic/extrinsic · <strong>DTE</strong> days to expiry · <strong>delta</strong> assignment odds · <strong>3×</strong> reward test (strike + 4× net debit).</div>
 </div>
@@ -2730,7 +2737,7 @@ function updateClock() {
     el.className   = 'market-status open';
   } else {
     // Show next open countdown
-    el.textContent = 'CLOSED';
+    el.textContent = 'OPTIONS CLOSED';
     el.className   = 'market-status closed';
   }
 }
@@ -2766,7 +2773,7 @@ function updateRefreshInfo() {
   var el = document.getElementById('refresh-info');
   if (!el) return;
   if (!isMarketOpen()) {
-    el.textContent = 'Market closed — no auto-refresh';
+    el.textContent = 'Options closed — no auto-refresh';
     return;
   }
   var m = Math.floor(_refreshCountdown / 60);
@@ -3254,6 +3261,13 @@ function isMonthlyOpex(dateStr) {
   var m = ('0' + (d.getUTCMonth() + 1)).slice(-2);
   var dd = ('0' + d.getUTCDate()).slice(-2);
   return isThirdFriday(y + '-' + m + '-' + dd);
+}
+// Income CSP/CC duration. 3rd-Friday monthlies (and Thursday settlement dates) pass at 27–50 DTE.
+// Weeklies stay on the strict 30–45 check, so 29 DTE fails unless the expiry is monthly OPEX.
+function incomeDtePass(dte, expiry) {
+  if (dte === null || dte === undefined || isNaN(dte)) return null;
+  if (expiry && isMonthlyOpex(expiry)) return dte >= 27 && dte <= 50;
+  return dte >= 30 && dte <= 45;
 }
 // Standard 30–45 window (or preferMonthly) gives 3rd-Friday monthlies a 27–50 DTE
 // grace window so a 29-DTE monthly OPEX beats a 36-DTE weekly.
@@ -3904,11 +3918,33 @@ var MSL_RISK_NEARMISS = 55; // % of owning the stock
 function mslRiskNearMiss(d) {
   return d.msl_c2 === true && d.msl_c8 !== true && d.mslRiskVsStock != null && d.mslRiskVsStock <= MSL_RISK_NEARMISS;
 }
+function liveMrValue(d, strategy) {
+  if (!d) return null;
+  var mr = strategy === 'msl' ? (d.mslMR != null ? d.mslMR : d.meanRev)
+    : strategy === 'synth' ? (d.weeklyMeanRev != null ? d.weeklyMeanRev : d.meanRev)
+    : d.meanRev;
+  if (mr == null || mr === '' || !isFinite(Number(mr))) return null;
+  return Number(mr);
+}
+function mrCriterionPasses(mr, strategy) {
+  if (mr == null) return null;
+  return strategy === 'cc' ? mr >= 2 : mr <= -2;
+}
 function mslLetterGrade(d, phase) {
   if (d.mslWeighted == null) return '';
   var hasC9 = (d.msl_c9 === true || d.msl_c9 === false);
-  var structW = d.mslWeighted - (d.msl_c1 === true ? 2 : 0);
-  var g = scoreToGrade(structW, hasC9 ? 8 : 7, phase != null ? phase : 3);
+  var mr = liveMrValue(d, 'msl');
+  var hasMr = mr != null;
+  var mrPass = mrCriterionPasses(mr, 'msl');
+  var weighted = d.mslWeighted;
+  if (hasMr) {
+    var have = d.msl_c1 === true ? 2 : 0;
+    var want = mrPass === true ? 2 : 0;
+    weighted = weighted - have + want;
+  }
+  var structW = hasMr ? weighted : (weighted - (d.msl_c1 === true ? 2 : 0));
+  var maxW = hasMr ? (hasC9 ? 10 : 9) : (hasC9 ? 8 : 7);
+  var g = scoreToGrade(structW, maxW, phase != null ? phase : 3);
   if (d.msl_c2 !== true || d.msl_c8 !== true) {                         // a Tier-1 gate failed
     return capGrade(g, mslRiskNearMiss(d) ? 'C' : 'D');                 // barely-over risk → C, else D
   }
@@ -4137,13 +4173,19 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
 
   var totalCriteria = maxCriteriaFor(strategy);
 
-  // MR is NOT scored — it's the user's timing call (the app reads regular-hours data and can't see
-  // the ETH Mean-BT Laura/James use). Every strategy's criteria set includes an MR criterion, so
-  // ALWAYS drop it from the denominator (keeps /5·/5·/3·/5 and the criteria-row grid consistent),
-  // and drop it from the numerator only if it had been counting as a pass.
+  // A live TradingView or manual MR reading is scored. With no reading, the grade stays
+  // structure-only and the card keeps the CONFIRM MR badge.
+  var liveMr = liveMrValue(d, strategy);
+  var hasLiveMr = liveMr != null;
+  var mrPass = mrCriterionPasses(liveMr, strategy);
   var _mrCrit = strategy === 'msl' ? d.msl_c1 : strategy === 'put' ? d.put_c2 : strategy === 'cc' ? d.cc_c2 : d.synth_c1;
-  if (_mrCrit === true) score = Math.max(0, score - 1);
-  totalCriteria = Math.max(1, totalCriteria - 1);
+  if (hasLiveMr) {
+    if (_mrCrit === true && mrPass !== true) score = Math.max(0, score - 1);
+    if (_mrCrit !== true && mrPass === true) score += 1;
+  } else {
+    if (_mrCrit === true) score = Math.max(0, score - 1);
+    totalCriteria = Math.max(1, totalCriteria - 1);
+  }
 
   // Null-safety for the newer MSL premium%price criterion (c9): if the score source didn't provide
   // it (an older Worker not yet redeployed), don't count it in the denominator — the server's
@@ -4156,14 +4198,32 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
   var _earnCrit = strategy === 'put' ? d.put_c4 : strategy === 'cc' ? d.cc_c4 : undefined;
   if ((strategy === 'put' || strategy === 'cc') && _earnCrit == null) totalCriteria = Math.max(1, totalCriteria - 1);
 
-  // Has the user hand-confirmed MR on their ETH chart? (CC wants +2 top; the rest want −2 bottom)
-  var _mrDir = strategy === 'cc' ? 'top' : 'bottom';
-  var mrTag  = ethMrActive(ticker, _mrDir) ? '📡 MR' : (mrConfirmGet(ticker, _mrDir) ? 'MR ✓' : 'CONFIRM MR');
+  // Structure-only ratio drives Ideal/Watch/Wait. The MR action badge is separate.
+  var structScore = score;
+  var structTotal = totalCriteria;
+  if (hasLiveMr) {
+    if (mrPass === true) structScore = Math.max(0, score - 1);
+    structTotal = Math.max(0, totalCriteria - 1);
+  }
+  var structureStrong = structTotal > 0 && (structScore / structTotal) >= 0.70;
 
   // MSL structure-weighted score (credit & risk gates count double) — the ONE metric MSL uses for
   // the letter grade, the IDEAL/WATCH badge, and the column sort, so all three always agree.
   var _mslStructW    = (d.mslWeighted != null ? d.mslWeighted : 0) - (d.msl_c1 === true ? 2 : 0);
   var _mslStructWMax = _mslHasC9 ? 8 : 7;
+  var mslWeightedDisp = d.mslWeighted != null ? d.mslWeighted : 0;
+  if (strategy === 'msl' && hasLiveMr) {
+    var _haveW = d.msl_c1 === true ? 2 : 0;
+    var _wantW = mrPass === true ? 2 : 0;
+    mslWeightedDisp = mslWeightedDisp - _haveW + _wantW;
+    var _mslIdealW0 = _mslHasC9 ? 7 : 6;
+    structureStrong = d.msl_c2 === true && d.msl_c8 === true && _mslStructW >= _mslIdealW0 && d.msl3xFail !== true;
+  }
+  var mrTag = '';
+  var mrBadgeCls = 'badge-mr';
+  if (!hasLiveMr) { mrTag = 'CONFIRM MR'; mrBadgeCls = 'badge-mr'; }
+  else if (structureStrong && mrPass) { mrTag = 'ENTRY READY'; mrBadgeCls = 'badge-entry'; }
+  else if (structureStrong && !mrPass) { mrTag = 'WAIT FOR MR'; mrBadgeCls = 'badge-waitmr'; }
 
   // Grade — percentage-based, scales per-strategy max (structure only). MSL grades off its
   // weighted score (not a flat pass-count) so the letter can never contradict the sort/badge.
@@ -4186,8 +4246,10 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
 
   // Badge — separate pills. Low structure scores read WAIT on every strategy.
   var badgeCls, badgeTxt, badgeStale = false, badgeScore = true, badgeMr = true;
-  var pctScore = totalCriteria > 0 ? score / totalCriteria : 0;
-  var scoreLbl = (strategy === 'msl') ? (_mslStructW + '/' + _mslStructWMax) : (score + '/' + totalCriteria);
+  var pctScore = structTotal > 0 ? structScore / structTotal : 0;
+  var scoreLbl = (strategy === 'msl')
+    ? (hasLiveMr ? (mslWeightedDisp + '/' + (_mslStructWMax + 2)) : (_mslStructW + '/' + _mslStructWMax))
+    : (score + '/' + totalCriteria);
   if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale && d.phase3Failed) {
     badgeCls = 'badge-notready'; badgeTxt = 'No chain data'; badgeScore = false; badgeMr = false;
   } else if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale) {
@@ -4216,6 +4278,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
     badgeCls = 'badge-notready'; badgeTxt = 'Wait';
   }
   if (strategy === 'synth' && d.synthChainStale) badgeStale = true;
+  if (strategy === 'cc' && d.ccChainStale) badgeStale = true;
 
   // Price / change
   var priceDisp = d.price ? fmtDollar(d.price) : '—';
@@ -4285,7 +4348,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
     // MSL: MR≤-2 4H, PutCr≥42%, I/E 50/50, DTE≥365, Net Debit, MSL Risk ≤60% of SL.
     // The chain criteria (P-CR/I/E/DEBIT/RISK) are scored in phase 3 — show '…' until
     // then rather than a misleading pass/fail (and never a stray ✗ for undefined).
-    var mPend = d.phase < 3 && !d.phase3Failed;
+    var mPend = d.phase < 3 && !d.phase3Failed && !d.mslChainStale;
     var mslBox = function(v) { return mPend ? '…' : ((v === null || v === undefined) ? '—' : (v ? '✓' : '✗')); };
     criteriaHtml =
       mb('P-CR',  d.msl_c2, mslBox(d.msl_c2)) +
@@ -4295,6 +4358,9 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
       mb('RISK',  d.msl_c8, mslBox(d.msl_c8)) +
       (_mslHasC9 ? mb('PREM', d.msl_c9, mslBox(d.msl_c9)) : ''); // premium ≥6% of price — only when the score source provides it
   }
+  var mrDisp = liveMr == null ? '—' : ((liveMr > 0 ? '+' : '') + fmt(liveMr, 2));
+  criteriaHtml = mb('MR', mrPass, mrDisp) + criteriaHtml;
+  var pillCount = (criteriaHtml.match(/mini-box/g) || []).length;
 
   // Footer score / label — status, MR, score, and stale are separate pills
   var scoreHtml;
@@ -4302,7 +4368,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
     scoreHtml = '<span class="score-text">Loading <span class="loading-dot"></span></span>';
   } else {
     var _pills = '<span class="card-badge ' + badgeCls + '">' + badgeTxt + '</span>';
-    if (badgeMr) _pills += '<span class="card-badge badge-mr"' + glossAttr(GLOSSARY.MR) + '>' + mrTag + '</span>';
+    if (badgeMr && mrTag) _pills += '<span class="card-badge ' + mrBadgeCls + '"' + glossAttr(GLOSSARY.MR) + '>' + mrTag + '</span>';
     if (badgeScore) _pills += '<span class="card-badge badge-score">' + scoreLbl + '</span>';
     if (badgeTxt === 'Reward thin') _pills += '<span class="card-badge badge-watch"' + glossAttr(GLOSSARY['3X']) + '>3×</span>';
     if (badgeStale) _pills += '<span class="card-badge badge-stale">Stale</span>';
@@ -4334,7 +4400,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
         '<div class="range-dot" style="left:' + rangePos + '%"></div>' +
       '</div>' +
     '</div>' +
-    '<div class="criteria-row criteria-' + totalCriteria + '">' + criteriaHtml + '</div>' +
+    '<div class="criteria-row criteria-' + pillCount + '">' + criteriaHtml + '</div>' +
     '<div style="display:flex;align-items:center;gap:6px;padding:2px 10px;font-size:12px;color:var(--text-muted);min-height:20px;">' +
       (d.atrSeries && d.atrSeries.length >= 3
         ? 'VOL 30D ' + sparklineSVG(d.atrSeries, 60, 16)
@@ -4627,7 +4693,7 @@ async function fetchTickerData(ticker) {
     var put_c4 = earningsRisk === null ? null : !earningsRisk;
     var put_c5 = premPct !== null ? premPct > 2 : null;
     var put_c6 = deltaOk;
-    var put_c7 = dte !== null ? (dte >= 30 && dte <= 45) : null;
+    var put_c7 = incomeDtePass(dte, bestExpiry);
     var putScore = [put_c2,put_c3,put_c4,put_c5,put_c6,put_c7].filter(function(x){return x===true;}).length;
 
     // Score CC criteria
@@ -4637,7 +4703,7 @@ async function fetchTickerData(ticker) {
     var cc_c4 = earningsRisk === null ? null : !earningsRisk;
     var cc_c5 = premPct !== null ? premPct >= 2 : null;
     var cc_c6 = deltaOk;
-    var cc_c7 = dte !== null ? (dte >= 30 && dte <= 45) : null;
+    var cc_c7 = incomeDtePass(dte, bestExpiry);
     var ccScore = [cc_c2,cc_c3,cc_c4,cc_c5,cc_c6,cc_c7].filter(function(x){return x===true;}).length;
 
     // Score Synthetic Long criteria (proxy) — same-strike call+put
@@ -5077,6 +5143,10 @@ function applyServerScores(s) {
     mslRiskVsStock: s.msl ? s.msl.riskVsStockPct : null, // % of owning the stock — for the near-miss grade band
     msl_c1: s.msl ? s.msl.c1 : null, msl_c2: s.msl ? s.msl.c2 : null, msl_c3: s.msl ? s.msl.c3 : null,
     msl_c4: s.msl ? s.msl.c4 : null, msl_c5: s.msl ? s.msl.c5 : null, msl_c6: s.msl ? s.msl.c6 : null, msl_c7: s.msl ? s.msl.c7 : null, msl_c8: s.msl ? s.msl.c8 : null, msl_c9: s.msl ? s.msl.c9 : null,
+    ccChainStale: !!s.ccFromCache,
+    synthChainStale: !!s.synthFromCache,
+    mslChainStale: !!s.mslFromCache,
+    staleChains: !!s.staleChains,
     // Legacy fields for card rendering
     score: s.put.score,
     c1: s.put.c1, c2: s.put.c2, c3: s.put.c3, c4: s.put.c4, c5: s.put.c5, c6: s.put.c6, c7: s.put.c7
@@ -5492,7 +5562,7 @@ async function runPut(forceTicker, overrideExpiry) {
     var c4 = acq ? true : (earningsRisk === null ? null : !earningsRisk);
     var c5 = premPct !== null ? premPct > 2 : null;
     var c6 = deltaOk;
-    var c7 = acq ? dte >= 60 : (dte >= 30 && dte <= 45);
+    var c7 = acq ? dte >= 60 : incomeDtePass(dte, bestExpiry);
     var _putCrits = [c3,c4,c5,c6,c7]; // MR (c2) not scored — manual timing
     var score = _putCrits.filter(function(x){return x===true;}).length;
     var _putTotal = _putCrits.filter(function(x){return x !== null && x !== undefined;}).length; // drop unknown (e.g. earnings date unavailable)
@@ -5572,7 +5642,7 @@ async function runPut(forceTicker, overrideExpiry) {
         : earningsRisk === null ? '⚠ Verify — no date' : 'Clear');
     html += critRow(3,'Premium > 2% of Price', c5, premPct !== null ? fmt(premPct,2)+'%' : 'N/A');
     html += critRow(4, acq ? 'Strike ATM · Δ 0.40–0.60 (buy near current price)' : 'Strike Delta 0.15–0.25 (OTM income)', c6, bestDelta !== null ? fmt(bestDelta,2) : 'N/A');
-    html += critRow(5, acq ? 'Duration ≥ 60 DTE (longer = bigger credit)' : 'Duration 30–45 DTE', c7, dte+' days');
+    html += critRow(5, acq ? 'Duration ≥ 60 DTE (longer = bigger credit)' : (isMonthlyOpex(bestExpiry) ? 'Duration 27–50 DTE (monthly OPEX)' : 'Duration 30–45 DTE'), c7, dte+' days');
     html += '</div>' + scoreSummaryHtml(score,_putTotal) + '</div>';
     if (c4 === null) html += '<div class="btc-note" style="border-color:var(--yellow);color:var(--text-muted);margin:8px 0;font-size:11.5px">⚠ <strong>Earnings date unavailable</strong> — the app can\'t confirm whether ' + ticker + ' reports before ' + expiryDisplay(bestExpiry) + '. Check your broker / earnings calendar; earnings inside your expiry adds gap &amp; IV-crush risk. <span style="opacity:.7">(Not scored until a date is available.)</span></div>';
 
@@ -5712,7 +5782,7 @@ async function runCC(forceTicker, overrideExpiry) {
     var c4 = earningsRisk === null ? null : !earningsRisk; // null = earnings date unknown → not scored (no false "clear")
     var c5 = premPct !== null ? premPct >= 2 : null;
     var c6 = otmOk;
-    var c7 = dte >= 30 && dte <= 45;
+    var c7 = incomeDtePass(dte, bestExpiry);
     var _ccCrits = [c3,c4,c5,c6,c7]; // MR (c2) not scored — manual confirm on the user's ETH chart
     var score = _ccCrits.filter(function(x){return x===true;}).length;
     var _ccTotal = _ccCrits.filter(function(x){return x !== null && x !== undefined;}).length;
@@ -5764,7 +5834,7 @@ async function runCC(forceTicker, overrideExpiry) {
     html += critRow(2,'No Earnings Before Expiry', c4, earningsRisk === true ? 'Earnings: '+nextEarnings+(earningsEst ? ' ≈ est.' : '') : earningsRisk === null ? '⚠ Verify — no date' : 'Clear');
     html += critRow(3,'Premium ≥ 2% of Price', c5, premPct !== null ? fmt(premPct,2)+'%' : 'N/A');
     html += critRow(4,'Strike Near Resistance (5–12% OTM)', c6, (upsidePct !== null ? fmt(upsidePct,1)+'% OTM' + (bestDelta !== null ? ' · Δ'+fmt(bestDelta,2) : '') : 'N/A'));
-    html += critRow(5,'Duration 30–45 DTE', c7, dte+' days');
+    html += critRow(5, isMonthlyOpex(bestExpiry) ? 'Duration 27–50 DTE (monthly OPEX)' : 'Duration 30–45 DTE', c7, dte+' days');
     html += '</div>' + scoreSummaryHtml(score,_ccTotal) + '</div>';
     if (c4 === null) html += '<div class="btc-note" style="border-color:var(--yellow);color:var(--text-muted);margin:8px 0;font-size:11.5px">⚠ <strong>Earnings date unavailable</strong> — can\'t confirm whether ' + ticker + ' reports before ' + expiryDisplay(bestExpiry) + '. Check your broker; earnings inside your expiry adds gap &amp; IV-crush risk. <span style="opacity:.7">(Not scored until a date is available.)</span></div>';
 
