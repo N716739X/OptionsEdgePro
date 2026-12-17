@@ -1,5 +1,19 @@
 // OptionsEdge Pro — Cloudflare Worker (ES Modules format)
 // Handles: Auth (signup/login), Stripe checkout, JWT validation, API proxy, scoring engine
+//
+// Worker secrets / vars (set in Cloudflare, never in this file):
+//   JWT_SECRET
+//   MD_TOKEN                          MarketData.app
+//   TD_KEY                            TwelveData
+//   STRIPE_SECRET_KEY
+//   STRIPE_WEBHOOK_SECRET             webhook signing secret (whsec_...)
+//   STRIPE_MONTHLY_PRICE              IA Edition monthly price id
+//   STRIPE_ANNUAL_PRICE               IA Edition annual price id
+//   STRIPE_TRADER_MONTHLY_PRICE
+//   STRIPE_TRADER_ANNUAL_PRICE
+//   MR_TOKEN                          TradingView Mean-BT webhook (required; no fallback)
+// Optional:
+//   ALLOWED_ORIGINS                   comma-separated origins; replaces the built-in list
 
 // ── Tier & ticker configuration ─────────────────────────────────────────────────
 // Admin emails get full Trader-tier access regardless of subscription status
@@ -11,11 +25,48 @@ const TIER_LIMITS = {
   trial:  { tickers: IA11_TICKERS, maxCustom: 0,  maxTotal: 11 },
 };
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
+// Deployed page is GitHub Pages. Local dev servers are included so a laptop can
+// call the Worker. Set ALLOWED_ORIGINS to replace this list (include every origin
+// you serve the page from, including a Netlify domain).
+const DEFAULT_ORIGINS = [
+  'https://n716739x.github.io',
+  'http://localhost:3000',
+  'http://localhost:5500',
+  'http://localhost:8080',
+  'http://localhost:8787',
+  'http://127.0.0.1:3000',
+  'http://127.0.0.1:5500',
+  'http://127.0.0.1:8080',
+  'http://127.0.0.1:8787',
+];
+
+export function allowedOriginList(env) {
+  const raw = env && env.ALLOWED_ORIGINS;
+  if (raw && String(raw).trim()) {
+    return String(raw).split(',').map(s => s.trim().replace(/\/$/, '')).filter(Boolean);
+  }
+  return DEFAULT_ORIGINS.slice();
+}
+
+export function corsHeadersFor(origin, env) {
+  const headers = {
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Vary': 'Origin',
+  };
+  if (origin && allowedOriginList(env).includes(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
+  return headers;
+}
+
+// Filled in per request so existing json() call sites pick up the right origin.
+let responseCors = corsHeadersFor(null, null);
+
+function bindCors(request, env) {
+  const origin = request && request.headers ? request.headers.get('Origin') : null;
+  responseCors = corsHeadersFor(origin, env);
+}
 
 // ── JWT helpers (no external libs — pure Web Crypto) ──────────────────────────
 
@@ -85,8 +136,334 @@ async function initDB(db) {
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+    headers: { ...responseCors, 'Content-Type': 'application/json' },
   });
+}
+
+// ── Billing access (database is the source of truth, not the JWT) ─────────────
+
+export function accessDecision(user, nowSec) {
+  if (!user) return { ok: false, status: 'inactive', tier: 'trial', message: 'Subscription required' };
+  const email = (user.email || '').toLowerCase();
+  if (ADMIN_EMAILS.includes(email)) {
+    return { ok: true, status: user.subscription_status || 'active', tier: 'trader', admin: true };
+  }
+  const status = user.subscription_status || 'inactive';
+  if (status === 'trialing') {
+    const end = Number(user.trial_end || 0);
+    if (!end || end < nowSec) {
+      return {
+        ok: false,
+        status: 'trial_expired',
+        persistStatus: 'trial_expired',
+        tier: user.tier || 'trial',
+        message: 'Trial expired — please subscribe to continue',
+      };
+    }
+    return { ok: true, status: 'trialing', tier: user.tier || 'trial' };
+  }
+  if (status === 'active') return { ok: true, status: 'active', tier: user.tier || 'ia' };
+  const messages = {
+    past_due: 'Payment failed — update billing to continue',
+    paused: 'Subscription is paused',
+    trial_expired: 'Trial expired — please subscribe to continue',
+    inactive: 'Subscription required',
+  };
+  return { ok: false, status, tier: user.tier || 'trial', message: messages[status] || 'Subscription required' };
+}
+
+export function priceIdFor(env, tier, plan) {
+  const t = tier === 'trader' ? 'trader' : (tier === 'ia' ? 'ia' : null);
+  const p = plan === 'annual' ? 'annual' : (plan === 'monthly' ? 'monthly' : null);
+  if (!t || !p || !env) return null;
+  if (t === 'trader' && p === 'annual') return env.STRIPE_TRADER_ANNUAL_PRICE || null;
+  if (t === 'trader') return env.STRIPE_TRADER_MONTHLY_PRICE || null;
+  if (p === 'annual') return env.STRIPE_ANNUAL_PRICE || null;
+  return env.STRIPE_MONTHLY_PRICE || null;
+}
+
+export function tierPlanFromPrice(env, priceId) {
+  if (!env || !priceId) return null;
+  if (priceId === env.STRIPE_TRADER_ANNUAL_PRICE) return { tier: 'trader', plan: 'annual' };
+  if (priceId === env.STRIPE_TRADER_MONTHLY_PRICE) return { tier: 'trader', plan: 'monthly' };
+  if (priceId === env.STRIPE_ANNUAL_PRICE) return { tier: 'ia', plan: 'annual' };
+  if (priceId === env.STRIPE_MONTHLY_PRICE) return { tier: 'ia', plan: 'monthly' };
+  return null;
+}
+
+// Active / trialing / past_due subscribers change plans in the Customer Portal
+// so a second Checkout session cannot stack another subscription. Everyone else
+// goes through Checkout. A trial is attached only when they have never had a
+// Stripe subscription — signup itself does not start a trial.
+export function resolveBillingAction(user, tier, plan, env) {
+  const priceId = priceIdFor(env, tier, plan);
+  if (!priceId) return { error: 'Unknown plan' };
+  const status = (user && user.subscription_status) || 'inactive';
+  const hasSub = !!(user && user.stripe_subscription_id);
+  const normalized = {
+    tier: tier === 'trader' ? 'trader' : 'ia',
+    plan: plan === 'annual' ? 'annual' : 'monthly',
+  };
+  if (hasSub && (status === 'active' || status === 'trialing' || status === 'past_due' || status === 'paused')) {
+    return { kind: 'portal', priceId, grantTrial: false, ...normalized };
+  }
+  return { kind: 'checkout', priceId, grantTrial: !hasSub, ...normalized };
+}
+
+export function safeReturnUrl(raw, env) {
+  const allowed = allowedOriginList(env);
+  if (typeof raw === 'string' && raw.length > 0 && raw.length < 2000) {
+    try {
+      const u = new URL(raw);
+      if ((u.protocol === 'https:' || u.protocol === 'http:') && allowed.includes(u.origin)) {
+        return u.toString();
+      }
+    } catch { /* reject and fall through */ }
+  }
+  const origin = allowed[0] || 'https://n716739x.github.io';
+  if (origin === 'https://n716739x.github.io') return origin + '/OptionsEdgePro/';
+  return origin + '/';
+}
+
+function withCheckoutSessionParam(url) {
+  const hashIdx = url.indexOf('#');
+  const hash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+  const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  const join = base.includes('?') ? '&' : '?';
+  return base + join + 'session_id={CHECKOUT_SESSION_ID}' + hash;
+}
+
+export const STRIPE_SIGNATURE_TOLERANCE_SEC = 300;
+
+function timingSafeEqualHex(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const aa = a.toLowerCase();
+  const bb = b.toLowerCase();
+  if (!aa || aa.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < aa.length; i++) diff |= aa.charCodeAt(i) ^ bb.charCodeAt(i);
+  return diff === 0;
+}
+
+// Stripe-Signature: t=<unix>,v1=<hex hmac sha256 of `${t}.${rawBody}`>
+export async function verifyStripeSignature(rawBody, header, secret, nowSec = Math.floor(Date.now() / 1000)) {
+  if (!secret || !header || rawBody == null) return false;
+  let timestamp = null;
+  const v1 = [];
+  for (const part of String(header).split(',')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k === 't') timestamp = v;
+    else if (k === 'v1' && v) v1.push(v);
+  }
+  if (!timestamp || !v1.length || !/^\d+$/.test(timestamp)) return false;
+  const ts = Number(timestamp);
+  if (Math.abs(nowSec - ts) > STRIPE_SIGNATURE_TOLERANCE_SEC) return false;
+  const key = await crypto.subtle.importKey(
+    'raw', new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+  );
+  const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(timestamp + '.' + rawBody));
+  const expected = [...new Uint8Array(mac)].map(b => b.toString(16).padStart(2, '0')).join('');
+  return v1.some(sig => timingSafeEqualHex(sig, expected));
+}
+
+export function mapStripeStatus(status) {
+  switch (status) {
+    case 'trialing': return 'trialing';
+    case 'active': return 'active';
+    case 'past_due':
+    case 'unpaid': return 'past_due';
+    case 'paused': return 'paused';
+    case 'canceled':
+    case 'cancelled':
+    case 'incomplete':
+    case 'incomplete_expired': return 'inactive';
+    default: return null;
+  }
+}
+
+function subscriptionPriceId(sub) {
+  const item = sub && sub.items && sub.items.data && sub.items.data[0];
+  if (!item || !item.price) return null;
+  return typeof item.price === 'string' ? item.price : item.price.id;
+}
+
+async function findBillingUser(db, { userId, subscriptionId, customerId }) {
+  if (userId) {
+    const byId = await db.prepare('SELECT * FROM users WHERE id = ?').bind(userId).first();
+    if (byId) return byId;
+  }
+  if (subscriptionId) {
+    const bySub = await db.prepare('SELECT * FROM users WHERE stripe_subscription_id = ?').bind(subscriptionId).first();
+    if (bySub) return bySub;
+  }
+  if (customerId) {
+    return db.prepare('SELECT * FROM users WHERE stripe_customer_id = ?').bind(customerId).first();
+  }
+  return null;
+}
+
+async function setBilling(db, userId, fields) {
+  const user = await db.prepare('SELECT * FROM users WHERE id = ?').bind(userId).first();
+  if (!user) return null;
+  const next = {
+    stripe_customer_id: fields.stripe_customer_id !== undefined ? fields.stripe_customer_id : user.stripe_customer_id,
+    stripe_subscription_id: fields.stripe_subscription_id !== undefined ? fields.stripe_subscription_id : user.stripe_subscription_id,
+    subscription_status: fields.subscription_status !== undefined ? fields.subscription_status : user.subscription_status,
+    plan: fields.plan !== undefined ? fields.plan : user.plan,
+    tier: fields.tier !== undefined ? fields.tier : user.tier,
+    trial_end: fields.trial_end !== undefined ? fields.trial_end : user.trial_end,
+  };
+  await db.prepare(
+    'UPDATE users SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = ?, plan = ?, tier = ?, trial_end = ? WHERE id = ?'
+  ).bind(
+    next.stripe_customer_id, next.stripe_subscription_id, next.subscription_status,
+    next.plan, next.tier, next.trial_end, userId
+  ).run();
+  return next;
+}
+
+async function defaultFetchSubscription(env, id) {
+  if (!id || !env || !env.STRIPE_SECRET_KEY) return null;
+  const res = await fetch('https://api.stripe.com/v1/subscriptions/' + encodeURIComponent(id), {
+    headers: { 'Authorization': 'Basic ' + btoa(env.STRIPE_SECRET_KEY + ':') },
+  });
+  if (!res.ok) return null;
+  return res.json();
+}
+
+async function stripeForm(env, path, params) {
+  const res = await fetch('https://api.stripe.com/v1/' + path, {
+    method: 'POST',
+    headers: {
+      'Authorization': 'Basic ' + btoa(env.STRIPE_SECRET_KEY + ':'),
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: params.toString(),
+  });
+  let data = {};
+  try { data = await res.json(); } catch { data = {}; }
+  return { ok: res.ok, data };
+}
+
+function normalizeTierPlan(meta) {
+  const tier = meta && meta.tier === 'trader' ? 'trader' : (meta && meta.tier === 'ia' ? 'ia' : null);
+  const plan = meta && meta.plan === 'annual' ? 'annual' : (meta && meta.plan === 'monthly' ? 'monthly' : null);
+  return { tier, plan };
+}
+
+async function applySubscriptionObject(db, env, sub) {
+  const mapped = mapStripeStatus(sub && sub.status);
+  if (!mapped || !sub) return;
+  const user = await findBillingUser(db, {
+    userId: sub.metadata && sub.metadata.user_id,
+    subscriptionId: sub.id,
+    customerId: sub.customer,
+  });
+  if (!user) return;
+  const fromPrice = tierPlanFromPrice(env, subscriptionPriceId(sub));
+  const meta = normalizeTierPlan(sub.metadata);
+  const tier = meta.tier || (fromPrice && fromPrice.tier) || user.tier;
+  const plan = meta.plan || (fromPrice && fromPrice.plan) || user.plan;
+  const clearSub = mapped === 'inactive';
+  await setBilling(db, user.id, {
+    stripe_customer_id: sub.customer || user.stripe_customer_id,
+    stripe_subscription_id: clearSub ? null : (sub.id || user.stripe_subscription_id),
+    subscription_status: mapped,
+    plan,
+    tier,
+    trial_end: mapped === 'trialing' ? (sub.trial_end || null) : (mapped === 'inactive' ? null : (sub.trial_end || user.trial_end)),
+  });
+}
+
+export async function applyBillingEvent(db, event, env, opts = {}) {
+  const fetchSubscription = opts.fetchSubscription || ((id) => defaultFetchSubscription(env, id));
+  if (!event || !event.type || !event.data || !event.data.object) return;
+
+  if (event.type === 'checkout.session.completed') {
+    const session = event.data.object;
+    const userId = session.metadata && session.metadata.user_id;
+    if (!userId) return;
+    const meta = normalizeTierPlan(session.metadata);
+    let tier = meta.tier || 'ia';
+    let plan = meta.plan || 'monthly';
+    let status = null;
+    let trialEnd = null;
+    if (session.subscription) {
+      try {
+        const sub = await fetchSubscription(session.subscription);
+        if (sub) {
+          status = mapStripeStatus(sub.status);
+          if (sub.trial_end) trialEnd = sub.trial_end;
+          const fromPrice = tierPlanFromPrice(env, subscriptionPriceId(sub));
+          const subMeta = normalizeTierPlan(sub.metadata);
+          if (subMeta.tier) tier = subMeta.tier;
+          else if (fromPrice) tier = fromPrice.tier;
+          if (subMeta.plan) plan = subMeta.plan;
+          else if (fromPrice) plan = fromPrice.plan;
+        }
+      } catch { /* fall through to the session payment_status */ }
+    }
+    if (!status) {
+      if (session.payment_status === 'no_payment_required') {
+        status = 'trialing';
+        trialEnd = trialEnd || (Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60);
+      } else if (session.payment_status === 'paid') {
+        status = 'active';
+      } else {
+        return;
+      }
+    }
+    if (status === 'inactive') return;
+    await setBilling(db, userId, {
+      stripe_customer_id: session.customer || null,
+      stripe_subscription_id: session.subscription || null,
+      subscription_status: status,
+      plan,
+      tier,
+      trial_end: status === 'trialing' ? trialEnd : null,
+    });
+    return;
+  }
+
+  if (event.type === 'customer.subscription.created' ||
+      event.type === 'customer.subscription.updated' ||
+      event.type === 'customer.subscription.deleted' ||
+      event.type === 'customer.subscription.paused' ||
+      event.type === 'customer.subscription.resumed') {
+    const sub = event.data.object;
+    if (event.type === 'customer.subscription.deleted') sub.status = 'canceled';
+    if (event.type === 'customer.subscription.paused' && !mapStripeStatus(sub.status)) sub.status = 'paused';
+    await applySubscriptionObject(db, env, sub);
+    return;
+  }
+
+  if (event.type === 'invoice.payment_failed') {
+    const invoice = event.data.object;
+    const user = await findBillingUser(db, {
+      customerId: invoice.customer,
+      subscriptionId: invoice.subscription,
+    });
+    if (!user || user.subscription_status === 'inactive') return;
+    await setBilling(db, user.id, { subscription_status: 'past_due' });
+    return;
+  }
+
+  if (event.type === 'invoice.paid' || event.type === 'invoice.payment_succeeded') {
+    const invoice = event.data.object;
+    if ((invoice.amount_paid || 0) <= 0) return;
+    const user = await findBillingUser(db, {
+      customerId: invoice.customer,
+      subscriptionId: invoice.subscription,
+    });
+    if (!user) return;
+    if (user.subscription_status === 'past_due' || user.subscription_status === 'paused') {
+      await setBilling(db, user.id, { subscription_status: 'active' });
+    }
+  }
 }
 
 // Feed gap: MarketData sometimes returns openInterest:0 for EVERY strike (OI publishes once daily and
@@ -120,7 +497,7 @@ function splitChainBySide(ch) {
 // ── Route handlers ────────────────────────────────────────────────────────────
 
 // POST /auth/signup
-async function handleSignup(req, env) {
+export async function handleSignup(req, env) {
   const { email, password } = await req.json();
   if (!email || !password) return json({ error: 'Email and password required' }, 400);
   if (password.length < 8) return json({ error: 'Password must be at least 8 characters' }, 400);
@@ -134,22 +511,23 @@ async function handleSignup(req, env) {
   const id = crypto.randomUUID();
   const sessionId = crypto.randomUUID();
   const now = Math.floor(Date.now() / 1000);
-  const trialEnd = now + (7 * 24 * 60 * 60); // 7 days
 
+  // No trial until Stripe Checkout completes. Abandoned checkout leaves the
+  // account inactive and requireAuth will refuse data routes.
   await env.DB.prepare(
-    'INSERT INTO users (id, email, password_hash, salt, created_at, subscription_status, trial_end, session_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-  ).bind(id, email.toLowerCase(), hash, salt, now, 'trialing', trialEnd, sessionId).run();
+    'INSERT INTO users (id, email, password_hash, salt, created_at, subscription_status, trial_end, session_id, tier) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  ).bind(id, email.toLowerCase(), hash, salt, now, 'inactive', null, sessionId, 'trial').run();
 
   const token = await signJWT(
-    { sub: id, email: email.toLowerCase(), status: 'trialing', trialEnd, sid: sessionId, exp: now + 86400 * 30 },
+    { sub: id, email: email.toLowerCase(), sid: sessionId, exp: now + 86400 * 30 },
     env.JWT_SECRET
   );
 
-  return json({ token, email: email.toLowerCase(), status: 'trialing', trialEnd });
+  return json({ token, email: email.toLowerCase(), status: 'inactive', access: false, hasBilling: false });
 }
 
 // POST /auth/login
-async function handleLogin(req, env) {
+export async function handleLogin(req, env) {
   const { email, password } = await req.json();
   if (!email || !password) return json({ error: 'Email and password required' }, 400);
 
@@ -161,24 +539,37 @@ async function handleLogin(req, env) {
   const { hash } = await hashPassword(password, user.salt);
   if (hash !== user.password_hash) return json({ error: 'Invalid email or password' }, 401);
 
-  // Check subscription/trial status
   const now = Math.floor(Date.now() / 1000);
-  let status = user.subscription_status;
-  if (status === 'trialing' && user.trial_end < now) {
-    status = 'trial_expired';
-    await env.DB.prepare('UPDATE users SET subscription_status = ? WHERE id = ?').bind('trial_expired', user.id).run();
+  const decision = accessDecision(user, now);
+  if (decision.persistStatus && decision.persistStatus !== user.subscription_status) {
+    await env.DB.prepare('UPDATE users SET subscription_status = ? WHERE id = ?').bind(decision.persistStatus, user.id).run();
+    user.subscription_status = decision.persistStatus;
   }
 
   // Generate new session — invalidates any previous session
   const sessionId = crypto.randomUUID();
   await env.DB.prepare('UPDATE users SET session_id = ? WHERE id = ?').bind(sessionId, user.id).run();
+  user.session_id = sessionId;
 
   const token = await signJWT(
-    { sub: user.id, email: user.email, status, trialEnd: user.trial_end, plan: user.plan, tier: ADMIN_EMAILS.includes((user.email||'').toLowerCase()) ? 'trader' : (user.tier || 'trial'), sid: sessionId, exp: now + 86400 * 30 },
+    { sub: user.id, email: user.email, sid: sessionId, exp: now + 86400 * 30 },
     env.JWT_SECRET
   );
 
-  return json({ token, email: user.email, status, trialEnd: user.trial_end, plan: user.plan, tier: ADMIN_EMAILS.includes((user.email||'').toLowerCase()) ? 'trader' : (user.tier || 'trial') });
+  return json(publicUser(user, decision, token));
+}
+
+function publicUser(user, decision, token) {
+  return {
+    token,
+    email: user.email,
+    status: decision.status,
+    trialEnd: user.trial_end || null,
+    plan: user.plan || null,
+    tier: decision.tier,
+    access: !!decision.ok,
+    hasBilling: !!user.stripe_customer_id,
+  };
 }
 
 // POST /auth/verify
@@ -188,120 +579,134 @@ async function handleVerify(req, env) {
   const payload = await verifyJWT(token, env.JWT_SECRET);
   if (!payload) return json({ valid: false }, 401);
 
-  // Re-check DB for latest subscription status
-  const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(payload.sub).first();
-  if (!user) return json({ valid: false }, 401);
+  const gate = await requireUser(req, env);
+  if (gate.error) return json({ valid: false }, 401);
 
   const now = Math.floor(Date.now() / 1000);
-  let status = user.subscription_status;
-  if (status === 'trialing' && user.trial_end < now) {
-    status = 'trial_expired';
-    await env.DB.prepare('UPDATE users SET subscription_status = ? WHERE id = ?').bind('trial_expired', user.id).run();
+  const decision = accessDecision(gate.user, now);
+  if (decision.persistStatus && decision.persistStatus !== gate.user.subscription_status) {
+    await env.DB.prepare('UPDATE users SET subscription_status = ? WHERE id = ?').bind(decision.persistStatus, gate.user.id).run();
+    gate.user.subscription_status = decision.persistStatus;
   }
 
-  return json({ valid: true, email: user.email, status, trialEnd: user.trial_end, plan: user.plan, tier: ADMIN_EMAILS.includes((user.email||'').toLowerCase()) ? 'trader' : (user.tier || 'trial') });
+  const body = publicUser(gate.user, decision, null);
+  delete body.token;
+  return json({ valid: true, ...body });
+}
+
+async function openBillingPortal(env, user, returnUrl, priceId) {
+  if (!user.stripe_customer_id) return { error: 'No billing account yet. Subscribe first.', status: 400 };
+  let itemId = null;
+  if (priceId && user.stripe_subscription_id) {
+    try {
+      const sub = await defaultFetchSubscription(env, user.stripe_subscription_id);
+      itemId = sub && sub.items && sub.items.data && sub.items.data[0] && sub.items.data[0].id;
+    } catch { itemId = null; }
+  }
+  const params = new URLSearchParams({
+    customer: user.stripe_customer_id,
+    return_url: returnUrl,
+  });
+  if (priceId && itemId && user.stripe_subscription_id) {
+    params.set('flow_data[type]', 'subscription_update_confirm');
+    params.set('flow_data[subscription_update_confirm][subscription]', user.stripe_subscription_id);
+    params.set('flow_data[subscription_update_confirm][items][0][id]', itemId);
+    params.set('flow_data[subscription_update_confirm][items][0][price]', priceId);
+    params.set('flow_data[after_completion][type]', 'redirect');
+    params.set('flow_data[after_completion][redirect][return_url]', returnUrl);
+  }
+  const session = await stripeForm(env, 'billing_portal/sessions', params);
+  if (!session.ok || !session.data.url) {
+    return { error: (session.data.error && session.data.error.message) || 'Could not open billing portal', status: 502 };
+  }
+  return { url: session.data.url };
 }
 
 // POST /stripe/checkout
-async function handleCheckout(req, env) {
-  const auth = req.headers.get('Authorization') || '';
-  const token = auth.replace('Bearer ', '');
-  const payload = await verifyJWT(token, env.JWT_SECRET);
-  if (!payload) return json({ error: 'Unauthorized' }, 401);
+// New subscribers get a Checkout session for the requested tier and period.
+// Someone who already has a subscription gets a Customer Portal session aimed
+// at that same price, so Upgrade cannot silently bill IA monthly or stack a
+// second subscription. The 7-day trial is a Stripe subscription trial, and
+// only for a customer who has never had a subscription.
+export async function handleCheckout(req, env) {
+  const gate = await requireUser(req, env);
+  if (gate.error) return gate.error;
+  const user = gate.user;
 
-  const { tier, plan, successUrl, cancelUrl } = await req.json();
-  // tier: 'ia' or 'trader', plan: 'monthly' or 'annual'
-  let priceId;
-  if (tier === 'trader') {
-    priceId = plan === 'annual' ? env.STRIPE_TRADER_ANNUAL_PRICE : env.STRIPE_TRADER_MONTHLY_PRICE;
-  } else {
-    priceId = plan === 'annual' ? env.STRIPE_ANNUAL_PRICE : env.STRIPE_MONTHLY_PRICE;
+  let body = {};
+  try { body = await req.json(); } catch { body = {}; }
+  const action = resolveBillingAction(user, body.tier, body.plan, env);
+  if (action.error) return json({ error: action.error }, 400);
+  if (!env.STRIPE_SECRET_KEY) return json({ error: 'Billing is not configured' }, 500);
+
+  const successUrl = safeReturnUrl(body.successUrl, env);
+  const cancelUrl = safeReturnUrl(body.cancelUrl, env);
+
+  if (action.kind === 'portal') {
+    const portal = await openBillingPortal(env, user, successUrl, action.priceId);
+    if (portal.error) return json({ error: portal.error }, portal.status || 400);
+    return json({ url: portal.url, via: 'portal' });
   }
 
-  const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(payload.sub).first();
-
-  // Build Stripe checkout session
   const params = new URLSearchParams({
     mode: 'subscription',
-    'line_items[0][price]': priceId,
+    'line_items[0][price]': action.priceId,
     'line_items[0][quantity]': '1',
-    'subscription_data[trial_period_days]': '7',
-    success_url: successUrl + '?session_id={CHECKOUT_SESSION_ID}',
+    success_url: withCheckoutSessionParam(successUrl),
     cancel_url: cancelUrl,
-    customer_email: user.email,
     'metadata[user_id]': user.id,
-    'metadata[tier]': tier || 'ia',
+    'metadata[tier]': action.tier,
+    'metadata[plan]': action.plan,
+    'subscription_data[metadata][user_id]': user.id,
+    'subscription_data[metadata][tier]': action.tier,
+    'subscription_data[metadata][plan]': action.plan,
   });
+  if (action.grantTrial) params.set('subscription_data[trial_period_days]', '7');
+  if (user.stripe_customer_id) params.set('customer', user.stripe_customer_id);
+  else params.set('customer_email', user.email);
 
-  const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
-    method: 'POST',
-    headers: {
-      'Authorization': 'Basic ' + btoa(env.STRIPE_SECRET_KEY + ':'),
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: params.toString(),
-  });
+  const session = await stripeForm(env, 'checkout/sessions', params);
+  if (!session.ok || !session.data.url) {
+    return json({ error: (session.data.error && session.data.error.message) || 'Stripe error' }, 502);
+  }
+  return json({ url: session.data.url, via: 'checkout' });
+}
 
-  const session = await stripeRes.json();
-  if (!stripeRes.ok) return json({ error: session.error?.message || 'Stripe error' }, 500);
-
-  return json({ url: session.url });
+// POST /stripe/portal — manage card, cancel, or switch plan
+export async function handlePortal(req, env) {
+  const gate = await requireUser(req, env);
+  if (gate.error) return gate.error;
+  if (!env.STRIPE_SECRET_KEY) return json({ error: 'Billing is not configured' }, 500);
+  let body = {};
+  try { body = await req.json(); } catch { body = {}; }
+  const portal = await openBillingPortal(env, gate.user, safeReturnUrl(body.returnUrl, env), null);
+  if (portal.error) return json({ error: portal.error }, portal.status || 400);
+  return json({ url: portal.url });
 }
 
 // POST /stripe/webhook
-async function handleWebhook(req, env) {
+export async function handleWebhook(req, env, opts = {}) {
   const body = await req.text();
   const sig = req.headers.get('stripe-signature');
+  const nowSec = opts.nowSec != null ? opts.nowSec : Math.floor(Date.now() / 1000);
+  const ok = await verifyStripeSignature(body, sig, env && env.STRIPE_WEBHOOK_SECRET, nowSec);
+  if (!ok) return new Response('Invalid signature', { status: 400, headers: responseCors });
 
-  // Parse event (signature verification requires wrangler — skipping in dashboard mode)
   let event;
   try {
     event = JSON.parse(body);
-  } catch (e) {
-    return new Response('Invalid JSON', { status: 400 });
+  } catch {
+    return new Response('Invalid JSON', { status: 400, headers: responseCors });
   }
 
   await initDB(env.DB);
-
-  if (event.type === 'checkout.session.completed') {
-    const session = event.data.object;
-    const userId = session.metadata?.user_id;
-    const tier = session.metadata?.tier || 'ia';
-    if (userId) {
-      // Determine plan from amount_total (in cents)
-      // Monthly: $24.95 = 2495c, $34.95 = 3495c  |  Annual: $249 = 24900c, $349 = 34900c
-      // Trial starts: amount_total = 0 (7-day free trial on subscription)
-      const amt = session.amount_total || 0;
-      const plan = (amt === 24900 || amt === 34900) ? 'annual' : 'monthly';
-
-      await env.DB.prepare(
-        'UPDATE users SET stripe_customer_id = ?, stripe_subscription_id = ?, subscription_status = ?, plan = ?, tier = ? WHERE id = ?'
-      ).bind(
-        session.customer,
-        session.subscription,
-        'active',
-        plan,
-        tier,
-        userId
-      ).run();
-    }
+  try {
+    await applyBillingEvent(env.DB, event, env, opts);
+  } catch (err) {
+    console.error('Stripe webhook failed:', err && err.message ? err.message : err);
+    return new Response('Webhook handler failed', { status: 500, headers: responseCors });
   }
-
-  if (event.type === 'customer.subscription.deleted' || event.type === 'customer.subscription.paused') {
-    const sub = event.data.object;
-    await env.DB.prepare(
-      'UPDATE users SET subscription_status = ? WHERE stripe_subscription_id = ?'
-    ).bind('inactive', sub.id).run();
-  }
-
-  if (event.type === 'invoice.payment_failed') {
-    const invoice = event.data.object;
-    await env.DB.prepare(
-      'UPDATE users SET subscription_status = ? WHERE stripe_customer_id = ?'
-    ).bind('past_due', invoice.customer).run();
-  }
-
-  return new Response('ok', { status: 200 });
+  return new Response('ok', { status: 200, headers: responseCors });
 }
 
 // ── Existing proxy logic (preserve all current functionality) ─────────────────
@@ -346,117 +751,143 @@ function putCache(key, data, contentType, status, ttl) {
   responseCache.set(key, { data, contentType, status, expires: Date.now() + ttl });
 }
 
-async function requireAuth(req, env) {
+// Identity only. Checkout and the billing portal stay reachable when the
+// subscription is inactive so a user can pay. Data routes use requireAuth.
+export async function requireUser(req, env) {
   const auth = req.headers.get('Authorization') || '';
-  const token = auth.replace('Bearer ', '');
+  const token = auth.replace(/^Bearer\s+/i, '');
   const payload = await verifyJWT(token, env.JWT_SECRET);
+  if (!payload || !payload.sub) return { error: json({ error: 'Unauthorized — please log in' }, 401) };
 
-  if (!payload) return { error: json({ error: 'Unauthorized — please log in' }, 401) };
+  await initDB(env.DB);
+  const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(payload.sub).first();
+  if (!user) return { error: json({ error: 'Unauthorized — please log in' }, 401) };
 
-  const now = Math.floor(Date.now() / 1000);
-  // Admin emails bypass the subscription/trial gate entirely (they always get
-  // full Trader-tier access — see tier assignment at login/verify).
-  const isAdmin = ADMIN_EMAILS.includes((payload.email || '').toLowerCase());
-  if (!isAdmin) {
-    if (payload.status === 'trialing' && payload.trialEnd < now) {
-      return { error: json({ error: 'Trial expired — please subscribe to continue' }, 402) };
-    }
-    if (!['active', 'trialing'].includes(payload.status)) {
-      return { error: json({ error: 'Subscription required' }, 402) };
-    }
+  if (payload.sid && user.session_id && user.session_id !== payload.sid) {
+    return { error: json({ error: 'Session expired — your account was logged in elsewhere. Please log in again.' }, 403) };
   }
-
-  // Single-session enforcement: verify session_id matches DB
-  if (payload.sid) {
-    await initDB(env.DB);
-    const user = await env.DB.prepare('SELECT session_id FROM users WHERE id = ?').bind(payload.sub).first();
-    if (user && user.session_id && user.session_id !== payload.sid) {
-      return { error: json({ error: 'Session expired — your account was logged in elsewhere. Please log in again.' }, 403) };
-    }
-  }
-
-  return { payload };
+  return { payload, user };
 }
 
-async function handleProxy(req, env) {
+// Subscription gate. The JWT identifies the user; D1 decides if they still have access.
+export async function requireAuth(req, env) {
+  const base = await requireUser(req, env);
+  if (base.error) return base;
+
+  const now = Math.floor(Date.now() / 1000);
+  const decision = accessDecision(base.user, now);
+  if (decision.persistStatus && decision.persistStatus !== base.user.subscription_status) {
+    await env.DB.prepare('UPDATE users SET subscription_status = ? WHERE id = ?')
+      .bind(decision.persistStatus, base.user.id).run();
+    base.user.subscription_status = decision.persistStatus;
+  }
+  if (!decision.ok) return { error: json({ error: decision.message }, 402) };
+  return { payload: base.payload, user: base.user, decision };
+}
+
+const TD_HOST = 'api.twelvedata.com';
+const MD_HOST = 'api.marketdata.app';
+const TD_ENDPOINTS = new Set(['quote', 'time_series', 'sma', 'atr', 'earnings', 'earnings_calendar']);
+const TD_PARAMS = new Set([
+  'symbol', 'interval', 'outputsize', 'time_period', 'prepost', 'timezone', 'country',
+  'start_date', 'end_date', 'exchange', 'mic_code', 'format', 'dp', 'order', 'date', 'type',
+]);
+const MD_PARAMS = new Set(['side', 'expiration', 'date', 'dte', 'strike', 'range', 'from', 'to', 'strikeLimit']);
+
+// Rebuild the upstream URL from an allowlist. Vendor keys are attached only
+// after the parsed hostname is exactly that vendor — a query string that merely
+// contains the vendor name never receives a key.
+export function buildUpstreamUrl({ target, mdPath, searchParams, env }) {
+  if (mdPath) {
+    const raw = String(mdPath);
+    if (/[\\:@?#]|:\/\/|\.\./.test(raw)) return { error: 'Path not allowed' };
+    const m = raw.match(/^options\/(chain|expirations)\/([A-Za-z0-9.\-]{1,15})\/?$/);
+    if (!m) return { error: 'Path not allowed' };
+    if (!env || !env.MD_TOKEN) return { error: 'Market data is not configured' };
+    const params = new URLSearchParams();
+    const src = searchParams || new URLSearchParams();
+    for (const [k, v] of src.entries()) {
+      if (k === 'path' || k === 'url' || k.toLowerCase() === 'token' || k.toLowerCase() === 'apikey') continue;
+      if (!MD_PARAMS.has(k)) continue;
+      params.append(k, v);
+    }
+    params.set('token', env.MD_TOKEN);
+    const url = new URL('https://' + MD_HOST + '/v1/options/' + m[1] + '/' + m[2].toUpperCase() + '/');
+    url.search = params.toString();
+    if (url.hostname !== MD_HOST) return { error: 'Host not allowed' };
+    return { url: url.toString(), host: MD_HOST };
+  }
+
+  if (!target) return { error: 'Missing url or path param' };
+  let parsed;
+  try { parsed = new URL(target); } catch { return { error: 'Invalid url' }; }
+  if (parsed.protocol !== 'https:') return { error: 'Host not allowed' };
+  if (parsed.username || parsed.password) return { error: 'Host not allowed' };
+  if (parsed.hostname !== TD_HOST) return { error: 'Host not allowed' };
+  if (parsed.port && parsed.port !== '443') return { error: 'Host not allowed' };
+  const endpoint = parsed.pathname.replace(/^\/+|\/+$/g, '');
+  if (!TD_ENDPOINTS.has(endpoint)) return { error: 'Endpoint not allowed' };
+  if (!env || !env.TD_KEY) return { error: 'Market data is not configured' };
+  const clean = new URL('https://' + TD_HOST + '/' + endpoint);
+  for (const [k, v] of parsed.searchParams.entries()) {
+    const key = k.toLowerCase();
+    if (key === 'apikey' || key === 'token') continue;
+    if (!TD_PARAMS.has(k)) continue;
+    clean.searchParams.append(k, v);
+  }
+  clean.searchParams.set('apikey', env.TD_KEY);
+  if (clean.hostname !== TD_HOST) return { error: 'Host not allowed' };
+  return { url: clean.toString(), host: TD_HOST };
+}
+
+function proxyResponse(body, status, contentType, cacheHeader) {
+  return new Response(body, {
+    status,
+    headers: { ...responseCors, 'Content-Type': contentType || 'application/json', 'X-Cache': cacheHeader },
+  });
+}
+
+export async function handleProxy(req, env) {
   const url = new URL(req.url);
   const target = url.searchParams.get('url');
   const mdPath = url.searchParams.get('path');
-  if (!target && !mdPath) return new Response('Missing url or path param', { status: 400 });
+  if (!target && !mdPath) return json({ error: 'Missing url or path param' }, 400);
 
-  // Validate JWT
   const authCheck = await requireAuth(req, env);
   if (authCheck.error) return authCheck.error;
 
-  let proxyUrl;
-  let proxyHeaders = { 'User-Agent': 'OptionsEdgePro/1.0' };
+  const built = buildUpstreamUrl({ target, mdPath, searchParams: url.searchParams, env });
+  if (built.error || !built.url) return json({ error: built.error || 'Host not allowed' }, 400);
+  const proxyUrl = built.url;
 
-  if (mdPath) {
-    // MarketData.app proxy: ?path=options/chain/TSLA/&side=call&...
-    const params = new URLSearchParams();
-    params.set('token', env.MD_TOKEN);
-    for (const [k, v] of url.searchParams.entries()) {
-      if (k !== 'path') params.set(k, v);
-    }
-    proxyUrl = 'https://api.marketdata.app/v1/' + mdPath + '?' + params.toString();
-  } else if (target) {
-    // TwelveData proxy: inject API key server-side so frontend never sees it
-    proxyUrl = target;
-    if (proxyUrl.includes('api.twelvedata.com')) {
-      const tdUrl = new URL(proxyUrl);
-      tdUrl.searchParams.set('apikey', env.TD_KEY);
-      proxyUrl = tdUrl.toString();
-    }
-  }
-
-  // ── Check cache before hitting upstream API ──
   const cacheKey = proxyUrl;
   const cached = getCached(cacheKey);
-  if (cached) {
-    return new Response(cached.data, {
-      status: cached.status,
-      headers: {
-        ...CORS_HEADERS,
-        'Content-Type': cached.contentType,
-        'X-Cache': 'HIT',
-      },
-    });
-  }
+  if (cached) return proxyResponse(cached.data, cached.status, cached.contentType, 'HIT');
 
-  // ── Cache MISS — fetch from upstream (retry once on a transient 429 burst) ──
-  let proxyRes = await fetch(proxyUrl, { headers: proxyHeaders });
+  const proxyHeaders = { 'User-Agent': 'OptionsEdgePro/1.0' };
+  // Do not follow redirects. A 3xx to another host would send the vendor key along.
+  let proxyRes = await fetch(proxyUrl, { headers: proxyHeaders, redirect: 'manual' });
   if (proxyRes.status === 429) {
     await new Promise(r => setTimeout(r, 400));
-    proxyRes = await fetch(proxyUrl, { headers: proxyHeaders });
+    proxyRes = await fetch(proxyUrl, { headers: proxyHeaders, redirect: 'manual' });
+  }
+  if (proxyRes.status >= 300 && proxyRes.status < 400) {
+    return json({ error: 'Upstream redirect blocked' }, 502);
   }
   const data = await proxyRes.text();
   const contentType = proxyRes.headers.get('Content-Type') || 'application/json';
 
-  // Cache successful responses
   if (proxyRes.ok || proxyRes.status === 203) {
     putCache(cacheKey, data, contentType, proxyRes.status, getCacheTTL(proxyUrl));
-    return new Response(data, {
-      status: proxyRes.status,
-      headers: { ...CORS_HEADERS, 'Content-Type': contentType, 'X-Cache': 'MISS' },
-    });
+    return proxyResponse(data, proxyRes.status, contentType, 'MISS');
   }
 
-  // Quota / rate-limit (402 = credits exhausted, 429 = too many requests): serve the last-known
-  // value if we have one, so the app degrades to stale data instead of a hard error.
   if (proxyRes.status === 402 || proxyRes.status === 429) {
     const stale = getStale(cacheKey);
-    if (stale) {
-      return new Response(stale.data, {
-        status: stale.status,
-        headers: { ...CORS_HEADERS, 'Content-Type': stale.contentType, 'X-Cache': 'STALE-QUOTA' },
-      });
-    }
+    if (stale) return proxyResponse(stale.data, stale.status, stale.contentType, 'STALE-QUOTA');
   }
 
-  return new Response(data, {
-    status: proxyRes.status,
-    headers: { ...CORS_HEADERS, 'Content-Type': contentType, 'X-Cache': 'MISS' },
-  });
+  return json({ error: 'Upstream request failed', status: proxyRes.status }, proxyRes.status === 402 || proxyRes.status === 429 ? proxyRes.status : 502);
 }
 
 // ── Scoring engine (server-side — IP protection) ─────────────────────────────
@@ -1374,13 +1805,16 @@ async function handleIvSeed(req, env) {
 }
 
 // ── ETH Mean-Reversion (Mean-BT) webhook — TradingView alert → this endpoint → D1 ──
-// Protected by a shared token (not JWT — TradingView can't send one). MR is a timing signal,
-// not money/auth, so a baked token is acceptable; rotate MR_TOKEN below (or set env.MR_TOKEN) if needed.
-const MR_TOKEN = 'owp-mr-7f3a9c2e5b41';
-function _mrToken(env) { return (env && env.MR_TOKEN) || MR_TOKEN; }
+// Protected by a shared token (not JWT — TradingView can't send one). The token
+// must be set as the MR_TOKEN secret. There is no baked-in fallback.
+function _mrToken(env) {
+  const t = env && typeof env.MR_TOKEN === 'string' ? env.MR_TOKEN.trim() : '';
+  return t || null;
+}
 function _normTicker(t) { return String(t || '').trim().toUpperCase().split(':').pop(); } // "NASDAQ:KWEB" → "KWEB"
 
 async function handleMrWebhook(req, env, url) {
+  if (!_mrToken(env)) return json({ error: 'MR webhook is not configured' }, 503);
   // POST: TradingView posts the alert Message (we expect JSON) as the body. GET: read (token-gated) for debugging.
   if (req.method === 'GET') {
     if (url.searchParams.get('token') !== _mrToken(env)) return json({ error: 'bad token' }, 403);
@@ -1481,34 +1915,34 @@ async function handleScores(req, env) {
 export default {
   async fetch(request, env, ctx) {
     try {
+      bindCors(request, env);
       const url = new URL(request.url);
 
-      // CORS preflight
       if (request.method === 'OPTIONS') {
-        return new Response(null, { headers: CORS_HEADERS });
+        if (!responseCors['Access-Control-Allow-Origin']) {
+          return new Response(null, { status: 403, headers: responseCors });
+        }
+        return new Response(null, { status: 204, headers: responseCors });
       }
 
-      // Auth routes
-      if (url.pathname === '/auth/signup' && request.method === 'POST') return handleSignup(request, env);
-      if (url.pathname === '/auth/login'  && request.method === 'POST') return handleLogin(request, env);
-      if (url.pathname === '/auth/verify' && request.method === 'POST') return handleVerify(request, env);
+      if (url.pathname === '/auth/signup' && request.method === 'POST') return await handleSignup(request, env);
+      if (url.pathname === '/auth/login'  && request.method === 'POST') return await handleLogin(request, env);
+      if (url.pathname === '/auth/verify' && request.method === 'POST') return await handleVerify(request, env);
 
-      // Stripe routes
-      if (url.pathname === '/stripe/checkout' && request.method === 'POST') return handleCheckout(request, env);
-      if (url.pathname === '/stripe/webhook'  && request.method === 'POST') return handleWebhook(request, env);
+      if (url.pathname === '/stripe/checkout' && request.method === 'POST') return await handleCheckout(request, env);
+      if (url.pathname === '/stripe/portal'   && request.method === 'POST') return await handlePortal(request, env);
+      if (url.pathname === '/stripe/webhook'  && request.method === 'POST') return await handleWebhook(request, env);
 
-      // Server-side scoring (IP-protected scoring engine)
-      if (url.pathname === '/api/scores' && request.method === 'POST') return handleScores(request, env);
+      if (url.pathname === '/api/scores' && request.method === 'POST') return await handleScores(request, env);
 
-      // ETH Mean-BT signal webhook (TradingView) + token-gated read
-      if (url.pathname === '/api/mr') return handleMrWebhook(request, env, url);
+      if (url.pathname === '/api/mr') return await handleMrWebhook(request, env, url);
 
-      // Data proxy (existing functionality, now JWT-gated)
-      if (url.pathname === '/' || url.pathname === '') return handleProxy(request, env);
+      if (url.pathname === '/' || url.pathname === '') return await handleProxy(request, env);
 
-      return new Response('Not found', { status: 404 });
+      return new Response('Not found', { status: 404, headers: responseCors });
     } catch (err) {
-      return json({ error: err.message, stack: err.stack }, 500);
+      console.error('Worker error:', err && err.message ? err.message : err);
+      return json({ error: 'Internal error' }, 500);
     }
   }
 };
