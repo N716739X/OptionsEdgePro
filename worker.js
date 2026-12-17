@@ -726,15 +726,20 @@ export async function handleWebhook(req, env, opts = {}) {
 // In-memory Map cache: all requests in the same Worker isolate share this.
 // Cloudflare Workers keep isolates alive for seconds to minutes between
 // requests, so high-traffic periods get excellent cache hit rates.
-const CACHE_TTL_STOCK = 5 * 60 * 1000;   // 5 minutes for stock quotes/MR/SMA
+const CACHE_TTL_STOCK = 5 * 60 * 1000;   // 5 minutes for stock quotes/MR
 const CACHE_TTL_OPTIONS = 15 * 60 * 1000; // 15 minutes for options chains/expirations
+const CACHE_TTL_CANDLES = 4 * 60 * 60 * 1000; // daily candles: SMA-200 + ATR, 1 credit
+const CACHE_TTL_EARNINGS = 12 * 60 * 60 * 1000;
 const responseCache = new Map(); // key -> { data, contentType, status, expires }
 
-function getCacheTTL(proxyUrl) {
-  if (proxyUrl.includes('api.marketdata.app')) return CACHE_TTL_OPTIONS;
+function ttlForUrl(proxyUrl) {
+  let path = String(proxyUrl || '');
+  try { path = new URL(proxyUrl).pathname; } catch { /* keep raw */ }
+  if (path.includes('/stocks/candles/')) return CACHE_TTL_CANDLES;
+  if (path.includes('/stocks/earnings') || path.endsWith('/earnings') || path.endsWith('/earnings_calendar')) return CACHE_TTL_EARNINGS;
+  if (path.includes('/options/')) return CACHE_TTL_OPTIONS;
   return CACHE_TTL_STOCK;
 }
-
 const MAX_STALE = 24 * 60 * 60 * 1000; // serve stale-on-quota up to 24h old, then give up
 
 function getCached(key) {
@@ -801,17 +806,32 @@ const TD_PARAMS = new Set([
   'symbol', 'interval', 'outputsize', 'time_period', 'prepost', 'timezone', 'country',
   'start_date', 'end_date', 'exchange', 'mic_code', 'format', 'dp', 'order', 'date', 'type',
 ]);
-const MD_PARAMS = new Set(['side', 'expiration', 'date', 'dte', 'strike', 'range', 'from', 'to', 'strikeLimit']);
+const MD_PARAMS = new Set([
+  'side', 'expiration', 'date', 'dte', 'strike', 'range', 'from', 'to', 'strikeLimit',
+  '52week', 'extended', 'countback', 'mode', 'maxage',
+]);
 
 // Rebuild the upstream URL from an allowlist. Vendor keys are attached only
 // after the parsed hostname is exactly that vendor — a query string that merely
 // contains the vendor name never receives a key.
+function classifyMdPath(raw) {
+  const opt = raw.match(/^options\/(chain|expirations)\/([A-Za-z0-9.\-]{1,15})\/?$/);
+  if (opt) return '/v1/options/' + opt[1] + '/' + opt[2].toUpperCase() + '/';
+  const quote = raw.match(/^stocks\/quotes\/([A-Za-z0-9.\-]{1,15})\/?$/);
+  if (quote) return '/v1/stocks/quotes/' + quote[1].toUpperCase() + '/';
+  const candle = raw.match(/^stocks\/candles\/(D|W|M|H|1D|1W|1M)\/([A-Za-z0-9.\-]{1,15})\/?$/);
+  if (candle) return '/v1/stocks/candles/' + candle[1] + '/' + candle[2].toUpperCase() + '/';
+  const earn = raw.match(/^stocks\/earnings\/([A-Za-z0-9.\-]{1,15})\/?$/);
+  if (earn) return '/v1/stocks/earnings/' + earn[1].toUpperCase() + '/';
+  return null;
+}
+
 export function buildUpstreamUrl({ target, mdPath, searchParams, env }) {
   if (mdPath) {
     const raw = String(mdPath);
     if (/[\\:@?#]|:\/\/|\.\./.test(raw)) return { error: 'Path not allowed' };
-    const m = raw.match(/^options\/(chain|expirations)\/([A-Za-z0-9.\-]{1,15})\/?$/);
-    if (!m) return { error: 'Path not allowed' };
+    const path = classifyMdPath(raw);
+    if (!path) return { error: 'Path not allowed' };
     if (!env || !env.MD_TOKEN) return { error: 'Market data is not configured' };
     const params = new URLSearchParams();
     const src = searchParams || new URLSearchParams();
@@ -821,7 +841,7 @@ export function buildUpstreamUrl({ target, mdPath, searchParams, env }) {
       params.append(k, v);
     }
     params.set('token', env.MD_TOKEN);
-    const url = new URL('https://' + MD_HOST + '/v1/options/' + m[1] + '/' + m[2].toUpperCase() + '/');
+    const url = new URL('https://' + MD_HOST + path);
     url.search = params.toString();
     if (url.hostname !== MD_HOST) return { error: 'Host not allowed' };
     return { url: url.toString(), host: MD_HOST };
@@ -869,34 +889,18 @@ export async function handleProxy(req, env) {
   if (built.error || !built.url) return json({ error: built.error || 'Host not allowed' }, 400);
   const proxyUrl = built.url;
 
-  const cacheKey = proxyUrl;
-  const cached = getCached(cacheKey);
-  if (cached) return proxyResponse(cached.data, cached.status, cached.contentType, 'HIT');
-
-  const proxyHeaders = { 'User-Agent': 'OptionsEdgePro/1.0' };
-  // Do not follow redirects. A 3xx to another host would send the vendor key along.
-  let proxyRes = await fetch(proxyUrl, { headers: proxyHeaders, redirect: 'manual' });
-  if (proxyRes.status === 429) {
-    await new Promise(r => setTimeout(r, 400));
-    proxyRes = await fetch(proxyUrl, { headers: proxyHeaders, redirect: 'manual' });
-  }
-  if (proxyRes.status >= 300 && proxyRes.status < 400) {
+  const got = await readThroughCache(proxyUrl);
+  if (got.status >= 300 && got.status < 400) {
     return json({ error: 'Upstream redirect blocked' }, 502);
   }
-  const data = await proxyRes.text();
-  const contentType = proxyRes.headers.get('Content-Type') || 'application/json';
-
-  if (proxyRes.ok || proxyRes.status === 203) {
-    putCache(cacheKey, data, contentType, proxyRes.status, getCacheTTL(proxyUrl));
-    return proxyResponse(data, proxyRes.status, contentType, 'MISS');
+  if (got.status === 200 || got.status === 203) {
+    return proxyResponse(got.text, got.status, got.contentType, got.cacheHeader || 'MISS');
   }
-
-  if (proxyRes.status === 402 || proxyRes.status === 429) {
-    const stale = getStale(cacheKey);
+  if (got.status === 402 || got.status === 429) {
+    const stale = getStale(upstreamCacheKey(got.url || proxyUrl)) || getStale(upstreamCacheKey(proxyUrl));
     if (stale) return proxyResponse(stale.data, stale.status, stale.contentType, 'STALE-QUOTA');
   }
-
-  return json({ error: 'Upstream request failed', status: proxyRes.status }, proxyRes.status === 402 || proxyRes.status === 429 ? proxyRes.status : 502);
+  return json({ error: 'Upstream request failed', status: got.status }, got.status === 402 || got.status === 429 ? got.status : 502);
 }
 
 // ── Scoring engine (server-side — IP protection) ─────────────────────────────
@@ -914,18 +918,6 @@ const EARNINGS = {
   MRVL: '2026-05-28', ALAB: '2026-05-05', AVGO: '2026-06-04',
   MU: '2026-06-24',
 };
-
-async function fetchJSON(url, headers = {}, attempt = 0) {
-  const res = await fetch(url, { headers: { 'User-Agent': 'OptionsEdgePro/1.0', ...headers } });
-  // Retry transient rate-limit responses with a short backoff (scan fires several
-  // option-chain calls per ticker, so bursts can briefly hit the upstream limit).
-  if (res.status === 429 && attempt < 3) {
-    await new Promise(r => setTimeout(r, 300 * (attempt + 1)));
-    return fetchJSON(url, headers, attempt + 1);
-  }
-  if (!res.ok && res.status !== 203) throw new Error('HTTP ' + res.status);
-  return res.json();
-}
 
 // Run an async fn over items with a bounded concurrency (keeps the dashboard
 // scan from firing every ticker's option-chain calls at once and rate-limiting).
@@ -982,13 +974,14 @@ function mslFilterRoundStrikes(chain, price) {
   return out;
 }
 
-function dteFromStr(dateStr) {
+function dteFromStr(dateStr, now) {
   if (!dateStr) return null;
-  const parts = dateStr.split('-');
+  const parts = String(dateStr).split('-');
   if (parts.length !== 3) return null;
-  const exp = new Date(Date.UTC(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2])));
-  const now = new Date();
-  const todayUTC = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const exp = Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
+  if (Number.isNaN(exp)) return null;
+  const base = now ? new Date(now) : new Date();
+  const todayUTC = Date.UTC(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate());
   return Math.round((exp - todayUTC) / 86400000);
 }
 
@@ -1013,12 +1006,44 @@ function isThirdFriday(dateStr) {
   return day >= 15 && day <= 21;
 }
 
-function findBestExpiry(expirations, minDTE, maxDTE) {
-  const candidates = expirations.filter(e => {
-    const d = dteFromStr(e);
-    return d !== null && d >= minDTE && d <= maxDTE;
-  });
-  const monthly = candidates.filter(isThirdFriday);
+// Standard monthly OPEX is the 3rd Friday. MarketData lists that contract on the
+// Thursday settlement date; shifting it forward one day lands on the broker Friday.
+function isMonthlyOpex(dateStr) {
+  if (isThirdFriday(dateStr)) return true;
+  const parts = String(dateStr || '').split('-');
+  if (parts.length !== 3) return false;
+  const d = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10)));
+  if (Number.isNaN(d.getTime()) || d.getUTCDay() !== 4) return false;
+  d.setUTCDate(d.getUTCDate() + 1);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return isThirdFriday(y + '-' + m + '-' + dd);
+}
+
+// For the standard 30–45 DTE income window (or an explicit preferMonthly), a 3rd-Friday
+// monthly gets a 27–50 DTE grace window and beats a non-monthly weekly inside 30–45.
+// That keeps a 29-DTE monthly OPEX ahead of a 36-DTE weekly.
+export function findBestExpiry(expirations, minDTE, maxDTE, opts) {
+  const list = Array.isArray(expirations) ? expirations : [];
+  const now = opts && opts.now != null ? opts.now : undefined;
+  const dteOf = (e) => dteFromStr(e, now);
+  const inRange = (e, lo, hi) => {
+    const d = dteOf(e);
+    return d !== null && d >= lo && d <= hi;
+  };
+  const preferMonthly = (opts && opts.preferMonthly === true) || (Number(minDTE) === 30 && Number(maxDTE) === 45);
+  if (preferMonthly) {
+    const monthlies = list.filter(e => isMonthlyOpex(e) && inRange(e, 27, 50));
+    if (monthlies.length) {
+      const inside = monthlies.filter(e => inRange(e, minDTE, maxDTE));
+      const pool = (inside.length ? inside : monthlies).slice();
+      pool.sort((a, b) => dteOf(a) - dteOf(b));
+      return pool[0];
+    }
+  }
+  const candidates = list.filter(e => inRange(e, minDTE, maxDTE));
+  const monthly = candidates.filter(isMonthlyOpex);
   if (monthly.length > 0) return monthly[0];
   if (candidates.length > 0) return candidates[0];
   return null;
@@ -1263,17 +1288,424 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
 }
 export { scoreMslChains };
 
-// Module-level cached fetch (same behavior as scoreTicker's inner helper) so top-level functions
-// — handleIvSeed / backfillIvHistory — can use it too. (scoreTicker's own nested cachedFetch shadows
-// this within its scope; both are fine.) This was the seeding bug: those functions referenced a
-// cachedFetch that only existed inside scoreTicker → "cachedFetch is not defined" → nothing stored.
+// Cache key for public market data. Vendor tokens never become part of the key.
+export function upstreamCacheKey(rawUrl) {
+  const u = new URL(rawUrl);
+  const drop = [];
+  for (const k of u.searchParams.keys()) {
+    if (k.toLowerCase() === 'token' || k.toLowerCase() === 'apikey') drop.push(k);
+  }
+  for (const k of drop) u.searchParams.delete(k);
+  u.hash = '';
+  return u.toString();
+}
+
+// Cloudflare's caches.default is shared across isolates. Never store authenticated
+// app routes (/api/mr, /api/auth, /api/stripe, checkout) — only vendor market data.
+export function isSharedCacheable(rawUrl) {
+  let u;
+  try { u = new URL(rawUrl); } catch { return false; }
+  const path = u.pathname.toLowerCase();
+  if (path.startsWith('/api/mr') || path.startsWith('/api/auth') || path.startsWith('/api/stripe')
+      || path.startsWith('/auth/') || path.startsWith('/stripe/')) return false;
+  return u.hostname === MD_HOST || u.hostname === TD_HOST;
+}
+
+function cloudflareCache() {
+  try {
+    if (typeof caches === 'undefined' || !caches || !caches.default) return null;
+    return caches.default;
+  } catch { return null; }
+}
+
+async function sharedCacheMatch(rawUrl) {
+  if (!isSharedCacheable(rawUrl)) return null;
+  const cache = cloudflareCache();
+  if (!cache) return null;
+  try {
+    return await cache.match(new Request(upstreamCacheKey(rawUrl), { method: 'GET' }));
+  } catch { return null; }
+}
+
+async function sharedCachePut(rawUrl, text, status, contentType, ttlMs) {
+  if (!isSharedCacheable(rawUrl)) return;
+  if (status !== 200 && status !== 203) return;
+  const cache = cloudflareCache();
+  if (!cache) return;
+  try {
+    const seconds = Math.max(1, Math.ceil((ttlMs || CACHE_TTL_STOCK) / 1000));
+    const res = new Response(text, {
+      status,
+      headers: {
+        'Content-Type': contentType || 'application/json',
+        'Cache-Control': 'public, max-age=' + seconds,
+      },
+    });
+    await cache.put(new Request(upstreamCacheKey(rawUrl), { method: 'GET' }), res);
+  } catch { /* Node unit tests have no Cache API */ }
+}
+
+export function isOptionChainUrl(rawUrl) {
+  try { return /\/v1\/options\/chain\//.test(new URL(rawUrl).pathname); }
+  catch { return false; }
+}
+
+export function toCachedModeUrl(rawUrl) {
+  const u = new URL(rawUrl);
+  u.searchParams.set('mode', 'cached');
+  return u.toString();
+}
+
+export function toLiveModeUrl(rawUrl) {
+  const u = new URL(rawUrl);
+  u.searchParams.delete('mode');
+  return u.toString();
+}
+
+// mode=cached is 1 credit for the whole chain. 200 and 203 are hits.
+// 204 (nothing cached) and 402/403 (plan can't use cached mode) retry once live.
+export async function resolveChainFetch(url, get) {
+  if (!isOptionChainUrl(url)) {
+    const one = await get(url);
+    return Object.assign({}, one, { chainMode: null, url });
+  }
+  let explicit = null;
+  try { explicit = new URL(url).searchParams.get('mode'); } catch { explicit = null; }
+  if (explicit === 'live') {
+    const liveUrl = toLiveModeUrl(url);
+    const one = await get(liveUrl);
+    return Object.assign({}, one, { chainMode: 'live', url: liveUrl });
+  }
+  const cachedUrl = explicit === 'cached' ? url : toCachedModeUrl(url);
+  const first = await get(cachedUrl);
+  if (first.status === 200 || first.status === 203) {
+    return Object.assign({}, first, { chainMode: 'cached', url: cachedUrl });
+  }
+  if (first.status === 204 || first.status === 402 || first.status === 403) {
+    const liveUrl = toLiveModeUrl(url);
+    const second = await get(liveUrl);
+    return Object.assign({}, second, { chainMode: 'live', url: liveUrl });
+  }
+  return Object.assign({}, first, { chainMode: 'cached', url: cachedUrl });
+}
+
+async function readOne(url) {
+  const key = upstreamCacheKey(url);
+  const mem = getCached(key);
+  if (mem) return { status: mem.status, text: mem.data, contentType: mem.contentType, cacheHeader: 'HIT', url };
+  const shared = await sharedCacheMatch(url);
+  if (shared) {
+    const text = await shared.text();
+    const status = shared.status || 200;
+    const contentType = shared.headers.get('Content-Type') || 'application/json';
+    putCache(key, text, contentType, status, ttlForUrl(url));
+    return { status, text, contentType, cacheHeader: 'SHARED', url };
+  }
+  const headers = { 'User-Agent': 'OptionsEdgePro/1.0' };
+  // Do not follow redirects. A 3xx to another host would send the vendor key along.
+  let res = await fetch(url, { headers, redirect: 'manual' });
+  let attempt = 0;
+  while (res.status === 429 && attempt < 3) {
+    attempt++;
+    try { await res.text(); } catch { /* discard the rate-limit body before retrying */ }
+    await new Promise(r => setTimeout(r, 300 * attempt));
+    res = await fetch(url, { headers, redirect: 'manual' });
+  }
+  const text = await res.text();
+  const contentType = res.headers.get('Content-Type') || 'application/json';
+  if (res.status === 200 || res.status === 203) {
+    putCache(key, text, contentType, res.status, ttlForUrl(url));
+    await sharedCachePut(url, text, res.status, contentType, ttlForUrl(url));
+  }
+  return { status: res.status, text, contentType, cacheHeader: 'MISS', url };
+}
+
+async function readThroughCache(url) {
+  return resolveChainFetch(url, readOne);
+}
+
+export async function sharedCachedFetch(url, hooks) {
+  const got = await readThroughCache(url);
+  if (hooks && typeof hooks.onChainMode === 'function' && got.chainMode) hooks.onChainMode(got.chainMode);
+  if (got.status !== 200 && got.status !== 203) {
+    const err = new Error('HTTP ' + got.status);
+    err.status = got.status;
+    throw err;
+  }
+  if (!got.text) return null;
+  return JSON.parse(got.text);
+}
+
+// Module-level cached fetch so handleIvSeed / backfillIvHistory can use it too.
+// scoreTicker shadows this with a wrapper that records chainMode.
 async function cachedFetch(url) {
-  const cached = getCached(url);
-  if (cached) return JSON.parse(cached.data);
-  const data = await fetchJSON(url);
-  const ttl = url.includes('api.marketdata.app') ? CACHE_TTL_OPTIONS : CACHE_TTL_STOCK;
-  putCache(url, JSON.stringify(data), 'application/json', 200, ttl);
-  return data;
+  return sharedCachedFetch(url);
+}
+
+function ymdUTC(d) {
+  return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0');
+}
+
+function firstOf(v) { return Array.isArray(v) ? v[0] : v; }
+function numOf(v) {
+  const n = parseFloat(firstOf(v));
+  return Number.isFinite(n) ? n : NaN;
+}
+
+// MarketData quote payloads are length-1 arrays. changepct is a decimal (0.0124 → 1.24).
+export function mapMarketDataQuote(md) {
+  if (!md || typeof md !== 'object') return null;
+  if (md.s && md.s !== 'ok') return null;
+  let price = numOf(md.last);
+  if (!Number.isFinite(price)) price = numOf(md.mid);
+  if (!Number.isFinite(price)) {
+    const bid = numOf(md.bid), ask = numOf(md.ask);
+    if (Number.isFinite(bid) && Number.isFinite(ask)) price = (bid + ask) / 2;
+  }
+  if (!Number.isFinite(price)) return null;
+  const changepct = numOf(md.changepct);
+  const changePct = Number.isFinite(changepct) ? changepct * 100 : NaN;
+  const week52H = numOf(md['52weekHigh'] != null ? md['52weekHigh'] : md.fiftyTwoWeekHigh);
+  const week52L = numOf(md['52weekLow'] != null ? md['52weekLow'] : md.fiftyTwoWeekLow);
+  return {
+    price, close: price,
+    change: numOf(md.change),
+    changePct, percent_change: changePct,
+    week52H, week52L,
+    fifty_two_week: { high: week52H, low: week52L },
+    volume: firstOf(md.volume),
+  };
+}
+
+export function quoteFromTwelveData(q) {
+  if (!q || typeof q !== 'object') return null;
+  if (q.status === 'error') return null;
+  const price = parseFloat(q.close != null ? q.close : q.price);
+  if (!Number.isFinite(price)) return null;
+  const hi = q.fifty_two_week && q.fifty_two_week.high != null ? q.fifty_two_week.high : q.high;
+  const lo = q.fifty_two_week && q.fifty_two_week.low != null ? q.fifty_two_week.low : q.low;
+  const changePct = parseFloat(q.percent_change);
+  const week52H = parseFloat(hi);
+  const week52L = parseFloat(lo);
+  return {
+    price, close: price,
+    change: parseFloat(q.change),
+    changePct, percent_change: changePct,
+    week52H, week52L,
+    fifty_two_week: { high: week52H, low: week52L },
+  };
+}
+
+export async function loadQuote(ticker, env, opts = {}) {
+  const getJson = opts.getJson;
+  const symbol = String(ticker || '').toUpperCase();
+  if (env && env.MD_TOKEN) {
+    try {
+      const raw = await getJson('https://api.marketdata.app/v1/stocks/quotes/' + symbol + '/?52week=true&token=' + env.MD_TOKEN);
+      const mapped = mapMarketDataQuote(raw);
+      if (mapped) return Object.assign({ source: 'marketdata' }, mapped);
+    } catch { /* fall through to TwelveData when it is configured */ }
+  }
+  if (env && env.TD_KEY) {
+    const raw = await getJson('https://api.twelvedata.com/quote?symbol=' + symbol + '&country=United%20States&apikey=' + env.TD_KEY);
+    const mapped = quoteFromTwelveData(raw);
+    if (mapped) return Object.assign({ source: 'twelvedata' }, mapped);
+  }
+  throw new Error('Quote unavailable');
+}
+
+// Wilder ATR. First value is the SMA of the first `period` true ranges, then
+// ATR_i = (ATR_{i-1} * (period-1) + TR_i) / period. Series is oldest-first.
+export function wilderAtrSeries(highs, lows, closes, period = 14) {
+  const n = Math.min(highs.length, lows.length, closes.length);
+  if (!n || n < period) return [];
+  const tr = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const hl = highs[i] - lows[i];
+    if (i === 0) { tr[i] = hl; continue; }
+    tr[i] = Math.max(hl, Math.abs(highs[i] - closes[i - 1]), Math.abs(lows[i] - closes[i - 1]));
+  }
+  let atr = 0;
+  for (let i = 0; i < period; i++) atr += tr[i];
+  atr /= period;
+  const series = [atr];
+  for (let i = period; i < n; i++) {
+    atr = (atr * (period - 1) + tr[i]) / period;
+    series.push(atr);
+  }
+  return series;
+}
+
+// Daily candles → SMA of the most recent 200 closes, and the last 30 Wilder ATRs
+// (oldest-first, the order the sparkline already plots).
+export function indicatorsFromCandles(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.s === 'error' || raw.s === 'no_data') return null;
+  if (!Array.isArray(raw.c)) return null;
+  let h = Array.isArray(raw.h) ? raw.h.map(Number) : [];
+  let l = Array.isArray(raw.l) ? raw.l.map(Number) : [];
+  let c = raw.c.map(Number);
+  if (Array.isArray(raw.t) && raw.t.length === c.length && h.length === c.length && l.length === c.length) {
+    const idx = c.map((_, i) => i).sort((a, b) => Number(raw.t[a]) - Number(raw.t[b]));
+    h = idx.map(i => h[i]);
+    l = idx.map(i => l[i]);
+    c = idx.map(i => c[i]);
+  }
+  let sma200 = NaN;
+  if (c.length >= 200) {
+    let sum = 0, ok = true;
+    for (let i = c.length - 200; i < c.length; i++) {
+      if (!Number.isFinite(c[i])) { ok = false; break; }
+      sum += c[i];
+    }
+    if (ok) sma200 = sum / 200;
+  }
+  let atrSeries = [];
+  if (h.length === c.length && l.length === c.length && c.length >= 14) {
+    atrSeries = wilderAtrSeries(h, l, c, 14).slice(-30);
+  }
+  return { sma200, atrSeries };
+}
+
+export async function loadCandleIndicators(ticker, env, opts = {}) {
+  const getJson = opts.getJson;
+  const symbol = String(ticker || '').toUpperCase();
+  if (env && env.MD_TOKEN) {
+    try {
+      const raw = await getJson('https://api.marketdata.app/v1/stocks/candles/D/' + symbol + '/?countback=260&token=' + env.MD_TOKEN);
+      const ind = indicatorsFromCandles(raw);
+      if (ind) return { sma200: ind.sma200, atrSeries: ind.atrSeries, source: 'marketdata' };
+    } catch { /* TwelveData SMA + ATR below */ }
+  }
+  if (env && env.TD_KEY) {
+    const country = '&country=United%20States';
+    const smaData = await getJson('https://api.twelvedata.com/sma?symbol=' + symbol + '&interval=1day&time_period=200&outputsize=1' + country + '&apikey=' + env.TD_KEY).catch(() => ({ values: [] }));
+    const atrData = await getJson('https://api.twelvedata.com/atr?symbol=' + symbol + '&interval=1day&time_period=14&outputsize=30' + country + '&apikey=' + env.TD_KEY).catch(() => ({ values: [] }));
+    const smaVals = (smaData && smaData.values) || [];
+    const sma200 = parseFloat(smaVals.length > 0 ? smaVals[0].sma : (smaData && smaData.sma));
+    const atrSeries = ((atrData && atrData.values) || []).map(v => parseFloat(v.atr)).reverse();
+    return { sma200, atrSeries, source: 'twelvedata' };
+  }
+  return { sma200: NaN, atrSeries: [], source: 'none' };
+}
+
+export function reportDatesToYmd(reportDate) {
+  const arr = Array.isArray(reportDate) ? reportDate : (reportDate == null ? [] : [reportDate]);
+  const out = [];
+  for (const sec of arr) {
+    const n = Number(sec);
+    if (!Number.isFinite(n)) continue;
+    const d = new Date(n * 1000);
+    if (Number.isNaN(d.getTime())) continue;
+    out.push(ymdUTC(d));
+  }
+  return out;
+}
+
+export function earliestOnOrAfter(dates, todayStr) {
+  const fut = (dates || []).filter(d => typeof d === 'string' && d >= todayStr).sort();
+  return fut[0] || null;
+}
+
+// Quarterly cadence: median gap when we have history, otherwise +91 days from the latest report.
+export function estimateNextEarnings(dates, now) {
+  const ds = (dates || []).filter(d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)).slice().sort();
+  if (!ds.length) return null;
+  const today = now instanceof Date ? now : new Date(now == null ? Date.now() : now);
+  const todayStr = ymdUTC(today);
+  const todayMs = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const upcoming = ds.filter(d => d >= todayStr);
+  if (upcoming.length) return upcoming[0];
+  let med = 91;
+  if (ds.length >= 2) {
+    const gaps = [];
+    for (let i = 1; i < ds.length; i++) {
+      gaps.push((Date.parse(ds[i] + 'T00:00:00Z') - Date.parse(ds[i - 1] + 'T00:00:00Z')) / 86400000);
+    }
+    gaps.sort((a, b) => a - b);
+    const mid = gaps[Math.floor(gaps.length / 2)];
+    if (mid && Number.isFinite(mid) && mid > 0) med = mid;
+  }
+  let nx = new Date(ds[ds.length - 1] + 'T00:00:00Z');
+  let g = 0;
+  while (nx.getTime() <= todayMs && g++ < 12) nx = new Date(nx.getTime() + med * 86400000);
+  if (nx.getTime() <= todayMs) return null;
+  return ymdUTC(nx);
+}
+
+function tdEarningsEntries(data) {
+  if (!data) return [];
+  if (Array.isArray(data)) return data;
+  const e = data.earnings;
+  if (Array.isArray(e)) return e;
+  if (e && typeof e === 'object') {
+    let o = [];
+    for (const k of Object.keys(e)) {
+      const v = e[k];
+      if (Array.isArray(v)) o = o.concat(v);
+      else if (v && v.date) o.push(v);
+    }
+    return o;
+  }
+  return [];
+}
+
+export function hardcodedEarningsDate(ticker, todayStr) {
+  const e = EARNINGS[String(ticker || '').toUpperCase()];
+  if (!e || e < todayStr) return null;
+  return e;
+}
+
+export async function resolveEarningsDate(ticker, env, opts = {}) {
+  const getJson = opts.getJson;
+  const now = opts.now ? new Date(opts.now) : new Date();
+  const todayStr = ymdUTC(now);
+  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) + 120 * 86400000);
+  const endStr = ymdUTC(end);
+  const symbol = String(ticker || '').toUpperCase();
+  let mdFailed = !(env && env.MD_TOKEN);
+
+  if (!mdFailed) {
+    let forwardEmpty = false;
+    try {
+      const fwd = await getJson('https://api.marketdata.app/v1/stocks/earnings/' + symbol + '/?from=' + todayStr + '&to=' + endStr + '&token=' + env.MD_TOKEN);
+      if (!fwd || fwd.s === 'error') mdFailed = true;
+      else {
+        const next = earliestOnOrAfter(reportDatesToYmd(fwd.reportDate), todayStr);
+        if (next) return { date: next, source: 'marketdata', estimated: false };
+        forwardEmpty = true;
+      }
+    } catch { mdFailed = true; }
+    if (!mdFailed && forwardEmpty) {
+      try {
+        const hist = await getJson('https://api.marketdata.app/v1/stocks/earnings/' + symbol + '/?countback=8&token=' + env.MD_TOKEN);
+        if (!hist || hist.s === 'error') mdFailed = true;
+        else {
+          const est = estimateNextEarnings(reportDatesToYmd(hist.reportDate), now);
+          if (est) return { date: est, source: 'marketdata', estimated: true };
+        }
+      } catch { mdFailed = true; }
+    }
+  }
+
+  if (env && env.TD_KEY) {
+    try {
+      const tdEnd = new Date(now.getTime() + 400 * 86400000);
+      const calUrl = 'https://api.twelvedata.com/earnings_calendar?symbol=' + symbol + '&start_date=' + todayStr + '&end_date=' + ymdUTC(tdEnd) + '&apikey=' + env.TD_KEY;
+      const futs = tdEarningsEntries(await getJson(calUrl)).map(x => x && x.date).filter(x => typeof x === 'string' && x >= todayStr).sort();
+      if (futs.length) return { date: futs[0], source: 'twelvedata', estimated: false };
+    } catch { /* history estimate next */ }
+    try {
+      const eUrl = 'https://api.twelvedata.com/earnings?symbol=' + symbol + '&outputsize=8&apikey=' + env.TD_KEY;
+      const ds = tdEarningsEntries(await getJson(eUrl)).map(x => x && x.date).filter(x => typeof x === 'string');
+      const est = estimateNextEarnings(ds, now);
+      if (est) return { date: est, source: 'twelvedata', estimated: true };
+    } catch { /* hardcoded table is the last resort */ }
+  }
+
+  const hard = hardcodedEarningsDate(symbol, todayStr);
+  if (hard) return { date: hard, source: 'hardcoded', estimated: false };
+  return { date: null, source: 'none', estimated: false };
 }
 
 // ── True IV Rank ────────────────────────────────────────────────────────────────
@@ -1489,24 +1921,16 @@ async function computeIvRank(env, ticker, liveIv) {
 }
 
 async function scoreTicker(ticker, env, mrRecord) {
-  // Use internal cache for upstream API calls
+  const dataSources = { quote: 'marketdata', candles: 'none', earnings: 'none', chainMode: 'cached' };
+  // Same cache + chain mode=cached path as the module helper, plus telemetry for this ticker.
   async function cachedFetch(url) {
-    const cacheKey = url;
-    const cached = getCached(cacheKey);
-    if (cached) return JSON.parse(cached.data);
-    const data = await fetchJSON(url);
-    const dataStr = JSON.stringify(data);
-    const ttl = url.includes('api.marketdata.app') ? CACHE_TTL_OPTIONS : CACHE_TTL_STOCK;
-    putCache(cacheKey, dataStr, 'application/json', 200, ttl);
-    return data;
+    return sharedCachedFetch(url, {
+      onChainMode(mode) { if (mode === 'live') dataSources.chainMode = 'live'; },
+    });
   }
 
-  // Phase 1: price + SMA (parallel). Mean Reversion is NOT approximated here —
-  // IA-Mean-Reversion is closed-source, so the only real reading is the caller's
-  // TradingView webhook or manual entry (mrRecord). No TwelveData time_series fetch.
-  // &country=United States pins the US listing — some symbols are multi-exchange (e.g. SPCX
-  // lists on NASDAQ + Swiss SIX + Canadian CDRs), and TwelveData 400s on an ambiguous symbol.
-  const TD_COUNTRY = '&country=United%20States';
+  // Quote, SMA-200, and ATR come from MarketData daily candles (TwelveData only if that fails).
+  // Mean Reversion is the caller's TradingView webhook or manual entry — not a local proxy.
   const meanRev = finiteMr(mrRecord && mrRecord.value);
   const weeklyMeanRev = meanRev;
   const ethMr = meanRev == null ? null : {
@@ -1516,30 +1940,25 @@ async function scoreTicker(ticker, env, mrRecord) {
     source: (mrRecord && mrRecord.source) || 'webhook',
     updatedAt: mrRecord && mrRecord.updatedAt != null ? mrRecord.updatedAt : null,
   };
-  // Quote is essential; SMA-200 degrades gracefully. A just-IPO'd stock (e.g. SPCX) has no
-  // 200-day history, so TwelveData errors on the SMA — catch it → no value (criteria show
-  // unset) instead of failing the whole card.
-  const [quoteData, smaData] = await Promise.all([
-    cachedFetch('https://api.twelvedata.com/quote?symbol=' + ticker + TD_COUNTRY + '&apikey=' + env.TD_KEY),
-    cachedFetch('https://api.twelvedata.com/sma?symbol=' + ticker + '&interval=1day&time_period=200&outputsize=1' + TD_COUNTRY + '&apikey=' + env.TD_KEY).catch(() => ({ values: [] })),
+  const [quote, candles] = await Promise.all([
+    loadQuote(ticker, env, { getJson: cachedFetch }),
+    loadCandleIndicators(ticker, env, { getJson: cachedFetch }),
   ]);
+  dataSources.quote = quote.source;
+  dataSources.candles = candles.source;
 
-  const price = parseFloat(quoteData.close || quoteData.price);
-  const change = parseFloat(quoteData.change);
-  const changePct = parseFloat(quoteData.percent_change);
-  const week52H = parseFloat(quoteData.fifty_two_week?.high || quoteData.high);
-  const week52L = parseFloat(quoteData.fifty_two_week?.low || quoteData.low);
-  const smaVals = smaData.values || [];
-  const sma200 = parseFloat(smaVals.length > 0 ? smaVals[0].sma : (smaData.sma || NaN));
+  const price = quote.price;
+  const change = quote.change;
+  const changePct = quote.changePct;
+  const week52H = quote.week52H;
+  const week52L = quote.week52L;
+  const sma200 = candles.sma200;
+  const atrSeries = candles.atrSeries || [];
 
-  // Phase 2: expirations + ATR (parallel)
-  const [expData, atrData] = await Promise.all([
-    cachedFetch('https://api.marketdata.app/v1/options/expirations/' + ticker + '/?token=' + env.MD_TOKEN).catch(() => ({ expirations: [] })),
-    cachedFetch('https://api.twelvedata.com/atr?symbol=' + ticker + '&interval=1day&time_period=14&outputsize=30' + TD_COUNTRY + '&apikey=' + env.TD_KEY).catch(() => ({ values: [] })),
-  ]);
-
-  const expirations = normalizeExpirations(expData.expirations || []);
-  const atrSeries = (atrData.values || []).map(v => parseFloat(v.atr)).reverse();
+  // Phase 2: expirations. ATR already came off the daily candles.
+  const expData = await cachedFetch('https://api.marketdata.app/v1/options/expirations/' + ticker + '/?token=' + env.MD_TOKEN).catch(() => ({ expirations: [] }));
+  const rawExpirations = (expData && expData.expirations) || [];
+  const expirations = normalizeExpirations(rawExpirations);
 
   // CSP income trade: 30–45 DTE only (Laura OG, mirror of the MM45 call rule)
   let bestExpiry = findBestExpiry(expirations, 30, 45);
@@ -1547,49 +1966,14 @@ async function scoreTicker(ticker, env, mrRecord) {
 
   const dte = bestExpiry ? dteFromStr(bestExpiry) : null;
 
-  // Next earnings: prefer the EXACT Earnings Calendar (Grow plan); fall back to estimating from the
-  // /earnings history + quarterly cadence. No country filter (fundamentals endpoints reject it).
-  // Cached 12h (not the 5-min stock TTL) — earnings dates change rarely; avoids burning credits.
-  // Any failure → null so the criterion shows "verify", never a false "clear".
+  // Next earnings: MarketData reportDate first, then TwelveData, then the hardcoded table.
+  // Any failure leaves the date null so the criterion shows "verify", never a false "clear".
   let nextEarnings = null;
   try {
-    const _ymd = d => d.getFullYear() + '-' + ('0'+(d.getMonth()+1)).slice(-2) + '-' + ('0'+d.getDate()).slice(-2);
-    const _t = new Date(), _e = new Date(_t.getTime() + 400 * 86400000), todayStr = _ymd(_t);
-    const EARN_TTL = 12 * 60 * 60 * 1000;
-    const fetchCached = async (url) => {
-      const c = getCached(url);
-      if (c) return JSON.parse(c.data);
-      const d = await fetchJSON(url).catch(() => null);
-      if (d) putCache(url, JSON.stringify(d), 'application/json', 200, EARN_TTL);
-      return d;
-    };
-    const entries = (data) => {
-      if (!data) return [];
-      if (Array.isArray(data)) return data;
-      const e = data.earnings;
-      if (Array.isArray(e)) return e;
-      if (e && typeof e === 'object') { let o = []; for (const k of Object.keys(e)) { const v = e[k]; if (Array.isArray(v)) o = o.concat(v); else if (v && v.date) o.push(v); } return o; }
-      return [];
-    };
-    // 1) exact calendar
-    const calUrl = 'https://api.twelvedata.com/earnings_calendar?symbol=' + ticker + '&start_date=' + todayStr + '&end_date=' + _ymd(_e) + '&apikey=' + env.TD_KEY;
-    const futs = entries(await fetchCached(calUrl)).map(x => x && x.date).filter(x => typeof x === 'string' && x >= todayStr).sort();
-    if (futs.length) nextEarnings = futs[0];
-    // 2) estimate from history
-    if (!nextEarnings) {
-      const eUrl = 'https://api.twelvedata.com/earnings?symbol=' + ticker + '&outputsize=8&apikey=' + env.TD_KEY;
-      const ds = entries(await fetchCached(eUrl)).map(x => x && x.date).filter(x => typeof x === 'string').sort();
-      if (ds.length >= 2) {
-        const gaps = [];
-        for (let i = 1; i < ds.length; i++) gaps.push((new Date(ds[i]) - new Date(ds[i-1])) / 86400000);
-        gaps.sort((a,b) => a-b);
-        const med = gaps[Math.floor(gaps.length/2)] || 91;
-        let nx = new Date(ds[ds.length-1]), g = 0;
-        while (nx <= _t && g++ < 12) nx = new Date(nx.getTime() + med * 86400000);
-        nextEarnings = _ymd(nx);
-      }
-    }
-  } catch (e) { nextEarnings = null; }
+    const earned = await resolveEarningsDate(ticker, env, { getJson: cachedFetch });
+    nextEarnings = earned.date;
+    dataSources.earnings = earned.source;
+  } catch (e) { nextEarnings = null; dataSources.earnings = 'none'; }
 
   const earningsRisk = (bestExpiry && nextEarnings) ? (nextEarnings < bestExpiry) : null;
   let bestPremium = null, bestStrike = null, bestDelta = null, ivRank = null, todayAtmIv = null;
@@ -1765,7 +2149,7 @@ async function scoreTicker(ticker, env, mrRecord) {
     ticker,
     price, change, changePct, week52H, week52L, meanRev, weeklyMeanRev, ethMr, sma200,
     ivRank, ivRankSource, ivSamples, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
-    atrSeries, chainScored, mslExpiry: leapsExpiry,
+    atrSeries, chainScored, mslExpiry: leapsExpiry, expirations: rawExpirations, dataSources,
     // Covered-call-specific display data (its own expiry/strike/premium from the call chain)
     ccExpiry, ccDte, ccStrike, ccPremium, ccPremPct,
     put:   { score: putScore, total: 6, grade: scoreToGrade(putScore, 6), badge: putBadge, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7 },

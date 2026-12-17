@@ -414,6 +414,22 @@ header {
   justify-content: space-between;
   margin-bottom: 8px;
 }
+.expiry-select {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  background: var(--surface2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 6px;
+  max-width: 220px;
+  cursor: pointer;
+}
+.col-card .expiry-select { font-size: 10px; padding: 2px 4px; margin-top: 3px; max-width: 100%; }
+.info-val .expiry-select { font-size: 13px; font-weight: 800; color: var(--accent); max-width: 240px; }
 .card-ticker {
   font-size: 18px;
   font-weight: 800;
@@ -3226,12 +3242,39 @@ function isThirdFriday(dateStr) {
   var day   = d.getUTCDate();
   return day >= 15 && day <= 21;
 }
-function findBestExpiry(expirations, minDTE, maxDTE) {
-  var candidates = expirations.filter(function(e) {
+// 3rd Friday, or the Thursday settlement date that displays as that Friday.
+function isMonthlyOpex(dateStr) {
+  if (isThirdFriday(dateStr)) return true;
+  var parts = String(dateStr || '').split('-');
+  if (parts.length !== 3) return false;
+  var d = new Date(Date.UTC(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10)));
+  if (isNaN(d.getTime()) || d.getUTCDay() !== 4) return false;
+  d.setUTCDate(d.getUTCDate() + 1);
+  var y = d.getUTCFullYear();
+  var m = ('0' + (d.getUTCMonth() + 1)).slice(-2);
+  var dd = ('0' + d.getUTCDate()).slice(-2);
+  return isThirdFriday(y + '-' + m + '-' + dd);
+}
+// Standard 30–45 window (or preferMonthly) gives 3rd-Friday monthlies a 27–50 DTE
+// grace window so a 29-DTE monthly OPEX beats a 36-DTE weekly.
+function findBestExpiry(expirations, minDTE, maxDTE, opts) {
+  var list = expirations || [];
+  var preferMonthly = (opts && opts.preferMonthly === true) || (minDTE === 30 && maxDTE === 45);
+  function inRange(e, lo, hi) {
     var d = dteFromStr(e);
-    return d !== null && d >= minDTE && d <= maxDTE;
-  });
-  var monthly = candidates.filter(isThirdFriday);
+    return d !== null && d >= lo && d <= hi;
+  }
+  if (preferMonthly) {
+    var monthlies = list.filter(function(e) { return isMonthlyOpex(e) && inRange(e, 27, 50); });
+    if (monthlies.length) {
+      var inside = monthlies.filter(function(e) { return inRange(e, minDTE, maxDTE); });
+      var pool = (inside.length ? inside : monthlies).slice();
+      pool.sort(function(a, b) { return dteFromStr(a) - dteFromStr(b); });
+      return pool[0];
+    }
+  }
+  var candidates = list.filter(function(e) { return inRange(e, minDTE, maxDTE); });
+  var monthly = candidates.filter(isMonthlyOpex);
   if (monthly.length > 0) return monthly[0];
   if (candidates.length > 0) return candidates[0];
   return null;
@@ -3305,22 +3348,79 @@ function _estimateNextEarnings(pastData) {
   while (next <= today && g++ < 12) next = new Date(next.getTime() + med * 86400000);
   return _ymd(next);
 }
-// Next earnings for a ticker. Prefers the EXACT Earnings Calendar (Grow plan); if that yields
-// nothing, estimates from the /earnings history. Returns {date, estimated} or null.
+function _ymdUTC(d) {
+  return d.getUTCFullYear() + '-' + ('0'+(d.getUTCMonth()+1)).slice(-2) + '-' + ('0'+d.getUTCDate()).slice(-2);
+}
+function _reportDatesToYmd(reportDate) {
+  var arr = Array.isArray(reportDate) ? reportDate : (reportDate == null ? [] : [reportDate]);
+  var out = [];
+  for (var i = 0; i < arr.length; i++) {
+    var n = Number(arr[i]);
+    if (!isFinite(n)) continue;
+    var d = new Date(n * 1000);
+    if (isNaN(d.getTime())) continue;
+    out.push(_ymdUTC(d));
+  }
+  return out;
+}
+function _estimateFromYmd(dates, now) {
+  var ds = (dates || []).filter(function(d){ return typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d); }).slice().sort();
+  if (!ds.length) return null;
+  var today = now || new Date();
+  var todayStr = _ymdUTC(today);
+  var upcoming = ds.filter(function(d){ return d >= todayStr; });
+  if (upcoming.length) return upcoming[0];
+  var med = 91;
+  if (ds.length >= 2) {
+    var gaps = [];
+    for (var i = 1; i < ds.length; i++) gaps.push((Date.parse(ds[i] + 'T00:00:00Z') - Date.parse(ds[i-1] + 'T00:00:00Z')) / 86400000);
+    gaps.sort(function(a,b){ return a-b; });
+    var mid = gaps[Math.floor(gaps.length / 2)];
+    if (mid && isFinite(mid) && mid > 0) med = mid;
+  }
+  var todayMs = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  var nx = new Date(ds[ds.length - 1] + 'T00:00:00Z'), g = 0;
+  while (nx.getTime() <= todayMs && g++ < 12) nx = new Date(nx.getTime() + med * 86400000);
+  if (nx.getTime() <= todayMs) return null;
+  return _ymdUTC(nx);
+}
+// Next earnings: MarketData reportDate, then TwelveData, then the hardcoded table.
+// Returns {date, estimated, source} or null.
 async function fetchNextEarnings(ticker) {
-  var today = new Date(), todayStr = _ymd(today);
+  var today = new Date(), todayStr = _ymdUTC(today);
+  var end = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()) + 120 * 86400000);
+  var mdFailed = false;
   try {
-    var end = new Date(today.getTime() + 400 * 86400000);
-    var cal = await fetchTD('earnings_calendar', { symbol: ticker, start_date: todayStr, end_date: _ymd(end) });
+    var fwd = await fetchMD('stocks/earnings/' + ticker + '/', { from: todayStr, to: _ymdUTC(end) }, { soft: true });
+    if (!fwd || fwd.s === 'error') mdFailed = true;
+    else {
+      var futures = _reportDatesToYmd(fwd.reportDate).filter(function(d){ return d >= todayStr; }).sort();
+      if (futures.length) return { date: futures[0], estimated: false, source: 'marketdata' };
+    }
+  } catch (e) { if (e && e.billing) throw e; mdFailed = true; }
+  if (!mdFailed) {
+    try {
+      var hist = await fetchMD('stocks/earnings/' + ticker + '/', { countback: '8' }, { soft: true });
+      if (hist && hist.s !== 'error') {
+        var estMd = _estimateFromYmd(_reportDatesToYmd(hist.reportDate), today);
+        if (estMd) return { date: estMd, estimated: true, source: 'marketdata' };
+      }
+    } catch (e2) { if (e2 && e2.billing) throw e2; }
+  }
+  try {
+    var endTd = new Date(today.getTime() + 400 * 86400000);
+    var cal = await fetchTD('earnings_calendar', { symbol: ticker, start_date: todayStr, end_date: _ymd(endTd) });
     var futs = _earningsEntries(cal).map(function(e){ return e && e.date; })
                  .filter(function(x){ return typeof x === 'string' && x >= todayStr; }).sort();
-    if (futs.length) return { date: futs[0], estimated: false };
-  } catch (e) {}
+    if (futs.length) return { date: futs[0], estimated: false, source: 'twelvedata' };
+  } catch (e3) { if (e3 && e3.billing) throw e3; }
   try {
     var past = await fetchTD('earnings', { symbol: ticker, outputsize: 8 });
     var est = _estimateNextEarnings(past);
-    if (est) return { date: est, estimated: true };
-  } catch (e) {}
+    if (est) return { date: est, estimated: true, source: 'twelvedata' };
+  } catch (e4) { if (e4 && e4.billing) throw e4; }
+  var hard = EARNINGS[ticker];
+  if (hard && hard >= todayStr) return { date: hard, estimated: false, source: 'hardcoded' };
   return null;
 }
 // Earnings-before-expiry from a fetched date: true = before expiry (risk), false = after (clear),
@@ -3345,6 +3445,9 @@ var _mdInflight = {};
 function mdTTLFor(path) {
   if (path && path.indexOf('options/chain/') === 0) return MD_CACHE_TTL_CHAIN;
   if (path && path.indexOf('options/expirations/') === 0) return MD_CACHE_TTL_EXPIRY;
+  if (path && path.indexOf('stocks/candles/') === 0) return 4 * 60 * 60 * 1000;
+  if (path && path.indexOf('stocks/earnings/') === 0) return 12 * 60 * 60 * 1000;
+  if (path && path.indexOf('stocks/quotes/') === 0) return 5 * 60 * 1000;
   return MD_CACHE_TTL;
 }
 
@@ -3388,7 +3491,7 @@ function clearMDCache() {
   } catch(e) {}
 }
 
-async function fetchMD(path, params) {
+async function fetchMD(path, params, opts) {
   var cacheKey = mdCacheKey(path, params);
   var ttl = mdTTLFor(path);
 
@@ -3418,7 +3521,7 @@ async function fetchMD(path, params) {
         if (r.ok) break;
         errText = await r.text();
         // 404 with no_data = ticker has no options chain (e.g. ADRs, low-volume OTC)
-        if (r.status === 404 && errText.indexOf('no_data') !== -1) {
+        if (r.status === 404 && errText.indexOf('no_data') !== -1 && path.indexOf('options/chain/') === 0) {
           var emptyChain = { s: 'no_data', optionSymbol: [], strike: [], bid: [], ask: [], mid: [], delta: [], openInterest: [], expiration: [] };
           mdCacheSet(cacheKey, emptyChain);
           return emptyChain;
@@ -3435,13 +3538,25 @@ async function fetchMD(path, params) {
           var stale = mdCacheGetStale(cacheKey, MD_CACHE_TTL_STALE_ON_QUOTA);
           if (stale) return stale;
         }
-        // 402 is the app's own subscription gate (requireAuth), not MarketData — show the real reason.
-        if (r.status === 402) { var m402; try { m402 = JSON.parse(errText).error; } catch (e) {} lockForBilling('past_due'); throw new Error(m402 || 'Your OptionsEdge Pro subscription or trial has expired — please subscribe to continue.'); }
+        // requireAuth returns 402 for an inactive subscription. MarketData's own 402 is
+        // forwarded as "Upstream request failed" and, on a soft fetch, falls through to TwelveData.
+        if (r.status === 402) {
+          var parsed402 = {};
+          try { parsed402 = JSON.parse(errText); } catch (e) {}
+          var upstream402 = parsed402 && (parsed402.status === 402 || String(parsed402.error || '').indexOf('Upstream request failed') !== -1);
+          if (!(opts && opts.soft && upstream402)) {
+            lockForBilling('past_due');
+            var billErr = new Error(parsed402.error || 'Your OptionsEdge Pro subscription or trial has expired — please subscribe to continue.');
+            billErr.billing = true;
+            throw billErr;
+          }
+          throw new Error(parsed402.error || 'Market data unavailable (HTTP 402).');
+        }
         if (r.status === 401) throw new Error('Please log in again to continue.');
         throw new Error('Options data unavailable (HTTP ' + r.status + ').');
       }
       var data = await r.json();
-      if (data.s === 'no_data') {
+      if (data.s === 'no_data' && path.indexOf('options/chain/') === 0) {
         var empty = { s: 'no_data', optionSymbol: [], strike: [], bid: [], ask: [], mid: [], delta: [], openInterest: [], expiration: [] };
         mdCacheSet(cacheKey, empty);
         return empty;
@@ -3458,23 +3573,115 @@ async function fetchMD(path, params) {
   return fetchPromise;
 }
 
+function _mdFirst(v) { return Array.isArray(v) ? v[0] : v; }
+function _mdNum(v) { var n = parseFloat(_mdFirst(v)); return isFinite(n) ? n : NaN; }
+// MarketData quote arrays → the shape the analyzers already read off TwelveData.
+function mapMdQuote(md) {
+  if (!md || md.s && md.s !== 'ok') return null;
+  var price = _mdNum(md.last);
+  if (!isFinite(price)) price = _mdNum(md.mid);
+  if (!isFinite(price)) {
+    var bid = _mdNum(md.bid), ask = _mdNum(md.ask);
+    if (isFinite(bid) && isFinite(ask)) price = (bid + ask) / 2;
+  }
+  if (!isFinite(price)) return null;
+  var changepct = _mdNum(md.changepct);
+  var changePct = isFinite(changepct) ? changepct * 100 : NaN;
+  var week52H = _mdNum(md['52weekHigh'] != null ? md['52weekHigh'] : md.fiftyTwoWeekHigh);
+  var week52L = _mdNum(md['52weekLow'] != null ? md['52weekLow'] : md.fiftyTwoWeekLow);
+  return {
+    close: price, price: price,
+    change: _mdNum(md.change),
+    percent_change: changePct,
+    fifty_two_week: { high: week52H, low: week52L },
+    high: week52H, low: week52L
+  };
+}
+function wilderAtrSeries(highs, lows, closes, period) {
+  period = period || 14;
+  var n = Math.min(highs.length, lows.length, closes.length);
+  if (!n || n < period) return [];
+  var tr = new Array(n);
+  for (var i = 0; i < n; i++) {
+    var hl = highs[i] - lows[i];
+    if (i === 0) { tr[i] = hl; continue; }
+    tr[i] = Math.max(hl, Math.abs(highs[i] - closes[i - 1]), Math.abs(lows[i] - closes[i - 1]));
+  }
+  var atr = 0;
+  for (var j = 0; j < period; j++) atr += tr[j];
+  atr /= period;
+  var series = [atr];
+  for (var k = period; k < n; k++) {
+    atr = (atr * (period - 1) + tr[k]) / period;
+    series.push(atr);
+  }
+  return series;
+}
+function indicatorsFromCandles(raw) {
+  if (!raw || raw.s === 'error' || raw.s === 'no_data' || !Array.isArray(raw.c)) return null;
+  var h = Array.isArray(raw.h) ? raw.h.map(Number) : [];
+  var l = Array.isArray(raw.l) ? raw.l.map(Number) : [];
+  var c = raw.c.map(Number);
+  if (Array.isArray(raw.t) && raw.t.length === c.length && h.length === c.length && l.length === c.length) {
+    var idx = c.map(function(_, i) { return i; }).sort(function(a, b) { return Number(raw.t[a]) - Number(raw.t[b]); });
+    h = idx.map(function(i) { return h[i]; });
+    l = idx.map(function(i) { return l[i]; });
+    c = idx.map(function(i) { return c[i]; });
+  }
+  var sma200 = NaN;
+  if (c.length >= 200) {
+    var sum = 0, ok = true;
+    for (var i = c.length - 200; i < c.length; i++) {
+      if (!isFinite(c[i])) { ok = false; break; }
+      sum += c[i];
+    }
+    if (ok) sma200 = sum / 200;
+  }
+  var atrSeries = [];
+  if (h.length === c.length && l.length === c.length && c.length >= 14) {
+    atrSeries = wilderAtrSeries(h, l, c, 14).slice(-30);
+  }
+  return { sma200: sma200, atrSeries: atrSeries };
+}
+async function fetchMarketQuote(ticker) {
+  try {
+    var md = await fetchMD('stocks/quotes/' + ticker + '/', { '52week': 'true' }, { soft: true });
+    var mapped = mapMdQuote(md);
+    if (mapped) return mapped;
+  } catch (e) { if (e && e.billing) throw e; }
+  return fetchTD('quote', { symbol: ticker });
+}
+async function fetchDailyIndicators(ticker) {
+  try {
+    var data = await fetchMD('stocks/candles/D/' + ticker + '/', { countback: 260 }, { soft: true });
+    var ind = indicatorsFromCandles(data);
+    if (ind) return ind;
+  } catch (e) { if (e && e.billing) throw e; }
+  return null;
+}
 async function fetchPriceData(ticker, tf) {
-  var useTF = tf || currentTF; // callers can pin a timeframe; analyzer tabs use currentTF
-  // Quote is essential; SMA-200 degrades gracefully. A just-IPO'd stock (e.g. SPCX) has
-  // no 200-day history, so TwelveData errors on the SMA — catch it → NaN (criteria show N/A)
-  // instead of failing the whole load. MR is the real TradingView/manual reading, or unset.
-  var [quoteData, smaData] = await Promise.all([
-    fetchTD('quote',  { symbol: ticker }),
-    fetchTD('sma',    { symbol: ticker, interval: useTF, time_period: 200, outputsize: 1 }).catch(function(){ return { values: [] }; })
+  void tf; // SMA is always the 200-day daily series; callers still pass a chart timeframe.
+  // Quote and the 200-day SMA come from MarketData daily candles.
+  // MR is the real TradingView/manual reading, or unset.
+  var pack = await Promise.all([
+    fetchMarketQuote(ticker),
+    fetchDailyIndicators(ticker).catch(function(e){ if (e && e.billing) throw e; return null; })
   ]);
+  var quoteData = pack[0], ind = pack[1];
   var meanRev = realMeanRev(ticker);
   var price    = parseFloat(quoteData.close || quoteData.price);
   var change   = parseFloat(quoteData.change);
   var changePct= parseFloat(quoteData.percent_change);
   var week52H  = parseFloat(quoteData.fifty_two_week && quoteData.fifty_two_week.high  ? quoteData.fifty_two_week.high  : quoteData.high);
   var week52L  = parseFloat(quoteData.fifty_two_week && quoteData.fifty_two_week.low   ? quoteData.fifty_two_week.low   : quoteData.low);
-  var smaVals  = smaData.values || [];
-  var sma200   = parseFloat(smaVals.length > 0 ? smaVals[0].sma : (smaData.sma || NaN));
+  var sma200   = (ind && isFinite(ind.sma200)) ? ind.sma200 : NaN;
+  if (!ind) {
+    try {
+      var smaData = await fetchTD('sma', { symbol: ticker, interval: '1day', time_period: 200, outputsize: 1 });
+      var smaVals = smaData.values || [];
+      sma200 = parseFloat(smaVals.length > 0 ? smaVals[0].sma : (smaData.sma || NaN));
+    } catch (e) { sma200 = NaN; }
+  }
   return { price, change, changePct, week52H, week52L, meanRev, sma200 };
 }
 
@@ -3523,10 +3730,12 @@ async function fetchIVRank(ticker, expiration) {
 }
 
 async function fetchATRSeries(ticker) {
-  // 30 daily ATR values for sparkline — measures price volatility trend
+  // 30 daily Wilder ATR values, oldest first — same series the scoring engine plots.
+  var ind = await fetchDailyIndicators(ticker);
+  if (ind && ind.atrSeries && ind.atrSeries.length) return ind.atrSeries;
   var data = await fetchTD('atr', { symbol: ticker, interval: '1day', time_period: 14, outputsize: 30 });
   var vals = data.values || [];
-  return vals.map(function(v) { return parseFloat(v.atr); }).reverse(); // oldest first
+  return vals.map(function(v) { return parseFloat(v.atr); }).reverse();
 }
 
 async function fetchExpirations(ticker) {
@@ -3552,6 +3761,53 @@ function expiryDisplay(d) {
     return y + '-' + m + '-' + dd;
   }
   return d;
+}
+function matchExpiry(list, selected) {
+  if (!selected) return null;
+  list = list || [];
+  if (list.indexOf(selected) !== -1) return selected;
+  for (var i = 0; i < list.length; i++) {
+    if (expiryDisplay(list[i]) === selected || expiryDisplay(list[i]) === expiryDisplay(selected)) return list[i];
+  }
+  return null;
+}
+function expirySelectHtml(expirations, selected, onchangeExpr) {
+  var list = expirations || [];
+  if (!list.length) return selected ? expiryDisplay(selected) : '';
+  var matched = matchExpiry(list, selected) || selected;
+  var opts = list.map(function(e) {
+    var dte = dteFromStr(e);
+    var label = expiryDisplay(e) + (dte == null ? '' : ' · ' + dte + 'd') + (isMonthlyOpex(e) ? ' · Monthly' : '');
+    return '<option value="' + e + '"' + (e === matched ? ' selected' : '') + '>' + label + '</option>';
+  }).join('');
+  return '<select class="expiry-select" aria-label="Expiration" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()" onchange="event.stopPropagation();' + onchangeExpr + '">' + opts + '</select>';
+}
+var _forcedExpiry = null;
+function pickCardExpiry(ticker, strategy, expiry) {
+  _forcedExpiry = { ticker: ticker, strategy: strategy, expiry: expiry };
+  navigateToAnalyzer(ticker, strategy);
+}
+function resolvePickedExpiry(ticker, strategy, overrideExpiry, expirations) {
+  var raw = overrideExpiry || null;
+  if (!raw && _forcedExpiry && _forcedExpiry.ticker === ticker && _forcedExpiry.strategy === strategy) {
+    raw = _forcedExpiry.expiry;
+    _forcedExpiry = null;
+  }
+  if (!raw) return null;
+  return matchExpiry(expirations, raw) || raw;
+}
+function cardExpiryValue(d, strategy) {
+  if (!d) return null;
+  if (strategy === 'cc' && d.ccExpiry) return d.ccExpiry;
+  if (strategy === 'msl' && d.mslExpiry) return d.mslExpiry;
+  return d.expiry;
+}
+function expiryCardControl(ticker, d, strategy) {
+  var selected = cardExpiryValue(d, strategy);
+  if (d.expirations && d.expirations.length) {
+    return expirySelectHtml(d.expirations, selected, "pickCardExpiry('" + ticker + "','" + strategy + "', this.value)");
+  }
+  return selected ? ' · ' + expiryDisplay(selected) : '';
 }
 
 function _recentTradingDay() {
@@ -4059,7 +4315,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
     '<div class="card-header">' +
       '<div>' +
         '<div class="card-ticker">' + (isBestTrade ? '<span class="top3-star">★</span>' : '') + ticker + '</div>' +
-        '<div class="card-name">' + (strategy.toUpperCase()) + (function(){ var ex = (strategy === 'cc' && d.ccExpiry) ? d.ccExpiry : (strategy === 'msl' && d.mslExpiry) ? d.mslExpiry : d.expiry; return ex ? ' · ' + expiryDisplay(ex) : ''; })() + '</div>' +
+        '<div class="card-name">' + (strategy.toUpperCase()) + expiryCardControl(ticker, d, strategy) + '</div>' +
       '</div>' +
       '<div class="grade-box grade-' + grade + '">' + (grade || '—') + '</div>' +
     '</div>' +
@@ -4315,11 +4571,12 @@ async function fetchTickerData(ticker) {
     ]);
     var expirations = _p2[0];
     d.atrSeries    = _p2[1]; // 30-day ATR for sparkline
-    var bestExpiry = findBestExpiry(expirations, 30, 50);
-    if (!bestExpiry) bestExpiry = findBestExpiry(expirations, 25, 60);
+    var bestExpiry = findBestExpiry(expirations, 30, 45);
+    if (!bestExpiry) bestExpiry = findBestExpiry(expirations, 25, 45);
 
     var dte          = bestExpiry ? dteFromStr(bestExpiry) : null;
-    var earningsRisk = bestExpiry ? earningsBeforeExpiry(ticker, bestExpiry) : null;
+    var _neDash = await fetchNextEarnings(ticker).catch(function(){ return null; });
+    var earningsRisk = (bestExpiry && _neDash && _neDash.date) ? (_neDash.date < bestExpiry) : null;
     var bestPremium  = null, bestStrike = null, bestDelta = null, ivRank = null;
 
     if (bestExpiry) {
@@ -4794,6 +5051,7 @@ function applyServerScores(s) {
     ccPremium:   s.ccPremium,
     ccPremPct:   s.ccPremPct,
     atrSeries:   s.atrSeries,
+    expirations: s.expirations || [],
     putScore:    s.put.score,
     ccScore:     s.cc.score,
     synthScore:  s.synth.score,
@@ -5138,7 +5396,7 @@ function compareCspStrike() {
   out.innerHTML = html;
 }
 
-async function runPut(forceTicker) {
+async function runPut(forceTicker, overrideExpiry) {
   var ticker = forceTicker || document.getElementById('put-ticker').value.trim().toUpperCase();
   if (!ticker) return;
   var inp = document.getElementById('put-ticker'); if (inp) inp.value = ticker;
@@ -5156,9 +5414,10 @@ async function runPut(forceTicker) {
     //  Accumulation — ATM/closer, 60–90+ DTE for a bigger credit & lower effective buy price; looser entry.
     var acq = _cspIntent === 'accumulation';
     var targetDelta = acq ? -0.50 : -0.20; // accumulation = ATM (~0.50Δ); income = OTM (~0.20Δ)
-    var bestExpiry = acq
+    var pickedExpiry = resolvePickedExpiry(ticker, 'put', overrideExpiry, expirations);
+    var bestExpiry = pickedExpiry || (acq
       ? (findBestExpiry(expirations, 60, 90) || findBestExpiry(expirations, 50, 120))
-      : (findBestExpiry(expirations, 30, 45) || findBestExpiry(expirations, 25, 45));
+      : (findBestExpiry(expirations, 30, 45) || findBestExpiry(expirations, 25, 45)));
     if (!bestExpiry) throw new Error(acq ? 'No expiry in the 60–90 DTE window.' : 'No expiry in 30-45 DTE window.');
     var dte = dteFromStr(bestExpiry);
 
@@ -5249,7 +5508,7 @@ async function runPut(forceTicker) {
     // Strip holds only what's unique to the setup — 200 SMA & MR are in the header above, and
     // Assignment Capital = Margin Req. in the Trade Summary below, so they're not repeated here.
     html += '<div class="info-box">' +
-      '<div class="info-item"><div class="info-label">Expiry</div><div class="info-val">' + expiryDisplay(bestExpiry) + '</div></div>' +
+      '<div class="info-item"><div class="info-label">Expiry</div><div class="info-val">' + expirySelectHtml(expirations, bestExpiry, "runPut('" + ticker + "', this.value)") + '</div></div>' +
       '<div class="info-item"><div class="info-label">DTE</div><div class="info-val">' + dte + '</div></div>' +
       '<div class="info-item"><div class="info-label">Target Strike</div><div class="info-val">' + (bestStrike ? fmtDollar(bestStrike) : '—') + '</div></div>' +
       '<div class="info-item"><div class="info-label">Premium (Mid)</div><div class="info-val">' + (bestPremium ? fmtDollar(bestPremium) : '—') + '</div></div>' +
@@ -5389,7 +5648,7 @@ async function runPut(forceTicker) {
 // ═══════════════════════════════════════════════════════
 // CC ANALYZER
 // ═══════════════════════════════════════════════════════
-async function runCC(forceTicker) {
+async function runCC(forceTicker, overrideExpiry) {
   var ticker = forceTicker || document.getElementById('cc-ticker').value.trim().toUpperCase();
   if (!ticker) return;
   var inp = document.getElementById('cc-ticker'); if (inp) inp.value = ticker;
@@ -5403,7 +5662,8 @@ async function runCC(forceTicker) {
     setStatus('cc-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
     // Laura OG: sell income calls 30–45 DTE only — "no world" where an income call is > 45 DTE.
-    var bestExpiry  = findBestExpiry(expirations, 30, 45) || findBestExpiry(expirations, 25, 45);
+    var pickedExpiry = resolvePickedExpiry(ticker, 'cc', overrideExpiry, expirations);
+    var bestExpiry  = pickedExpiry || findBestExpiry(expirations, 30, 45) || findBestExpiry(expirations, 25, 45);
     if (!bestExpiry) throw new Error('No expiry in 30-45 DTE window.');
     var dte = dteFromStr(bestExpiry);
 
@@ -5467,7 +5727,7 @@ async function runCC(forceTicker) {
       '<div class="info-item"><div class="info-label">Upside if Assigned</div><div class="info-val">' + (upsidePct !== null ? '+'+fmt(upsidePct,2)+'%' : '—') + '</div></div>' +
       '<div class="info-item"><div class="info-label">Total Return</div><div class="info-val">' + (totalRet !== null ? '+'+fmt(totalRet,2)+'%' : '—') + '</div></div>' +
       '<div class="info-item"><div class="info-label">Effective Sale (if Called)</div><div class="info-val">' + (calledAway ? fmtDollar(calledAway) : '—') + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Expiry</div><div class="info-val">' + expiryDisplay(bestExpiry) + '</div></div>' +
+      '<div class="info-item"><div class="info-label">Expiry</div><div class="info-val">' + expirySelectHtml(expirations, bestExpiry, "runCC('" + ticker + "', this.value)") + '</div></div>' +
       '<div class="info-item"><div class="info-label">DTE</div><div class="info-val">' + dte + '</div></div>' +
       '<div class="info-item"><div class="info-label">Target Strike</div><div class="info-val">' + (bestStrike ? fmtDollar(bestStrike) : '—') + '</div></div>' +
       '<div class="info-item"><div class="info-label">Premium (Mid)</div><div class="info-val">' + (bestPremium ? fmtDollar(bestPremium) : '—') + '</div></div>' +
@@ -5959,7 +6219,7 @@ function renderCollarPositions() {
 // ═══════════════════════════════════════════════════════
 // SYNTHETIC LONG ANALYZER — same-strike call+put
 // ═══════════════════════════════════════════════════════
-async function runSynth(forceTicker) {
+async function runSynth(forceTicker, overrideExpiry) {
   var ticker = forceTicker || document.getElementById('synth-ticker').value.trim().toUpperCase();
   if (!ticker) return;
   var btn = document.getElementById('synth-btn');
@@ -5980,7 +6240,7 @@ async function runSynth(forceTicker) {
     }
     if (synthExp.length === 0) throw new Error('No expirations ≥ 365 days.');
     synthExp.sort(function(a,b) { return dteFromStr(b) - dteFromStr(a); });
-    var bestExpiry = synthExp[0]; // farthest available
+    var bestExpiry = resolvePickedExpiry(ticker, 'synth', overrideExpiry, expirations) || synthExp[0]; // farthest available, unless the user picked one
     var dte = dteFromStr(bestExpiry);
 
     setStatus('synth-status', spinner() + 'Call & put chains…', 'loading');
@@ -6072,7 +6332,7 @@ async function runSynth(forceTicker) {
 
     var html = priceBarHtml(ticker, pd, '4H');
     html += '<div class="info-box">' +
-      '<div class="info-item"><div class="info-label">Expiry</div><div class="info-val">' + expiryDisplay(bestExpiry) + '</div></div>' +
+      '<div class="info-item"><div class="info-label">Expiry</div><div class="info-val">' + expirySelectHtml(expirations, bestExpiry, "runSynth('" + ticker + "', this.value)") + '</div></div>' +
       '<div class="info-item"><div class="info-label">DTE</div><div class="info-val">' + dte + '</div></div>' +
       '<div class="info-item"><div class="info-label">Strike</div><div class="info-val">' + fmtDollar(atmStrike) + ' (same for both legs)</div></div>' +
       '<div class="info-item"><div class="info-label">Net Cost</div><div class="info-val">' + (netCost !== null ? (netCost >= 0 ? fmtDollar(netCost) + ' debit' : fmtDollar(Math.abs(netCost)) + ' credit') : '—') + ' (' + (netCostPct !== null ? fmt(Math.abs(netCostPct),2)+'%' : '—') + ')</div></div>' +
@@ -6896,7 +7156,7 @@ async function gradeMsl() {
 // ═══════════════════════════════════════════════════════
 // MSL DETAIL ANALYZER
 // ═══════════════════════════════════════════════════════
-async function runMsl(forceTicker) {
+async function runMsl(forceTicker, overrideExpiry) {
   var ticker = forceTicker || document.getElementById('msl-ticker').value.trim().toUpperCase();
   if (!ticker) return;
   document.getElementById('msl-results').innerHTML = '';
@@ -6914,7 +7174,7 @@ async function runMsl(forceTicker) {
     }
     if (mslExp.length === 0) throw new Error('No expirations ≥ 365 days.');
     mslExp.sort(function(a,b) { return dteFromStr(b) - dteFromStr(a); });
-    var bestExpiry = mslExp[0];
+    var bestExpiry = resolvePickedExpiry(ticker, 'msl', overrideExpiry, expirations) || mslExp[0];
     var dte = dteFromStr(bestExpiry);
 
     setStatus('msl-status', spinner() + 'Call & put chains…', 'loading');
@@ -7049,7 +7309,7 @@ async function runMsl(forceTicker) {
     var html = priceBarHtml(ticker, pd, '4H');
     // Compact expiry/DTE chip (everything else moved into Trade Summary to avoid duplication)
     html += '<div style="display:flex;gap:14px;align-items:center;padding:8px 14px;margin-bottom:10px;background:var(--surface2);border-radius:8px;border:1px solid var(--border);font-size:11px">' +
-      '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700">Expiry</span><span style="color:var(--accent);font-weight:800">' + expiryDisplay(bestExpiry) + '</span>' +
+      '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700">Expiry</span>' + expirySelectHtml(expirations, bestExpiry, "runMsl('" + ticker + "', this.value)") +
       '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700;margin-left:8px">DTE</span><span style="color:var(--accent);font-weight:800">' + dte + ' days</span>' +
       '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700;margin-left:8px">Net Debit % of Price</span><span style="color:' + (netDebitPct !== null && netDebitPct <= 33 ? 'var(--green)' : 'var(--accent)') + ';font-weight:800">' + (netDebitPct !== null ? fmt(netDebitPct,1) + '%' : '—') + '</span>' +
       '<span style="margin-left:8px">' + mrFooterHtml(ticker, pd.meanRev) + '</span>' +
