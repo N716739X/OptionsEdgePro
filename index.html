@@ -345,7 +345,7 @@ header {
   min-width: 0;
 }
 .dash-col-sub {
-  font-size: 9px;
+  font-size: 11px;
   color: var(--text-muted);
   font-weight: 500;
 }
@@ -409,7 +409,7 @@ header {
   text-shadow: 0 0 6px rgba(255,215,0,0.5);
 }
 .card-name {
-  font-size: 9px;
+  font-size: 12px;
   color: var(--text-muted);
   margin-top: 2px;
 }
@@ -489,21 +489,31 @@ header {
   box-shadow: 0 0 4px var(--accent);
 }
 
-/* Badge */
+/* Badge — separate pills so status, score, and caveats don't collapse into one string */
+.card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin-bottom: 8px;
+}
 .card-badge {
   display: inline-block;
-  font-size: 9px;
+  font-size: 12px;
   font-weight: 800;
-  padding: 2px 7px;
+  padding: 3px 8px;
   border-radius: 8px;
-  letter-spacing: 0.5px;
-  margin-bottom: 8px;
+  letter-spacing: 0.3px;
   text-transform: uppercase;
+  line-height: 1.25;
 }
 .badge-ideal   { background: rgba(0,255,204,0.15); color: var(--green); border: 1px solid var(--green); }
 .badge-watch   { background: rgba(255,204,0,0.12); color: var(--yellow); border: 1px solid var(--yellow); }
 .badge-notready{ background: rgba(255,34,102,0.12); color: var(--red); border: 1px solid var(--red); }
 .badge-wait    { background: rgba(255,152,0,0.14); color: #FF9800; border: 1px solid #FF9800; }
+.badge-score   { background: var(--surface2); color: var(--text); border: 1px solid var(--border2); letter-spacing: 0; }
+.badge-stale   { background: rgba(255,255,255,0.06); color: var(--text-muted); border: 1px solid var(--border); }
+.badge-mr      { background: rgba(120,120,140,0.15); color: var(--text); border: 1px solid var(--border2); cursor: pointer; }
 
 /* CSP intent toggle (Income vs Accumulation) */
 .csp-intent-toggle { display:inline-flex; border:1px solid var(--border2); border-radius:6px; overflow:hidden; margin-left:auto; }
@@ -529,18 +539,20 @@ header {
   background: var(--surface2);
 }
 .mini-box .mini-label {
-  font-size: 8px;
+  font-size: 11px;
   color: var(--text-muted);
   display: block;
-  line-height: 1;
-  margin-bottom: 2px;
+  line-height: 1.15;
+  margin-bottom: 3px;
+  letter-spacing: 0.2px;
 }
 .mini-box .mini-val {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   display: block;
-  line-height: 1;
+  line-height: 1.15;
 }
+.mini-box[data-gloss] { cursor: pointer; }
 .mini-pass { border-color: var(--pass); background: rgba(0,255,204,0.08); }
 .mini-pass .mini-val { color: var(--pass); }
 .mini-fail { border-color: var(--fail); background: rgba(255,34,102,0.08); }
@@ -553,7 +565,9 @@ header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 10px;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
   color: var(--text-muted);
   border-top: 1px solid var(--border);
   padding-top: 6px;
@@ -752,7 +766,7 @@ header {
 .badge-fail { width:20px;height:20px;border-radius:50%;background:var(--fail);color:#fff;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:900;flex-shrink:0; }
 .badge-na   { width:20px;height:20px;border-radius:50%;background:var(--surface);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--text-muted);flex-shrink:0; }
 .rank-pip { font-size:9px;background:var(--surface);border:1px solid var(--border);border-radius:3px;padding:1px 4px;color:var(--text-muted);flex-shrink:0; }
-.wt-pill { display:inline-block;font-size:9px;font-weight:700;padding:1px 5px;border-radius:3px;margin-left:6px;vertical-align:middle;letter-spacing:0.3px;cursor:help; }
+.wt-pill { display:inline-block;font-size:12px;font-weight:700;padding:2px 6px;border-radius:4px;margin-left:6px;vertical-align:middle;letter-spacing:0.2px;cursor:pointer; }
 .wt-pill.wt-t1 { background:rgba(155,89,182,0.18);color:#bd8ddd;border:1px solid rgba(155,89,182,0.4); }
 .wt-pill.wt-t2 { background:rgba(120,120,140,0.15);color:#a0a0b0;border:1px solid rgba(120,120,140,0.3); }
 .crit-label { font-weight:600;flex:1;font-size:12px; }
@@ -955,7 +969,8 @@ tbody td:first-child { text-align:left; }
 .strike-cell { font-weight:700; }
 
 /* LEAPS table */
-.leaps-table-wrap { overflow-x:auto;border-radius:8px;border:1px solid var(--border);margin-bottom:14px; }
+.leaps-table-wrap { overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:8px;border:1px solid var(--border);margin-bottom:14px; }
+.leaps-table-wrap table { min-width: 640px; }
 
 /* Scenarios */
 .scenarios { display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:16px; }
@@ -1537,6 +1552,85 @@ body {
 }
 input, textarea, select { -webkit-user-select: text; user-select: text; }
 
+/* Plain-English jargon popover — tap or click, not hover-only */
+.gloss-pop {
+  position: fixed;
+  z-index: 10050;
+  max-width: min(340px, calc(100vw - 16px));
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0;
+  text-transform: none;
+  box-shadow: 0 10px 32px rgba(0,0,0,0.45);
+}
+.gloss-pop[hidden] { display: none; }
+
+.quick-start {
+  margin: 12px 20px 0;
+  padding: 12px 40px 12px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: rgba(0,255,255,0.05);
+  position: relative;
+}
+.quick-start[hidden] { display: none; }
+.quick-start h2 { font-size: 13px; letter-spacing: 0.4px; margin: 0 0 6px; color: var(--accent); }
+.quick-start ol { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.45; }
+.quick-start li { margin: 3px 0; }
+.quick-start .qs-legend { margin-top: 8px; font-size: 12px; color: var(--text-muted); line-height: 1.4; }
+.qs-x {
+  position: absolute; top: 6px; right: 8px;
+  background: transparent; border: none; color: var(--text-muted);
+  font-size: 20px; cursor: pointer; line-height: 1; padding: 4px 8px;
+}
+
+.msl-handoff { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 4px 0 14px; }
+.msl-handoff .hbtn { font-size: 13px; padding: 8px 14px; }
+.msl-handoff-note { font-size: 12px; color: var(--text-muted); flex: 1 1 220px; }
+.col-more {
+  background: transparent; border: 1px dashed var(--border2); color: var(--accent);
+  border-radius: 8px; padding: 8px 10px; font-size: 12px; font-weight: 800; cursor: pointer;
+}
+.strike-snap { margin-bottom: 10px; }
+.strike-snap ul { margin: 6px 0 0; padding-left: 18px; }
+
+@media (max-width: 900px) {
+  header { padding: 8px 12px; }
+  .header-right { width: 100%; margin-left: 0; }
+  .tab-bar { padding: 0 8px; -webkit-overflow-scrolling: touch; }
+  .tab { padding: 12px 14px; flex: 0 0 auto; }
+  .ticker-strip, .dash-toolbar, .analyzer-container, .mini-rankings { padding-left: 12px; padding-right: 12px; }
+  .dash-columns { padding: 10px 12px; }
+  .analyzer-status-row { flex-wrap: wrap; align-items: flex-start; }
+  .analyzer-container { padding-top: 12px; padding-bottom: 24px; }
+  .price-bar { gap: 14px; padding: 12px; }
+  .quick-start { margin-left: 12px; margin-right: 12px; }
+  #msl-grade-inputs label, #synth-grade-inputs label { flex: 1 1 140px; }
+  #msl-grade-inputs input, #msl-grade-inputs select,
+  #synth-grade-inputs input, #synth-grade-inputs select { width: 100%; }
+  .msl-adj-form label { flex: 1 1 140px; }
+  .msl-adj-form input, .msl-adj-form select { width: 100% !important; max-width: 100%; }
+  .info-box { gap: 12px; }
+  .ts-hero { grid-template-columns: 1fr; }
+  .chain-section { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .gm-tr { min-width: 520px; }
+  .scenarios { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .logo-text { font-size: 15px; }
+  .criteria-row, .criteria-row.criteria-5, .criteria-row.criteria-6, .criteria-row.criteria-7 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .msl-grade-go, .msl-adj-form > button { width: 100%; }
+  .csp-intent-toggle { margin-left: 0; }
+}
+
 </style>
 </head>
 <body>
@@ -1576,7 +1670,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
       <div class="tier-row">
         <div class="tier-card selected" id="tier-ia" onclick="selectTier('ia')">
           <div class="tier-card-name">IA EDITION</div>
-          <div class="tier-card-feature">IA11 tickers only</div>
+          <div class="tier-card-feature">9 IA tickers</div>
           <div class="tier-card-prices">
             <span class="tier-price-opt active" id="ia-monthly" onclick="event.stopPropagation();selectTierPlan('ia','monthly')">$24.95/mo</span>
             <span class="tier-price-opt" id="ia-annual" onclick="event.stopPropagation();selectTierPlan('ia','annual')">$249/yr</span>
@@ -1585,7 +1679,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
         <div class="tier-card" id="tier-trader" onclick="selectTier('trader')">
           <div class="tier-badge">PRO</div>
           <div class="tier-card-name">TRADER EDITION</div>
-          <div class="tier-card-feature">IA11 + custom tickers (25 total)</div>
+          <div class="tier-card-feature">9 IA + custom tickers (23 total)</div>
           <div class="tier-card-prices">
             <span class="tier-price-opt active" id="trader-monthly" onclick="event.stopPropagation();selectTierPlan('trader','monthly')">$34.95/mo</span>
             <span class="tier-price-opt" id="trader-annual" onclick="event.stopPropagation();selectTierPlan('trader','annual')">$349/yr</span>
@@ -1677,10 +1771,22 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 
 <!-- ═══ TICKER STRIP ═══ -->
 <div class="ticker-strip" id="ticker-strip"></div>
+<div id="quick-start" class="quick-start" hidden>
+  <button type="button" class="qs-x" onclick="dismissQuickStart()" aria-label="Dismiss quick start">×</button>
+  <h2>Quick start</h2>
+  <ol>
+    <li><strong>Dashboard signal.</strong> Scan the four columns. Every watchlist ticker is listed. Tap a card, or a ticker chip — it opens the strongest setup.</li>
+    <li><strong>Analyzer setup.</strong> Strikes and expiry are filled in. Use Grade Mine or Roll / Adjust when you already hold the legs.</li>
+    <li><strong>Confirm MR on your chart.</strong> Grades ignore timing. Confirm −2 (buy) or +2 (sell calls) on your TradingView extended-hours chart before you trade.</li>
+  </ol>
+  <div class="qs-legend">Tap a label to read it: <strong>MR</strong> mean reversion · <strong>IVR</strong> IV rank · <strong>I/E</strong> intrinsic/extrinsic · <strong>DTE</strong> days to expiry · <strong>delta</strong> assignment odds · <strong>3×</strong> reward test (strike + 4× net debit).</div>
+</div>
 
 <!-- ═══ DASHBOARD PANEL ═══ -->
 <div id="panel-dashboard" class="panel">
   <div class="dash-toolbar">
+    <button type="button" class="tgl active" id="dash-view-all" onclick="setDashCompact(false)">All tickers</button>
+    <button type="button" class="tgl" id="dash-view-compact" onclick="setDashCompact(true)">Top 4</button>
     <div id="refresh-info">Auto-refresh: market hours only</div>
   </div>
   <div class="dash-columns">
@@ -1889,7 +1995,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <div style="border:1px solid var(--border);border-left:3px solid var(--accent);background:rgba(0,0,0,0.16);border-radius:8px;padding:10px 13px;margin-bottom:14px;font-size:11.5px;line-height:1.55;color:var(--text)">
       <b style="color:var(--accent)">When do you roll?</b> Only at a <b>fresh bottom — never on the way down.</b> Laura rolls an MSL down when the <b>4H Mean Reversion (Mean-BT) hits ≤ −2</b> (deeply oversold), ideally as price tests the <b>200-day SMA</b> with a buy divergence. Rolling before that just spends adjustment room while the stock keeps falling. Enter your position below — the tool tells you whether that signal is live <em>right now</em> and gives you the exact <b>TradingView alert levels</b> to watch for the next one.
     </div>
-    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:16px">
+    <div class="msl-adj-form" style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:16px">
       <label style="display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:0.6px;color:var(--text-muted)">Ticker
         <input id="msladj-ticker" type="text" placeholder="SLV" onchange="loadMslAdjExpirations()" onkeydown="if(event.key==='Enter')runMslAdjust()" style="width:90px;padding:7px 9px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:14px;font-weight:700;text-transform:uppercase" />
       </label>
@@ -1919,7 +2025,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 <div class="modal-overlay" id="ticker-modal">
   <div class="modal">
     <h3>⚙ Manage Tickers</h3>
-    <div class="ticker-ia-label">IA11 TICKERS (INCLUDED IN ALL PLANS)</div>
+    <div class="ticker-ia-label">IA WATCHLIST — 9 TICKERS (INCLUDED IN ALL PLANS)</div>
     <div class="ticker-tags" id="ticker-tags-ia"></div>
     <div id="ticker-custom-section" class="ticker-custom-section" style="display:none">
       <div class="ticker-custom-label">CUSTOM TICKERS (TRADER EDITION)</div>
@@ -1932,7 +2038,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
       <div class="ticker-limit-info" id="ticker-limit-info"></div>
     </div>
     <div id="ticker-upgrade-msg" class="ticker-upgrade-msg" style="display:none">
-      Upgrade to Trader Edition to add custom tickers beyond the IA11
+      Upgrade to Trader Edition to add custom tickers beyond the 9 included names (23 total)
     </div>
     <div class="modal-footer">
       <button class="btn-cancel" onclick="closeTickerModal()">Cancel</button>
@@ -3465,12 +3571,45 @@ function ethMrChipHtml(ticker) {
 
 var COL_IDS = { put: 'col-put', cc: 'col-cc', synth: 'col-synth', msl: 'col-msl' };
 
+var _dashCompact = localStorage.getItem('owp-dash-compact') === '1';
+function setDashCompact(on) {
+  _dashCompact = !!on;
+  try { localStorage.setItem('owp-dash-compact', on ? '1' : '0'); } catch (e) {}
+  var allBtn = document.getElementById('dash-view-all');
+  var topBtn = document.getElementById('dash-view-compact');
+  if (allBtn) allBtn.classList.toggle('active', !_dashCompact);
+  if (topBtn) topBtn.classList.toggle('active', _dashCompact);
+  var anyLive = false;
+  Object.keys(cardData).forEach(function(k) { if (cardData[k] && !cardData[k].loading) anyLive = true; });
+  if (anyLive) renderColumns();
+  else {
+    Object.keys(COL_IDS).forEach(function(key) {
+      var col = document.getElementById(COL_IDS[key]);
+      if (!col) return;
+      col.innerHTML = dashVisible(tickers).map(buildSkeletonRow).join('');
+    });
+  }
+}
+function dashVisible(list) { return _dashCompact ? list.slice(0, 4) : list; }
+function dismissQuickStart() {
+  try { localStorage.setItem('owp-quickstart', '1'); } catch (e) {}
+  var qs = document.getElementById('quick-start');
+  if (qs) qs.hidden = true;
+}
+function initQuickStart() {
+  var qs = document.getElementById('quick-start');
+  if (!qs) return;
+  var seen = false;
+  try { seen = localStorage.getItem('owp-quickstart') === '1'; } catch (e) {}
+  qs.hidden = seen;
+}
+
 function renderSkeletons() {
-  // Populate all 4 columns with loading skeletons
+  // Populate all 4 columns with loading skeletons — every watchlist name, unless Compact is on
   Object.values(COL_IDS).forEach(function(colId) {
     var col = document.getElementById(colId);
     col.innerHTML = '';
-    tickers.slice(0, 4).forEach(function(t) {
+    dashVisible(tickers).forEach(function(t) {
       col.innerHTML += buildSkeletonRow(t);
     });
   });
@@ -3510,8 +3649,46 @@ var GLOSSARY = {
   'DUR':   'Duration (DTE). Synthetic Long / MSL use LEAPS — 540+ days preferred.',
   'DEBIT': 'Net debit as a % of price — MSL sanity cap ≤ 45% (course MSLs run 24-42%; ideal ≤ 33%).',
   'SPRD':  'Bid-ask spread ≤ 10% — confirms the option is liquid enough to fill near the mid.',
-  'RISK':  'MSL max risk (debit + spread width) vs owning the stock — Laura wants ≤ 50% ("less than half of what the stock does", MM60).'
+  'RISK':  'MSL max risk (debit + spread width) vs owning the stock — Laura wants ≤ 50% ("less than half of what the stock does", MM60).',
+  '3X':    'Reward test: the stock must reach the call strike + 4 × net debit for a 3× profit on cash paid (one multiple pays the debit back). If that price is above the 52-week high, the badge reads REWARD THIN.',
+  'IVR':   'IV Rank — where today\'s implied volatility sits in its own 52-week high/low (Barchart seed, or the app\'s own history once that is long enough). Low IV is the better time to buy LEAPS. "est" means this ticker has no seed yet.'
 };
+
+var _glossEl = null;
+function showGloss(el) {
+  if (!el) return;
+  var text = el.getAttribute('data-gloss');
+  if (!text) return;
+  if (!_glossEl) {
+    _glossEl = document.createElement('div');
+    _glossEl.className = 'gloss-pop';
+    _glossEl.setAttribute('role', 'tooltip');
+    document.body.appendChild(_glossEl);
+  }
+  if (!_glossEl.hidden && _glossEl._anchor === el) { hideGloss(); return; }
+  _glossEl.textContent = text;
+  _glossEl.hidden = false;
+  _glossEl._anchor = el;
+  var r = el.getBoundingClientRect();
+  var left = Math.max(8, Math.min(r.left, window.innerWidth - 300));
+  var top = r.bottom + 6;
+  _glossEl.style.left = left + 'px';
+  _glossEl.style.top = top + 'px';
+  if (top + _glossEl.offsetHeight > window.innerHeight - 8) {
+    _glossEl.style.top = Math.max(8, r.top - _glossEl.offsetHeight - 6) + 'px';
+  }
+}
+function hideGloss() { if (_glossEl) { _glossEl.hidden = true; _glossEl._anchor = null; } }
+document.addEventListener('click', function(e) {
+  if (!_glossEl || _glossEl.hidden) return;
+  if (e.target.closest && (e.target.closest('[data-gloss]') || e.target.closest('.gloss-pop'))) return;
+  hideGloss();
+});
+function glossAttr(text) {
+  if (!text) return '';
+  var esc = String(text).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  return ' data-gloss="' + esc + '" title="' + esc + '" onclick="event.stopPropagation();showGloss(this)"';
+}
 
 // Build a full rich card for a dashboard column
 function buildColCard(ticker, d, strategy, rank, isBestTrade) {
@@ -3573,51 +3750,38 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
   var mrColor = mrZ.cls;
   var mrDisp  = mrZ.short;
 
-  // Badge — thresholds scale with per-strategy max
-  var badgeCls, badgeTxt;
+  // Badge — separate pills. Low structure scores read WAIT on every strategy.
+  var badgeCls, badgeTxt, badgeStale = false, badgeScore = true, badgeMr = true;
   var pctScore = totalCriteria > 0 ? score / totalCriteria : 0;
-  var scoreLbl = score + '/' + totalCriteria;
-  // MSL uses structure-only weighted score (0-7, MR's 2 pts excluded) for grade band + thesis gate override
+  var scoreLbl = (strategy === 'msl') ? (_mslStructW + '/' + _mslStructWMax) : (score + '/' + totalCriteria);
   if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale && d.phase3Failed) {
-    // Chain data couldn't be loaded (rate limit / no LEAPS chain) — don't sit on "Scoring…" forever
-    badgeCls = 'badge-notready'; badgeTxt = 'No chain data';
+    badgeCls = 'badge-notready'; badgeTxt = 'No chain data'; badgeScore = false; badgeMr = false;
   } else if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale) {
-    // Chain criteria are scored in phase 3 — show a pending state, not a misleading score
-    badgeCls = 'badge-watch'; badgeTxt = 'Scoring…';
+    badgeCls = 'badge-watch'; badgeTxt = 'Scoring…'; badgeScore = false; badgeMr = false;
   } else if (strategy === 'msl' && (d.phase >= 3 || d.mslChainStale)) {
-    // Structure-only weighted score (0–8, MR's 2 points already excluded) — same metric as the letter grade & sort.
     var structW = _mslStructW;
-    var mslMRv = (d.mslMR != null ? d.mslMR : d.meanRev);
-    var mslStructOK = (d.msl_c2 === true && d.msl_c8 === true); // credit + risk both pass
+    var mslStructOK = (d.msl_c2 === true && d.msl_c8 === true);
     if (mslStructOK) {
-      // Structure is sound — grade it, then remind to confirm MR on the chart.
-      // A failing 3× reward test caps the grade below IDEAL (reward thin, not a structure flaw).
-      var _mslIdealW = _mslHasC9 ? 7 : 6; // structure-weighted IDEAL threshold (8-max with c9, 7-max without)
-      if (structW >= _mslIdealW && d.msl3xFail === true) { badgeCls = 'badge-watch'; badgeTxt = 'REWARD THIN · ' + mrTag + ' · ' + scoreLbl; }
-      else if (structW >= _mslIdealW)   { badgeCls = 'badge-ideal';    badgeTxt = 'IDEAL · ' + mrTag + ' · ' + scoreLbl; }
-      else                     { badgeCls = 'badge-watch';    badgeTxt = 'WATCH · ' + mrTag + ' · ' + scoreLbl; }
+      var _mslIdealW = _mslHasC9 ? 7 : 6;
+      if (structW >= _mslIdealW && d.msl3xFail === true) { badgeCls = 'badge-watch'; badgeTxt = 'Reward thin'; }
+      else if (structW >= _mslIdealW) { badgeCls = 'badge-ideal'; badgeTxt = 'Ideal'; }
+      else { badgeCls = 'badge-watch'; badgeTxt = 'Watch'; }
     } else if (mslRiskNearMiss(d)) {
-      // Risk just over 50% (credit still passing) — "almost there", matches the C letter grade.
-      badgeCls = 'badge-watch'; badgeTxt = 'CLOSE · ' + mrTag + ' · ' + scoreLbl;
+      badgeCls = 'badge-watch'; badgeTxt = 'Close';
     } else {
-      badgeCls = 'badge-wait'; badgeTxt = 'WAIT FOR SETUP · ' + scoreLbl;
+      badgeCls = 'badge-wait'; badgeTxt = 'Wait';
     }
-    if (d.mslChainStale) badgeTxt += ' · STALE'; // score carried from a prior cycle; chain didn't refresh
+    if (d.mslChainStale) badgeStale = true;
   } else if (strategy === 'synth' && d.synthChainIncomplete && !d.synthChainStale) {
-    // LEAPS chain present but unpriceable (empty mids/IV) and no prior good score — honest state, not a fake grade
-    badgeCls = 'badge-notready'; badgeTxt = 'No chain data';
-  } else if (isScored) {
-    // CSP — MR not scored (your timing call). Grade the structure; remind to confirm MR on the chart.
-    if (pctScore >= 0.70)      { badgeCls = 'badge-ideal';    badgeTxt = 'IDEAL · ' + mrTag + ' · ' + scoreLbl; }
-    else if (pctScore >= 0.40) { badgeCls = 'badge-watch';    badgeTxt = 'WATCH · ' + mrTag + ' · ' + scoreLbl; }
-    else                       { badgeCls = 'badge-notready'; badgeTxt = 'NO TRADE · ' + scoreLbl; }
+    badgeCls = 'badge-notready'; badgeTxt = 'No chain data'; badgeScore = false; badgeMr = false;
+  } else if (pctScore >= 0.70) {
+    badgeCls = 'badge-ideal'; badgeTxt = 'Ideal';
+  } else if (pctScore >= 0.40) {
+    badgeCls = 'badge-watch'; badgeTxt = 'Watch';
   } else {
-    // CC / Synth — MR not scored (your timing call). Grade the structure; remind to confirm MR.
-    if (pctScore >= 0.70)      { badgeCls = 'badge-ideal';    badgeTxt = 'IDEAL · ' + mrTag + ' · ' + scoreLbl; }
-    else if (pctScore >= 0.40) { badgeCls = 'badge-watch';    badgeTxt = 'WATCH · ' + mrTag + ' · ' + scoreLbl; }
-    else                       { badgeCls = 'badge-notready'; badgeTxt = 'WAIT · ' + scoreLbl; }
-    if (strategy === 'synth' && d.synthChainStale) badgeTxt += ' · STALE'; // Synth score carried from a prior cycle
+    badgeCls = 'badge-notready'; badgeTxt = 'Wait';
   }
+  if (strategy === 'synth' && d.synthChainStale) badgeStale = true;
 
   // Price / change
   var priceDisp = d.price ? fmtDollar(d.price) : '—';
@@ -3647,8 +3811,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
 
   function mb(label, pass, val) {
     var cls = pass === true ? 'mini-pass' : pass === false ? 'mini-fail' : 'mini-na';
-    var tip = GLOSSARY[label] ? ' title="' + GLOSSARY[label].replace(/"/g, '&quot;') + '"' : '';
-    return '<div class="mini-box ' + cls + '"' + tip + '><span class="mini-label">' + label + '</span><span class="mini-val">' + (val !== undefined ? val : (pass === true ? '✓' : pass === false ? '✗' : '?')) + '</span></div>';
+    return '<div class="mini-box ' + cls + '"' + glossAttr(GLOSSARY[label]) + '><span class="mini-label">' + label + '</span><span class="mini-val">' + (val !== undefined ? val : (pass === true ? '✓' : pass === false ? '✗' : '?')) + '</span></div>';
   }
 
   var criteriaHtml;
@@ -3699,10 +3862,18 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
       (_mslHasC9 ? mb('PREM', d.msl_c9, mslBox(d.msl_c9)) : ''); // premium ≥6% of price — only when the score source provides it
   }
 
-  // Footer score / label
-  var scoreHtml = d.phase >= 2
-    ? '<span class="' + badgeCls + ' card-badge" style="font-size:9px;padding:1px 6px">' + badgeTxt + '</span>'
-    : '<span class="score-text">Loading <span class="loading-dot"></span></span>';
+  // Footer score / label — status, MR, score, and stale are separate pills
+  var scoreHtml;
+  if (d.phase < 2) {
+    scoreHtml = '<span class="score-text">Loading <span class="loading-dot"></span></span>';
+  } else {
+    var _pills = '<span class="card-badge ' + badgeCls + '">' + badgeTxt + '</span>';
+    if (badgeMr) _pills += '<span class="card-badge badge-mr"' + glossAttr(GLOSSARY.MR) + '>' + mrTag + '</span>';
+    if (badgeScore) _pills += '<span class="card-badge badge-score">' + scoreLbl + '</span>';
+    if (badgeTxt === 'Reward thin') _pills += '<span class="card-badge badge-watch"' + glossAttr(GLOSSARY['3X']) + '>3×</span>';
+    if (badgeStale) _pills += '<span class="card-badge badge-stale">Stale</span>';
+    scoreHtml = '<span class="card-badges">' + _pills + '</span>';
+  }
 
   var cardGlowCls = badgeCls === 'badge-ideal' ? ' card-ideal' : badgeCls === 'badge-notready' ? ' card-notrade' : '';
 
@@ -3710,7 +3881,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
     '<div class="card-header">' +
       '<div>' +
         '<div class="card-ticker">' + (isBestTrade ? '<span class="top3-star">★</span>' : '') + ticker + '</div>' +
-        '<div class="card-name" style="font-size:9px;color:var(--text-muted)">' + (strategy.toUpperCase()) + (function(){ var ex = (strategy === 'cc' && d.ccExpiry) ? d.ccExpiry : (strategy === 'msl' && d.mslExpiry) ? d.mslExpiry : d.expiry; return ex ? ' · ' + expiryDisplay(ex) : ''; })() + '</div>' +
+        '<div class="card-name">' + (strategy.toUpperCase()) + (function(){ var ex = (strategy === 'cc' && d.ccExpiry) ? d.ccExpiry : (strategy === 'msl' && d.mslExpiry) ? d.mslExpiry : d.expiry; return ex ? ' · ' + expiryDisplay(ex) : ''; })() + '</div>' +
       '</div>' +
       '<div class="grade-box grade-' + grade + '">' + (grade || '—') + '</div>' +
     '</div>' +
@@ -3721,7 +3892,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
     '<div class="range-row">' +
       '<div class="range-labels">' +
         '<span>' + (d.week52L ? fmtDollar(d.week52L) : '—') + '</span>' +
-        '<span style="color:var(--text-muted);font-size:8px">52W</span>' +
+        '<span style="color:var(--text-muted);font-size:11px">52W</span>' +
         '<span>' + (d.week52H ? fmtDollar(d.week52H) : '—') + '</span>' +
       '</div>' +
       '<div class="range-track">' +
@@ -3730,12 +3901,12 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
       '</div>' +
     '</div>' +
     '<div class="criteria-row criteria-' + totalCriteria + '">' + criteriaHtml + '</div>' +
-    '<div style="display:flex;align-items:center;gap:6px;padding:2px 10px;font-size:9px;color:var(--text-muted);min-height:20px;">' +
+    '<div style="display:flex;align-items:center;gap:6px;padding:2px 10px;font-size:12px;color:var(--text-muted);min-height:20px;">' +
       (d.atrSeries && d.atrSeries.length >= 3
         ? 'VOL 30D ' + sparklineSVG(d.atrSeries, 60, 16)
         : 'VOL 30D <span style="color:var(--text-muted);opacity:0.4">—</span>') +
     '</div>' +
-    '<div class="card-footer">' + scoreHtml + '<span style="font-size:9px;color:var(--text-muted)">' + mrDisp + '</span></div>' +
+    '<div class="card-footer">' + scoreHtml + '<span style="font-size:12px;color:var(--text-muted)"' + glossAttr(GLOSSARY.MR) + '>' + mrDisp + '</span></div>' +
   '</div>';
 }
 
@@ -3809,7 +3980,7 @@ function renderColumns() {
     { list: mslSorted,   strat: 'msl',   key: 'mslScore',   max: 6 }
   ];
   for (var ci = 0; ci < colMap.length; ci++) {
-    var cList = colMap[ci].list.slice(0, 4);
+    var cList = colMap[ci].list;
     for (var cj = 0; cj < cList.length; cj++) {
       var cTk = cList[cj];
       var rawScore = cardData[cTk][colMap[ci].key] || 0;
@@ -3820,10 +3991,19 @@ function renderColumns() {
   var bestTrade = allTop.length > 0 ? allTop[0] : { ticker: null, strategy: null, score: 0, ratio: 0 };
   var starMinRatio = 0.85; // ≥85% of max criteria to earn the star (e.g. 5/5, 6/7, 7/7)
 
-  colPut.innerHTML   = putSorted.slice(0,4).map(function(t,i)   { return buildColCard(t, cardData[t], 'put',   i, bestTrade.ratio >= starMinRatio && bestTrade.ticker === t && bestTrade.strategy === 'put'); }).join('');
-  colCC.innerHTML    = ccSorted.slice(0,4).map(function(t,i)     { return buildColCard(t, cardData[t], 'cc',    i, bestTrade.ratio >= starMinRatio && bestTrade.ticker === t && bestTrade.strategy === 'cc'); }).join('');
-  colSynth.innerHTML = synthSorted.slice(0,4).map(function(t,i)  { return buildColCard(t, cardData[t], 'synth', i, bestTrade.ratio >= starMinRatio && bestTrade.ticker === t && bestTrade.strategy === 'synth'); }).join('');
-  colMsl.innerHTML    = mslSorted.slice(0,4).map(function(t,i)    { return buildColCard(t, cardData[t], 'msl',   i, bestTrade.ratio >= starMinRatio && bestTrade.ticker === t && bestTrade.strategy === 'msl'); }).join('');
+  function colHtml(list, strat) {
+    var shown = dashVisible(list);
+    var html = shown.map(function(t, i) {
+      return buildColCard(t, cardData[t], strat, i, bestTrade.ratio >= starMinRatio && bestTrade.ticker === t && bestTrade.strategy === strat);
+    }).join('');
+    var hidden = list.length - shown.length;
+    if (hidden > 0) html += '<button type="button" class="col-more" onclick="setDashCompact(false)">Show ' + hidden + ' more</button>';
+    return html;
+  }
+  colPut.innerHTML   = colHtml(putSorted, 'put');
+  colCC.innerHTML    = colHtml(ccSorted, 'cc');
+  colSynth.innerHTML = colHtml(synthSorted, 'synth');
+  colMsl.innerHTML   = colHtml(mslSorted, 'msl');
 
   // Trigger full phase 3 analysis once all tickers are loaded
   triggerPhase3();
@@ -4498,6 +4678,8 @@ function showIvDebug(ticker, debug) {
   if (b) b.textContent = 'IV-SEED DEBUG [' + ticker + ']\n' + JSON.stringify(debug, null, 2);
 }
 var _ivSeedDone = {};
+// Retired historical backfill. IV Rank now comes from /api/scores (computeIvRank → 'seed' | 'accum' | 'proxy').
+// Do not call this: /api/iv-seed looks for a year of MarketData historical IV, which that vendor does not serve.
 function autoSeedIvRank() {
   if (!_authToken) return;
   var todo = (tickers || []).filter(function(t) {
@@ -4584,7 +4766,7 @@ function priceBarHtml(ticker, pd, tfLabel) {
     '<span class="pb-price ' + chgColor + '">' + fmtDollar(pd.price) +
       '<span style="font-size:13px;margin-left:8px">' + chgSign + fmt(pd.change) + ' (' + chgSign + fmt(pd.changePct,2) + '%)</span>' +
     '</span>' +
-    '<div class="stat-group" title="The app\'s REGULAR-HOURS MR estimate — it can under-read the true extended-hours (ETH) Mean-BT that Laura/James use. Not scored; confirm ≤ −2 / ≥ +2 on your own ETH chart.">' +
+    '<div class="stat-group"' + glossAttr(GLOSSARY.MR) + '>' +
       '<span class="stat-label">' + mrLabel + ' <span style="opacity:.55;font-weight:600;letter-spacing:0">(RTH est.)</span></span>' +
       '<span class="stat-value ' + mrZ.cls + '">' + (!isNaN(mrVal) ? fmt(mrVal,2) + ' · ' + mrZ.short : mrZ.label) + '</span></div>' +
     ethMrChipHtml(ticker) +
@@ -4612,7 +4794,7 @@ function critRow(rank, label, pass, valStr) {
 // (the expensive put you sell funds the expensive call you buy — put-call parity), so per Laura it "isn't
 // as important" for an SL and high IV isn't a disqualifier. Shown for context only.
 function ivInfoRow(rank, source) {
-  return '<div class="criterion" style="border-left:3px solid var(--border2)" title="IV is largely neutral for a synthetic long: the expensive put you sell funds the expensive call you buy (put-call parity), so the net debit is IV-independent. High IV is NOT a disqualifier here — it matters for straight LEAPs and MSLs. Shown for context, not scored.">' +
+  return '<div class="criterion"' + glossAttr(GLOSSARY.IVR + ' For a synthetic long, IV is largely neutral: the put you sell funds the call you buy. Shown for context, not scored.') + ' style="border-left:3px solid var(--border2)">' +
     '<span class="rank-pip" style="background:transparent">ℹ️</span>' +
     '<div class="badge-na">i</div>' +
     '<span class="crit-label"><strong>IV Rank</strong> <span style="color:var(--text-muted);font-weight:400">— informational, not scored. IV is ~neutral for a synthetic long (sold put offsets bought call); high IV isn\'t a knock here — it matters for straight LEAPs / MSLs.</span></span>' +
@@ -5966,6 +6148,65 @@ function mslPickCall(callChain, price) {
 // Earlier builds pushed the short put "furthest OTM" — a misread of "put spread at 10–20% of price":
 // that 10–20% is the spread WIDTH, and the short put sits ATM. All course examples confirm ATM:
 // PLTR 135/105 @ $135, CPER 36/30 @ $36, AMD 210/170 @ ~$200.
+// Keep in sync with worker.js (resolveTypedStrike, sameStrikeAtmSynthetic, legLiquidity,
+// breakevenGapPct, breakevenWithin10, mslPutCreditGuidance).
+function resolveTypedStrike(strikes, typed) {
+  if (!strikes || !strikes.length || typed == null || isNaN(typed)) return { idx: -1, strike: null, snapped: false, typed: typed };
+  var i;
+  for (i = 0; i < strikes.length; i++) {
+    if (strikes[i] != null && Math.abs(strikes[i] - typed) <= 0.001) return { idx: i, strike: strikes[i], snapped: false, typed: typed };
+  }
+  var idx = -1, best = Infinity;
+  for (i = 0; i < strikes.length; i++) {
+    if (strikes[i] == null) continue;
+    var d = Math.abs(strikes[i] - typed);
+    if (d < best) { best = d; idx = i; }
+  }
+  if (idx < 0) return { idx: -1, strike: null, snapped: false, typed: typed };
+  return { idx: idx, strike: strikes[idx], snapped: Math.abs(strikes[idx] - typed) > 0.001, typed: typed };
+}
+function sameStrikeAtmSynthetic(price, callChain, putChain) {
+  if (price == null || !callChain || !callChain.strike || !putChain || !putChain.strike) return null;
+  var putMap = {};
+  for (var i = 0; i < putChain.strike.length; i++) { if (putChain.strike[i] != null) putMap[putChain.strike[i]] = i; }
+  var best = Infinity, bc = -1, bp = -1, strike = null;
+  for (var c = 0; c < callChain.strike.length; c++) {
+    var s = callChain.strike[c];
+    if (s == null || !(s in putMap)) continue;
+    var dist = Math.abs(s - price);
+    if (dist < best) { best = dist; bc = c; bp = putMap[s]; strike = s; }
+  }
+  if (bc < 0) return null;
+  var callMid = callChain.mid ? callChain.mid[bc] : null;
+  var putMid = putChain.mid ? putChain.mid[bp] : null;
+  var netDebit = (callMid != null && putMid != null) ? (callMid - putMid) : null;
+  return { strike: strike, callIdx: bc, putIdx: bp, callMid: callMid, putMid: putMid, netDebit: netDebit, breakeven: netDebit == null ? null : strike + netDebit };
+}
+function breakevenGapPct(mslBe, slBe) {
+  if (mslBe == null || slBe == null || slBe === 0) return null;
+  return Math.abs(mslBe - slBe) / Math.abs(slBe) * 100;
+}
+function breakevenWithin10(mslBe, slBe) {
+  var pct = breakevenGapPct(mslBe, slBe);
+  return pct == null ? null : pct <= 10;
+}
+function legLiquidity(bid, ask, mid, oi) {
+  var spreadPct = (bid != null && ask != null && mid != null && mid > 0) ? ((ask - bid) / mid * 100) : null;
+  var oiN = (oi == null || isNaN(Number(oi))) ? null : Number(oi);
+  return { spreadPct: spreadPct, wideSpread: spreadPct != null && spreadPct > 15, thinOi: oiN != null && oiN < 100 };
+}
+function mslPutCreditGuidance(putCreditPct) {
+  if (putCreditPct == null || isNaN(putCreditPct) || putCreditPct >= 42) return null;
+  return 'Keep the short put at the ATM strike (Course 301). Widen the long put inside the 20–30% width limit, or wait for better IV / a better setup. Do not move the short put further OTM.';
+}
+function strikeSnapHtml(legs) {
+  var changed = (legs || []).filter(function(l) { return l && l.snapped; });
+  if (!changed.length) return '';
+  return '<div class="notice strike-snap"><strong>These strikes were not listed, so Grade Mine used the nearest contract.</strong><ul>' +
+    changed.map(function(l) { return '<li>' + l.name + ': you typed ' + fmtDollar(l.typed) + ' → graded <strong>' + fmtDollar(l.strike) + '</strong></li>'; }).join('') +
+    '</ul></div>';
+}
+
 function mslPickPutSpread(putChain, price) {
   var strike = putChain.strike, mid = putChain.mid || [], oi = putChain.openInterest || [];
   // Short put = nearest listed strike to price (ATM).
@@ -6215,8 +6456,9 @@ async function gradeSynth() {
     var chains = await Promise.all([fetchChain(ticker, expiry, 'call'), fetchChain(ticker, expiry, 'put')]);
     var callChain = chains[0], putChain = chains[1];
     if (!callChain || !callChain.strike || !putChain || !putChain.strike) throw new Error('Could not load option chains for ' + expiry + '.');
-    function nearest(chain, k) { var idx = -1, best = Infinity; for (var i = 0; i < chain.strike.length; i++) { var d = Math.abs(chain.strike[i] - k); if (d < best) { best = d; idx = i; } } return idx; }
-    var uc = nearest(callChain, cS), up = nearest(putChain, pS);
+    var ucR = resolveTypedStrike(callChain.strike, cS), upR = resolveTypedStrike(putChain.strike, pS);
+    if (ucR.idx < 0 || upR.idx < 0) throw new Error('Could not find those strikes on the ' + expiryDisplay(expiry) + ' chain.');
+    var uc = ucR.idx, up = upR.idx;
     var um = synthComputeGrade(pd, callChain, putChain, uc, up, dte);
     if (!um) throw new Error('Could not price your legs from the chain.');
     var ai = synthAtmIdx(callChain, putChain, pd.price);
@@ -6230,14 +6472,17 @@ async function gradeSynth() {
     }
     setStatus('synth-status', 'Done', 'ok');
 
-    var snapped = (Math.abs(callChain.strike[uc] - cS) > 0.001) || (Math.abs(putChain.strike[up] - pS) > 0.001);
     var html = priceBarHtml(ticker, pd, '4H');
+    html += strikeSnapHtml([
+      { name: 'Buy Call', typed: cS, strike: um.callStrike, snapped: ucR.snapped },
+      { name: 'Sell Put', typed: pS, strike: um.putStrike, snapped: upR.snapped }
+    ]);
     html += '<div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:8px 14px;margin-bottom:10px;background:var(--surface2);border-radius:8px;border:1px solid var(--border);font-size:11px">' +
       '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:.8px;font-weight:700">Your legs</span>' +
       '<span style="color:var(--accent);font-weight:800">' + fmtDollar(um.callStrike) + 'C / ' + fmtDollar(um.putStrike) + 'P</span>' +
       '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:.8px;font-weight:700;margin-left:8px">Expiry</span><span style="color:var(--accent);font-weight:800">' + expiryDisplay(expiry) + ' · ' + dte + 'd</span>' +
       '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:.8px;font-weight:700;margin-left:8px">Net</span><span style="color:var(--accent);font-weight:800">' + (um.netCost !== null ? (um.netCost >= 0 ? fmtDollar(um.netCost) + ' debit' : fmtDollar(Math.abs(um.netCost)) + ' credit') : '—') + (um.netCostPct !== null ? ' (' + fmt(Math.abs(um.netCostPct), 2) + '%)' : '') + '</span>' +
-      (snapped ? '<span style="color:var(--text-muted);margin-left:8px">(snapped to nearest listed strikes)</span>' : '') +
+      (!(ucR.snapped || upR.snapped) ? '<span style="color:var(--green);margin-left:8px;font-weight:700">Exact strikes</span>' : '') +
     '</div>';
 
     if (!um.sameStrike) {
@@ -6297,14 +6542,68 @@ function setMslMode(mode) {
   if (gi) gi.style.display = mode === 'grade' ? 'flex' : 'none';
   var t = document.getElementById('msl-ticker').value;
   if (mode === 'grade') {
-    if (t) mslGradePrep(t);
+    if (t) mslGradePrep(t, _mslGradeExpiry);
     else document.getElementById('msl-results').innerHTML = '<div class="placeholder"><div class="ph-icon">✎</div><p>Pick a ticker in the watchlist, choose an expiry, enter your Buy Call / Sell Put / Buy Put strikes, then <strong>Grade my MSL</strong>.</p></div>';
   } else if (t) {
     runMsl(t);
   }
 }
 // Fill the expiry dropdown (LEAPS ≥365 DTE, farthest first) for the selected ticker.
-function mslGradePrep(ticker) {
+var _mslLive = null;
+var _mslGradeExpiry = null;
+function activateAnalyzerTab(tabId) {
+  document.querySelectorAll('.tab').forEach(function(t) { t.classList.remove('active'); });
+  document.querySelectorAll('.panel').forEach(function(p) { p.classList.remove('active'); });
+  var tabEl = document.querySelector('.tab[data-tab="' + tabId + '"]');
+  var panelEl = document.getElementById('panel-' + tabId);
+  if (tabEl) tabEl.classList.add('active');
+  if (panelEl) panelEl.classList.add('active');
+  try { localStorage.setItem('owp-tab', tabId); } catch (e) {}
+  renderTickerStrip();
+}
+function openGradeMineFromResult() {
+  var h = _mslLive;
+  if (!h) return;
+  activateAnalyzerTab('msl');
+  var inp = document.getElementById('msl-ticker');
+  if (inp) inp.value = h.ticker;
+  activeStripTicker = h.ticker;
+  var c = document.getElementById('msl-grade-call');
+  var s = document.getElementById('msl-grade-soldput');
+  var b = document.getElementById('msl-grade-boughtput');
+  if (c) c.value = h.call;
+  if (s) s.value = h.sold;
+  if (b) b.value = h.bought;
+  _mslGradeExpiry = h.expiry;
+  setMslMode('grade');
+  renderTickerStrip();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function openAdjustFromResult() {
+  var h = _mslLive;
+  if (!h) return;
+  activateAnalyzerTab('msl-adjust');
+  var t = document.getElementById('msladj-ticker');
+  var c = document.getElementById('msladj-call');
+  var s = document.getElementById('msladj-short');
+  var p = document.getElementById('msladj-put');
+  if (t) t.value = h.ticker;
+  if (c) c.value = h.call;
+  if (s) s.value = h.sold;
+  if (p) p.value = h.bought;
+  activeStripTicker = h.ticker;
+  var done = loadMslAdjExpirations();
+  Promise.resolve(done).then(function() {
+    var sel = document.getElementById('msladj-exp');
+    if (!sel || !h.expiry) return;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].value === h.expiry) { sel.value = h.expiry; break; }
+    }
+  });
+  if (typeof renderMslPositions === 'function') renderMslPositions();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+function mslGradePrep(ticker, preferExpiry) {
   var sel = document.getElementById('msl-grade-expiry');
   if (sel) sel.innerHTML = '<option>loading…</option>';
   fetchExpirations(ticker).then(function(exps) {
@@ -6313,6 +6612,13 @@ function mslGradePrep(ticker) {
     // not just the longest LEAPS. Farthest stays the default; DTE is shown on each option.
     var opts = (exps || []).slice().sort(function(a, b) { return dteFromStr(b) - dteFromStr(a); });
     sel.innerHTML = opts.map(function(e) { return '<option value="' + e + '">' + expiryDisplay(e) + ' · ' + dteFromStr(e) + 'd</option>'; }).join('');
+    var want = preferExpiry || _mslGradeExpiry;
+    _mslGradeExpiry = null;
+    if (want) {
+      for (var oi = 0; oi < sel.options.length; oi++) {
+        if (sel.options[oi].value === want) { sel.value = want; break; }
+      }
+    }
   }).catch(function() { if (sel) sel.innerHTML = '<option value="">(no expirations)</option>'; });
 }
 
@@ -6332,26 +6638,31 @@ async function gradeMsl() {
     try { pd.meanRev = await fetchMeanRev(ticker, '4h'); } catch (e) {}
     var dte = dteFromStr(expiry);
     var chains = await Promise.all([fetchChain(ticker, expiry, 'call'), fetchChain(ticker, expiry, 'put')]);
-    var callChain = mslFilterRoundStrikes(chains[0], pd.price), putChain = mslFilterRoundStrikes(chains[1], pd.price);
-    if (!callChain || !callChain.strike || !putChain || !putChain.strike) throw new Error('Could not load option chains for ' + expiry + '.');
-    function nearest(chain, k) { var idx = -1, best = Infinity; for (var i = 0; i < chain.strike.length; i++) { var d = Math.abs(chain.strike[i] - k); if (d < best) { best = d; idx = i; } } return idx; }
-    var uc = nearest(callChain, cS), us = nearest(putChain, sS), ub = nearest(putChain, bS);
-    var um = mslComputeGrade(pd, callChain, putChain, uc, us, ub, dte);
+    var callRaw = chains[0], putRaw = chains[1];
+    var callChain = mslFilterRoundStrikes(callRaw, pd.price), putChain = mslFilterRoundStrikes(putRaw, pd.price);
+    if (!callRaw || !callRaw.strike || !putRaw || !putRaw.strike) throw new Error('Could not load option chains for ' + expiry + '.');
+    // Grade the strikes the user typed. Round-strike filtering is only for the app's recommended pick.
+    var ucR = resolveTypedStrike(callRaw.strike, cS), usR = resolveTypedStrike(putRaw.strike, sS), ubR = resolveTypedStrike(putRaw.strike, bS);
+    if (ucR.idx < 0 || usR.idx < 0 || ubR.idx < 0) throw new Error('Could not find those strikes on the ' + expiryDisplay(expiry) + ' chain.');
+    var um = mslComputeGrade(pd, callRaw, putRaw, ucR.idx, usR.idx, ubR.idx, dte);
     if (!um) throw new Error('Could not price your legs from the chain.');
     var rec = mslPickPutSpread(putChain, pd.price);
     var rc = mslPickCall(callChain, pd.price);
     var rm = mslComputeGrade(pd, callChain, putChain, rc, rec.soldPutIdx, rec.boughtPutIdx, dte);
     setStatus('msl-status', 'Done', 'ok');
 
-    var snapped = (Math.abs(callChain.strike[uc] - cS) > 0.001) || (Math.abs(putChain.strike[us] - sS) > 0.001) || (Math.abs(putChain.strike[ub] - bS) > 0.001);
     // Structure-only grade (MR not scored — user's timing call). Drop c1 from numerator/denominator.
-    var grade = scoreToGrade(um.score - (um.c1 === true ? 1 : 0), 5);
     var html = priceBarHtml(ticker, pd, '4H');
-    html += '<div style="display:flex;gap:14px;align-items:center;padding:8px 14px;margin-bottom:10px;background:var(--surface2);border-radius:8px;border:1px solid var(--border);font-size:11px">' +
+    html += strikeSnapHtml([
+      { name: 'Buy Call', typed: cS, strike: um.callStrike, snapped: ucR.snapped },
+      { name: 'Sell Put', typed: sS, strike: um.soldPutStrike, snapped: usR.snapped },
+      { name: 'Buy Put', typed: bS, strike: um.boughtPutStrike, snapped: ubR.snapped }
+    ]);
+    html += '<div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:8px 14px;margin-bottom:10px;background:var(--surface2);border-radius:8px;border:1px solid var(--border);font-size:11px">' +
       '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:.8px;font-weight:700">Your legs</span>' +
       '<span style="color:var(--accent);font-weight:800">' + fmtDollar(um.callStrike) + 'C / ' + fmtDollar(um.soldPutStrike) + 'P / ' + fmtDollar(um.boughtPutStrike) + 'P</span>' +
       '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:.8px;font-weight:700;margin-left:8px">Expiry</span><span style="color:var(--accent);font-weight:800">' + expiryDisplay(expiry) + ' · ' + dte + 'd</span>' +
-      (snapped ? '<span style="color:var(--text-muted);margin-left:8px">(snapped to nearest listed strikes)</span>' : '') +
+      (!(ucR.snapped || usR.snapped || ubR.snapped) ? '<span style="color:var(--green);margin-left:8px;font-weight:700">Exact strikes</span>' : '') +
     '</div>';
 
     // Scorecard on the USER's legs
@@ -6391,8 +6702,15 @@ async function gradeMsl() {
 
     // Compact "what to tweak" from any failed criteria
     var sw = [], sg = [];
+    [['buy call', callRaw, ucR.idx], ['short put', putRaw, usR.idx], ['long put', putRaw, ubR.idx]].forEach(function(leg) {
+      var ch = leg[1], ix = leg[2];
+      if (!ch || ix < 0) return;
+      var g = legLiquidity(ch.bid ? ch.bid[ix] : null, ch.ask ? ch.ask[ix] : null, ch.mid ? ch.mid[ix] : null, ch.openInterest ? ch.openInterest[ix] : null);
+      if (g.wideSpread) sw.push('⚠ <strong>Wide bid-ask on the ' + leg[0] + ':</strong> ' + fmt(g.spreadPct, 0) + '% of mid (bid ' + fmtDollar(ch.bid[ix]) + ' / ask ' + fmtDollar(ch.ask[ix]) + '). The mid likely won\'t fill.');
+      if (g.thinOi) sw.push('⚠ <strong>Thin open interest on the ' + leg[0] + ':</strong> only ' + ch.openInterest[ix] + ' contracts — may be hard to fill at a fair price.');
+    });
     if (um.c1 !== true) sw.push('💡 <strong>Not at the −2 MR trigger:</strong> MSL is a mean-reversion play — best entered at a 4H low. This is a timing gate, independent of your strikes.');
-    if (um.c2 !== true && um.putCreditPct != null) sw.push('⚠️ <strong>Put credit ' + fmt(um.putCreditPct, 1) + '% (< 42%):</strong> move the short put further OTM or widen the spread until the credit reaches ~50% (app picks ' + fmtDollar(rm ? rm.soldPutStrike : um.soldPutStrike) + ').');
+    if (um.c2 !== true && um.putCreditPct != null) sw.push('⚠️ <strong>Put credit ' + fmt(um.putCreditPct, 1) + '% (&lt; 42%):</strong> ' + mslPutCreditGuidance(um.putCreditPct) + (rm ? ' The app’s ATM short put is ' + fmtDollar(rm.soldPutStrike) + '.' : ''));
     if (um.c8 !== true && um.riskVsStockPct != null) sw.push('⚠️ <strong>Risk ' + fmt(um.riskVsStockPct, 0) + '% of owning the stock (> 50%):</strong> over Laura\'s "less than half" rule (MM60). A wider bull-put spread or a tighter (deeper) call lowers the max risk; usually it only clears 50% at a lower entry / lower IV.');
     if (um.c3 !== true && um.callRatio != null) sw.push('💡 <strong>Call I/E off 50/50 (' + fmt(um.callRatio * 100, 0) + '/' + fmt((1 - um.callRatio) * 100, 0) + '):</strong> ' + (um.callRatio > 0.60 ? 'too deep — try a higher strike' : 'not deep enough — try a lower strike') + ' (app picks ' + (rm ? fmtDollar(rm.callStrike) : '—') + ').');
     if (um.c5 !== true && um.netDebitPct != null) sw.push('💡 <strong>Net debit ' + fmt(um.netDebitPct, 1) + '% (> 45%):</strong> the put-spread credit isn\'t offsetting enough of the call cost (sanity cap is ≤45% of price; course MSLs run 24-42%).');
@@ -6655,12 +6973,13 @@ async function runMsl(forceTicker) {
     // Final score — STRUCTURE only (5 criteria). MR (c1) is the user's timing call, not scored,
     // because the app reads regular-hours data and can't see the ETH Mean-BT Laura/James use.
     score = [c2,c3,c4,c5,c8,c9].filter(function(x){return x===true;}).length;
-    // SL breakeven = deep-ITM call strike + SL net debit
-    var beMSL  = breakeven; // call strike + net debit (MSL deep-ITM call)
-    var beSL   = (slCallStrike !== null && slNetCost !== null) ? slCallStrike + slNetCost : null;
-    var beDiffDollars = (beMSL !== null && beSL !== null) ? beMSL - beSL : null;
-    var beDiffPct = (beDiffDollars !== null && beSL) ? Math.abs(beDiffDollars / beSL) * 100 : null;
-    var beWithin10 = beDiffPct !== null && beDiffPct <= 10;
+    // 10% rule compares the MSL breakeven to a true same-strike ATM synthetic long
+    // (Course 301 — the same structure as the SL vs MSL tab), not a synthetic built on this deep-ITM call.
+    var beMSL = breakeven;
+    var atmSl = sameStrikeAtmSynthetic(pd.price, results[0], results[1]);
+    var beSL = atmSl ? atmSl.breakeven : null;
+    var beDiffPct = breakevenGapPct(beMSL, beSL);
+    var beWithin10 = breakevenWithin10(beMSL, beSL);
     // ===== Premium Trade Summary: Hero strip + 4 sectioned panels =====
     var heroCell = function(label, val, cls, note) {
       return '<div class="ts-hero-cell hero-' + cls + '">' +
@@ -6823,8 +7142,8 @@ async function runMsl(forceTicker) {
     }
 
     // Scorecard — ordered by weight: Tier-1 gates (2pt) first, then Tier-2 quality (1pt), then Tier-3 formality (1pt)
-    var pPill2 = '<span class="wt-pill wt-t1" title="Tier-1 thesis gate — 2 points">+2</span>';
-    var pPill1 = '<span class="wt-pill wt-t2" title="Quality criterion — 1 point">+1</span>';
+    var pPill2 = '<span class="wt-pill wt-t1"' + glossAttr('Tier-1 thesis gate — 2 points. Credit and risk have to pass before the other criteria matter.') + '>+2</span>';
+    var pPill1 = '<span class="wt-pill wt-t2"' + glossAttr('Quality criterion — 1 point. I/E, net debit, DTE, and premium.') + '>+1</span>';
     html += '<div class="scorecard"><h3>MSL — Modified Synthetic Long — Score</h3><div class="criteria-list">';
     // TIMING — NOT scored. It's the user's call: the app reads regular-hours data and can't match
     // the extended-hours (ETH) Mean-BT Laura/James use, so MR must not drive the grade.
@@ -6970,20 +7289,31 @@ async function runMsl(forceTicker) {
     if (c5 && netDebitPct !== null && netDebitPct <= 20) {
       suggGood.push('✅ <strong>Low net debit:</strong> Only ' + fmt(netDebitPct,1) + '% of price — well inside the ≤33% ideal zone. Capital-efficient entry.');
     }
-    // Liquidity — HARD REJECT below floor (no real market), WARN below 500 (slippage risk)
+    // Same liquidity guard as CSP / covered calls: bid-ask wider than 15% of mid, or OI under 100.
+    function mslLegGuard(name, strike, bid, ask, mid, oi) {
+      var g = legLiquidity(bid, ask, mid, oi);
+      if (g.wideSpread) suggWarn.push('⚠ <strong>Wide bid-ask:</strong> the ' + fmtDollar(strike) + ' ' + name + ' is ' + fmt(g.spreadPct, 0) + '% wide (bid ' + fmtDollar(bid) + ' / ask ' + fmtDollar(ask) + '). The mid likely won\'t fill — treat the prices above as optimistic and work a limit.');
+      if (g.thinOi) suggWarn.push('⚠ <strong>Thin open interest:</strong> only ' + oi + ' contracts at the ' + fmtDollar(strike) + ' ' + name + ' — may be hard to fill at a fair price.');
+      return g;
+    }
+    var callLiq = mslLegGuard('call', callStrike, callBid, callAsk, callMid, callOI);
+    var soldLiq = mslLegGuard('short put', soldPutStrike, soldPutBid, soldPutAsk, soldPutMid, soldPutOI);
+    var boughtLiq = mslLegGuard('long put', boughtPutStrike, boughtPutBid, boughtPutAsk, boughtPutMid, boughtPutOI);
+    // Liquidity — HARD REJECT below floor (no real market), WARN below 500 (slippage risk).
+    // Skip the <500 note when the <100 thin-OI guard already fired for that leg.
     if (callOI !== null && callOI < MSL_OI_FLOOR_CALL) {
       suggWarn.push('❌ <strong>Untradeable ITM call:</strong> Selected $' + fmt(callStrike,2) + ' call has OI of only ' + oiSpan(callOI) + ' — below the ' + MSL_OI_FLOOR_CALL + '-contract floor. No real market exists; mid-quote is stale. Pick a different ITM strike.');
-    } else if (callOI !== null && callOI < 500) {
+    } else if (callOI !== null && callOI < 500 && !callLiq.thinOi) {
       suggWarn.push('⚠️ <strong>Low call liquidity:</strong> Selected $' + fmt(callStrike,2) + ' deep ITM call has OI of ' + oiSpan(callOI) + ' — below the 500 threshold. Wider bid/ask and slippage are likely. Use a limit order at the mid, and consider checking the next nearest 50/50 strike if fills are poor.');
     }
     if (soldPutOI !== null && soldPutOI < MSL_OI_FLOOR_PUT) {
       suggWarn.push('❌ <strong>Untradeable sold put:</strong> Selected $' + fmt(soldPutStrike,2) + ' sold put has OI of only ' + oiSpan(soldPutOI) + ' — below the ' + MSL_OI_FLOOR_PUT + '-contract floor. Spread leg has no real market; entry and exit will both slip badly.');
-    } else if (soldPutOI !== null && soldPutOI < 500) {
+    } else if (soldPutOI !== null && soldPutOI < 500 && !soldLiq.thinOi) {
       suggWarn.push('⚠️ <strong>Low sold-put liquidity:</strong> Selected $' + fmt(soldPutStrike,2) + ' sold put has OI of ' + oiSpan(soldPutOI) + ' — below the 500 threshold. Wider bid/ask and slippage are likely on the spread leg. Use a limit order at the mid.');
     }
     if (boughtPutOI !== null && boughtPutOI < MSL_OI_FLOOR_PUT) {
       suggWarn.push('❌ <strong>Untradeable bought put:</strong> Selected $' + fmt(boughtPutStrike,2) + ' bought put has OI of only ' + oiSpan(boughtPutOI) + ' — below the ' + MSL_OI_FLOOR_PUT + '-contract floor. Long leg of the spread has no real market; the protective wing is unreliable.');
-    } else if (boughtPutOI !== null && boughtPutOI < 500) {
+    } else if (boughtPutOI !== null && boughtPutOI < 500 && !boughtLiq.thinOi) {
       suggWarn.push('⚠️ <strong>Low bought-put liquidity:</strong> Selected $' + fmt(boughtPutStrike,2) + ' bought put has OI of ' + oiSpan(boughtPutOI) + ' — below the 500 threshold. Use a limit order at the mid for the bull put spread.');
     }
     if ((callOI !== null && callOI > 0) || (soldPutOI !== null && soldPutOI > 0) || (boughtPutOI !== null && boughtPutOI > 0)) {
@@ -7007,14 +7337,13 @@ async function runMsl(forceTicker) {
     if (c8 === true && riskVsStockPct !== null) {
       suggGood.push('✅ <strong>Risk under half the stock:</strong> max risk $' + fmt(mslMaxRisk,0) + ' is ' + fmt(riskVsStockPct,0) + '% of owning ' + fmtDollar(pd.price * 100) + ' of stock — inside Laura\'s "less than half" rule (MM60)' + (c8Ideal ? ' ✨ IDEAL' : '') + '.' + (riskReductionPct !== null && riskReductionPct > 0 ? ' <span style="color:var(--text-muted)">(≈' + fmt(riskReductionPct,0) + '% less risk than a synthetic long.)</span>' : ''));
     }
-    // Breakeven vs the synthetic long: Laura's course rule is the MSL breakeven should sit WITHIN 10%
-    // of the SL breakeven — you trade a slightly higher breakeven for ~half the risk and the roll levers.
+    // Breakeven vs the same-strike ATM synthetic long (Course 301). Within 10% is the guideline.
     if (beMSL !== null && beSL !== null && beDiffPct !== null) {
-      var beMsg = '<strong>Breakeven vs synthetic long:</strong> MSL ' + fmtDollar(beMSL) + ' vs SL ' + fmtDollar(beSL) + ' — Δ ' + fmt(beDiffPct,1) + '%';
+      var beMsg = '<strong>Breakeven vs same-strike ATM synthetic:</strong> MSL ' + fmtDollar(beMSL) + ' vs SL ' + fmtDollar(beSL) + ' (strike ' + fmtDollar(atmSl.strike) + ') — Δ ' + fmt(beDiffPct,1) + '%';
       if (beWithin10) {
         suggGood.push('✅ ' + beMsg + ', inside Laura\'s "within 10% of the SL" guideline. You give up a little upside for ~half the risk and the adjustment levers — the deliberate trade-off, not a flaw.');
       } else {
-        suggWarn.push('⚠️ ' + beMsg + ', OUTSIDE Laura\'s "within 10% of the SL" guideline. The MSL breakeven is drifting too far above the synthetic long — the risk reduction may not be worth the upside you give up. Consider a tighter put spread or a deeper-ITM call.');
+        suggWarn.push('⚠️ ' + beMsg + ', OUTSIDE Laura\'s "within 10% of the SL" guideline. The MSL breakeven is drifting too far above the same-strike ATM synthetic — the risk reduction may not be worth the upside you give up. Consider a tighter put spread or a deeper-ITM call.');
       }
     }
     html += renderGroupedSuggestions(suggWarn, suggGood);
@@ -7042,6 +7371,13 @@ async function runMsl(forceTicker) {
       '</div>';
     });
     html += '</div></div>';
+
+    _mslLive = { ticker: ticker, expiry: bestExpiry, call: callStrike, sold: soldPutStrike, bought: boughtPutStrike };
+    html = '<div class="msl-handoff">' +
+      '<button type="button" class="hbtn" onclick="openGradeMineFromResult()">Grade Mine</button>' +
+      '<button type="button" class="hbtn" onclick="openAdjustFromResult()">Roll / Adjust</button>' +
+      '<span class="msl-handoff-note">Opens Grade Mine or the roll calculator with ' + ticker + ', ' + expiryDisplay(bestExpiry) + ', and these strikes filled in.</span>' +
+    '</div>' + html;
 
     document.getElementById('msl-results').innerHTML = html;
   } catch(e) {
@@ -7125,6 +7461,50 @@ function stripDragEnd() {
   if (strip) { var chips = strip.querySelectorAll('.ticker-chip'); for (var i = 0; i < chips.length; i++) { chips[i].classList.remove('dragging'); chips[i].classList.remove('drop-target'); } }
 }
 
+// Structure ratio used to route a watchlist chip. CSP wins ties — another tab opens only when it scores higher.
+function strategyStrength(d, strategy) {
+  if (!d || d.loading) return null;
+  if (strategy === 'msl') {
+    if (d.phase < 3 && !d.mslChainStale) return null;
+    var w = _mslStructWeightedOf(d);
+    if (w == null) return null;
+    var hasC9 = (d.msl_c9 === true || d.msl_c9 === false);
+    return w / (hasC9 ? 8 : 7);
+  }
+  if (strategy === 'put') {
+    var c = _structCountOf(d, 'putScore', d.put_c2);
+    if (c == null || d.phase < 2) return null;
+    var max = 5;
+    if (d.put_c4 == null) max = Math.max(1, max - 1);
+    return c / max;
+  }
+  if (strategy === 'cc') {
+    var cc = _structCountOf(d, 'ccScore', d.cc_c2);
+    if (cc == null || d.phase < 2) return null;
+    var maxCc = 5;
+    if (d.cc_c4 == null) maxCc = Math.max(1, maxCc - 1);
+    return cc / maxCc;
+  }
+  if (strategy === 'synth') {
+    if (d.synthChainIncomplete && !d.synthChainStale) return null;
+    var sy = _structCountOf(d, 'synthScore', d.synth_c1);
+    if (sy == null || (d.phase < 3 && !d.synthChainStale)) return null;
+    return sy / 3;
+  }
+  return null;
+}
+function bestDashboardStrategy(ticker) {
+  var d = cardData[ticker];
+  var best = 'put';
+  var bestR = strategyStrength(d, 'put');
+  if (bestR == null) bestR = -1;
+  ['cc', 'synth', 'msl'].forEach(function(s) {
+    var r = strategyStrength(d, s);
+    if (r != null && r > bestR + 1e-9) { best = s; bestR = r; }
+  });
+  return best;
+}
+
 function stripSelect(ticker) {
   activeStripTicker = ticker;
   renderTickerStrip();
@@ -7132,7 +7512,7 @@ function stripSelect(ticker) {
   // Determine which analyzer tab is currently active (skip dashboard)
   var activeTab = document.querySelector('.tab.active');
   var tabId     = activeTab ? activeTab.dataset.tab : 'put';
-  if (tabId === 'dashboard') tabId = 'put'; // default to put if on dashboard
+  if (tabId === 'dashboard') tabId = bestDashboardStrategy(ticker);
 
   // Set ticker value and run
   var inputId = tabId + '-ticker';
@@ -7141,10 +7521,7 @@ function stripSelect(ticker) {
 
   // Switch to that tab if on dashboard
   if (activeTab && activeTab.dataset.tab === 'dashboard') {
-    // Use card's strategy to pick best tab
-    var d = cardData[ticker];
-    // Default to CSP when clicking from dashboard strip
-    navigateToAnalyzer(ticker, 'put');
+    navigateToAnalyzer(ticker, tabId);
     return;
   }
 
@@ -7208,6 +7585,13 @@ refreshDashboard = function(forceRefresh) {
 };
 
 renderTickerStrip();
+initQuickStart();
+(function() {
+  var allBtn = document.getElementById('dash-view-all');
+  var topBtn = document.getElementById('dash-view-compact');
+  if (allBtn) allBtn.classList.toggle('active', !_dashCompact);
+  if (topBtn) topBtn.classList.toggle('active', _dashCompact);
+})();
 
 // Restore A-grade alert preference (only "on" if the user previously enabled it AND the browser
 // still has notification permission granted).

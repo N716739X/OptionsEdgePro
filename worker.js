@@ -19,11 +19,13 @@
 // Admin emails get full Trader-tier access regardless of subscription status
 const ADMIN_EMAILS = ['mattdavis@whiskerseeker.com'];
 const IA11_TICKERS = ['TSLA','NVDA','AMD','MRVL','PLTR','ALAB','AVGO','MU','GOOG'];
+// IA watchlist is 9 names (the old IA11 list minus SATS and NPPTF). Trader adds 14 custom = 23 total.
 const TIER_LIMITS = {
-  ia:     { tickers: IA11_TICKERS, maxCustom: 0,  maxTotal: 11 },
-  trader: { tickers: IA11_TICKERS, maxCustom: 14, maxTotal: 25 },
-  trial:  { tickers: IA11_TICKERS, maxCustom: 0,  maxTotal: 11 },
+  ia:     { tickers: IA11_TICKERS, maxCustom: 0,  maxTotal: IA11_TICKERS.length },
+  trader: { tickers: IA11_TICKERS, maxCustom: 14, maxTotal: IA11_TICKERS.length + 14 },
+  trial:  { tickers: IA11_TICKERS, maxCustom: 0,  maxTotal: IA11_TICKERS.length },
 };
+export { TIER_LIMITS, IA11_TICKERS };
 
 // Deployed page is GitHub Pages. Local dev servers are included so a laptop can
 // call the Worker. Set ALLOWED_ORIGINS to replace this list (include every origin
@@ -1096,9 +1098,91 @@ function scoreToGrade(score, total) {
 
 function badgeInfo(score, total, isScored) {
   const pct = total > 0 ? (score / total) * 100 : 0;
+  // Low-score wording is WAIT on every strategy. isScored is retained for callers.
+  void isScored;
   if (pct >= 75) return { cls: 'badge-ideal', txt: 'IDEAL \u00b7 ' + score + '/' + total };
   if (pct >= 40) return { cls: 'badge-watch', txt: 'WATCH \u00b7 ' + score + '/' + total };
-  return { cls: 'badge-notready', txt: (isScored ? 'NO TRADE' : 'WAIT') + ' \u00b7 ' + score + '/' + total };
+  return { cls: 'badge-notready', txt: 'WAIT \u00b7 ' + score + '/' + total };
+}
+
+// ── Pure helpers shared with the analyzers (keep the frontend copies in sync) ──
+// Wide bid-ask (>15% of mid) or thin open interest (<100). Same guard CSP and covered calls use.
+export const LIQ_WIDE_SPREAD_PCT = 15;
+export const LIQ_THIN_OI = 100;
+export function legLiquidity(bid, ask, mid, oi) {
+  const spreadPct = (bid != null && ask != null && mid != null && mid > 0)
+    ? ((ask - bid) / mid * 100) : null;
+  const oiN = (oi == null || isNaN(Number(oi))) ? null : Number(oi);
+  return {
+    spreadPct,
+    wideSpread: spreadPct != null && spreadPct > LIQ_WIDE_SPREAD_PCT,
+    thinOi: oiN != null && oiN < LIQ_THIN_OI,
+  };
+}
+
+// Grade Mine: use the typed strike when that contract is listed. Otherwise report the nearest
+// listed strike. Never substitute without the caller showing `snapped`.
+export function resolveTypedStrike(strikes, typed) {
+  if (!strikes || !strikes.length || typed == null || isNaN(typed)) {
+    return { idx: -1, strike: null, snapped: false, typed: typed };
+  }
+  for (let i = 0; i < strikes.length; i++) {
+    if (strikes[i] != null && Math.abs(strikes[i] - typed) <= 0.001) {
+      return { idx: i, strike: strikes[i], snapped: false, typed: typed };
+    }
+  }
+  let idx = -1, best = Infinity;
+  for (let i = 0; i < strikes.length; i++) {
+    if (strikes[i] == null) continue;
+    const d = Math.abs(strikes[i] - typed);
+    if (d < best) { best = d; idx = i; }
+  }
+  if (idx < 0) return { idx: -1, strike: null, snapped: false, typed: typed };
+  return { idx, strike: strikes[idx], snapped: Math.abs(strikes[idx] - typed) > 0.001, typed: typed };
+}
+
+// Course 301 same-strike ATM synthetic long: the strike nearest spot that exists on BOTH
+// the call and the put chain. Breakeven = that strike + net debit (call mid − put mid).
+// This is the SL the "within 10%" check compares against — not a synthetic built on the
+// MSL's deep-ITM call.
+export function sameStrikeAtmSynthetic(price, callChain, putChain) {
+  if (price == null || !callChain || !callChain.strike || !putChain || !putChain.strike) return null;
+  const putMap = {};
+  for (let i = 0; i < putChain.strike.length; i++) {
+    if (putChain.strike[i] != null) putMap[putChain.strike[i]] = i;
+  }
+  let best = Infinity, bc = -1, bp = -1, strike = null;
+  for (let i = 0; i < callChain.strike.length; i++) {
+    const s = callChain.strike[i];
+    if (s == null || !(s in putMap)) continue;
+    const d = Math.abs(s - price);
+    if (d < best) { best = d; bc = i; bp = putMap[s]; strike = s; }
+  }
+  if (bc < 0) return null;
+  const callMid = callChain.mid ? callChain.mid[bc] : null;
+  const putMid = putChain.mid ? putChain.mid[bp] : null;
+  const netDebit = (callMid != null && putMid != null) ? (callMid - putMid) : null;
+  return {
+    strike, callIdx: bc, putIdx: bp, callMid, putMid, netDebit,
+    breakeven: netDebit == null ? null : strike + netDebit,
+  };
+}
+
+// |MSL breakeven − ATM-SL breakeven| / ATM-SL breakeven, in percent. null when either side is missing.
+export function breakevenGapPct(mslBreakeven, slBreakeven) {
+  if (mslBreakeven == null || slBreakeven == null || slBreakeven === 0) return null;
+  return Math.abs(mslBreakeven - slBreakeven) / Math.abs(slBreakeven) * 100;
+}
+export function breakevenWithin10(mslBreakeven, slBreakeven) {
+  const pct = breakevenGapPct(mslBreakeven, slBreakeven);
+  return pct == null ? null : pct <= 10;
+}
+
+// Below the 42% put-credit floor the short put stays ATM (Course 301). Guidance widens the
+// long put inside 20–30% of price, or waits. It does not push the short put further OTM.
+export function mslPutCreditGuidance(putCreditPct) {
+  if (putCreditPct == null || isNaN(putCreditPct) || putCreditPct >= 42) return null;
+  return 'Keep the short put at the ATM strike (Course 301). Widen the long put inside the 20–30% width limit, or wait for better IV / a better setup. Do not move the short put further OTM.';
 }
 
 // \u2500\u2500 Server-side LEAPS-chain scoring for MSL + Synthetic Long \u2500\u2500
@@ -1211,10 +1295,10 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   out.c8 = riskVsStockPct !== null ? riskVsStockPct <= 50 : null; // MM60: ≤ 50% of owning stock
   out.c9 = (putSpreadCredit !== null && price) ? ((putSpreadCredit / price * 100) >= 6) : null; // credit ≥6% of stock price
   out.callRatio = callRatio; out.netDebitPct = netDebitPct; out.putCreditPct = putCreditPct; out.riskRatio = riskRatio; out.riskVsStockPct = riskVsStockPct;
-  // Laura's 3X rule (BUYING OPTIONS): new-trade target for a 3X PROFIT = strike + 4 x premium,
-  // where premium = the net debit (cash paid) — the extra 1x backs the cost out of the gain, so the
-  // net profit is 3x the money in. (Equivalent to breakeven + 3 x net debit.) Flag when that target
-  // sits above the 52-wk high (resistance / ATH proxy) — reward is thin at this entry (caps the grade).
+  // Laura's 3X PROFIT target = call strike + 4 × net debit (cash paid). Equivalent to
+  // breakeven + 3 × net debit: one multiple pays the debit back, three are profit.
+  // An earlier build used call strike + 3 × risk (debit + spread width). That is NOT this
+  // formula — see ONBOARDING.md. Flag when the target sits above the 52-wk high.
   const target3x = (callStrike != null && netDebit != null) ? (callStrike + 4 * netDebit) : null;
   out.target3x = target3x;
   out.move3xPct = (target3x !== null && price) ? ((target3x / price - 1) * 100) : null;
@@ -1227,6 +1311,7 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   out.chainScored = true;
   return out;
 }
+export { scoreMslChains };
 
 // Module-level cached fetch (same behavior as scoreTicker's inner helper) so top-level functions
 // — handleIvSeed / backfillIvHistory — can use it too. (scoreTicker's own nested cachedFetch shadows
@@ -1407,22 +1492,18 @@ function seedIvRank(ticker, liveIv) {
 // (widened by any collected extreme). Once it has ~a year of its own data (≥60 samples spanning ≥300d),
 // it switches to its OWN trailing range — which ages out stale old extremes (auto-narrows) and retires
 // the seed entirely, so it's self-maintaining from then on. Best-effort; returns null if uncomputable.
-async function computeIvRank(env, ticker, liveIv) {
+// Classify a live ATM IV against Barchart seeds and any accumulated high/low.
+// source 'seed' = IV_SEED (widened by collected extremes while history is young)
+// source 'accum' = trailing range once ≥60 samples span ≥300 days, or a seedless name with samples
+// null = no seed and no samples → caller keeps the cross-strike proxy
+export function resolveIvRankSource(ticker, liveIv, acc) {
   if (liveIv == null || isNaN(liveIv)) return null;
-  let accHi = null, accLo = null, cnt = 0, spanDays = 0;
-  if (env && env.DB) {
-    try {
-      await recordAtmIv(env, ticker, _ivYmd(new Date()), liveIv); // one sample per calendar day
-      const since = _ivYmd(new Date(Date.now() - 365 * 86400000));
-      const row = await env.DB.prepare("SELECT MIN(atm_iv) lo, MAX(atm_iv) hi, COUNT(*) c, MIN(sample_date) mn, MAX(sample_date) mx FROM iv_history WHERE ticker = ? AND sample_date >= ? AND atm_iv IS NOT NULL").bind(ticker, since).first();
-      if (row && row.c) {
-        accLo = row.lo; accHi = row.hi; cnt = row.c;
-        if (row.mn && row.mx) spanDays = Math.round((new Date(row.mx) - new Date(row.mn)) / 86400000);
-      }
-    } catch (e) { /* accumulation is best-effort */ }
-  }
-  const seed = IV_SEED[ticker];
-  const mature = cnt >= 60 && spanDays >= 300; // ~a year of self-collected history → trust it, drop the seed
+  const seed = IV_SEED[String(ticker || '').toUpperCase()];
+  const cnt = acc && acc.count ? acc.count : 0;
+  const spanDays = acc && acc.spanDays ? acc.spanDays : 0;
+  const accHi = acc && acc.hi != null && !isNaN(acc.hi) ? acc.hi : null;
+  const accLo = acc && acc.lo != null && !isNaN(acc.lo) ? acc.lo : null;
+  const mature = cnt >= 60 && spanDays >= 300 && accHi != null && accLo != null;
   let hi, lo, source;
   if (mature) {
     hi = Math.max(accHi, liveIv); lo = Math.min(accLo, liveIv); source = 'accum';
@@ -1430,13 +1511,31 @@ async function computeIvRank(env, ticker, liveIv) {
     hi = Math.max(seed.h, accHi != null ? accHi : seed.h, liveIv);
     lo = Math.min(seed.l, accLo != null ? accLo : seed.l, liveIv);
     source = 'seed';
-  } else if (cnt > 0) {
+  } else if (cnt > 0 && accHi != null && accLo != null) {
     hi = Math.max(accHi, liveIv); lo = Math.min(accLo, liveIv); source = 'accum';
   } else {
     return null;
   }
-  if (hi <= lo) return null;
+  if (!(hi > lo)) return null;
   return { rank: Math.min(100, Math.max(0, (liveIv - lo) / (hi - lo) * 100)), source, samples: cnt };
+}
+
+async function computeIvRank(env, ticker, liveIv) {
+  if (liveIv == null || isNaN(liveIv)) return null;
+  let acc = null;
+  if (env && env.DB) {
+    try {
+      await recordAtmIv(env, ticker, _ivYmd(new Date()), liveIv); // one sample per calendar day
+      const since = _ivYmd(new Date(Date.now() - 365 * 86400000));
+      const row = await env.DB.prepare("SELECT MIN(atm_iv) lo, MAX(atm_iv) hi, COUNT(*) c, MIN(sample_date) mn, MAX(sample_date) mx FROM iv_history WHERE ticker = ? AND sample_date >= ? AND atm_iv IS NOT NULL").bind(ticker, since).first();
+      if (row && row.c) {
+        let spanDays = 0;
+        if (row.mn && row.mx) spanDays = Math.round((new Date(row.mx) - new Date(row.mn)) / 86400000);
+        acc = { hi: row.hi, lo: row.lo, count: row.c, spanDays };
+      }
+    } catch (e) { /* accumulation is best-effort */ }
+  }
+  return resolveIvRankSource(ticker, liveIv, acc);
 }
 
 async function scoreTicker(ticker, env) {
@@ -1574,7 +1673,9 @@ async function scoreTicker(ticker, env) {
         'https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + bestExpiry + '&side=put&token=' + env.MD_TOKEN
       ));
 
-      // IV rank from chain
+      // ~30–45 DTE ATM IV — the live input to Barchart-seeded IV Rank (computeIvRank).
+      todayAtmIv = atmIvFromChain(putChain, price);
+      // Cross-strike proxy, used only when this ticker has no Barchart seed and no accumulated range.
       if (putChain?.iv?.length > 0) {
         const ivs = putChain.iv.filter(v => v !== null && v !== undefined && !isNaN(v) && v > 0)
           .map(v => v <= 1 ? v * 100 : v).sort((a, b) => a - b);
@@ -1711,10 +1812,17 @@ async function scoreTicker(ticker, env) {
   }
   const synthCh = scoreSynthChains(price, weeklyMeanRev, leapsExpiry, leapsDte, leapsCall, leapsPut);
   const mslCh   = scoreMslChains(price, meanRev, leapsExpiry, leapsDte, leapsCall, leapsPut, week52H);
-  if (synthCh.ivRank !== null) ivRank = synthCh.ivRank; // match the analyzer's LEAPS-expiry IV rank (proxy)
-  // IV Rank removed from the scoring path — it was informational only (never scored on the SL, not used in
-  // MSL grades) and its per-ticker D1 write+read added serial latency to every card, slowing the dashboard.
+  if (ivRank === null && synthCh.ivRank !== null) ivRank = synthCh.ivRank; // proxy until a seed/accum rank exists
+  // Barchart IV_SEED (source 'seed') or a mature self-collected range (source 'accum').
+  // 'proxy' only when this ticker has neither a seed nor accumulated samples.
   let ivRankSource = 'proxy';
+  let ivSamples = 0;
+  const seededIv = await computeIvRank(env, ticker, todayAtmIv);
+  if (seededIv && seededIv.rank != null && (seededIv.source === 'seed' || seededIv.source === 'accum')) {
+    ivRank = seededIv.rank;
+    ivRankSource = seededIv.source;
+    ivSamples = seededIv.samples || 0;
+  }
   const chainScored = synthCh.chainScored && mslCh.chainScored;
 
   const synthScore = synthCh.score !== null ? synthCh.score : [synthCh.c1, synthCh.c3, synthCh.c4, synthCh.c7].filter(x => x === true).length;
@@ -1729,13 +1837,13 @@ async function scoreTicker(ticker, env) {
   return {
     ticker,
     price, change, changePct, week52H, week52L, meanRev, weeklyMeanRev, sma200,
-    ivRank, ivRankSource, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
+    ivRank, ivRankSource, ivSamples, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
     atrSeries, chainScored, mslExpiry: leapsExpiry,
     // Covered-call-specific display data (its own expiry/strike/premium from the call chain)
     ccExpiry, ccDte, ccStrike, ccPremium, ccPremPct,
     put:   { score: putScore, total: 6, grade: scoreToGrade(putScore, 6), badge: putBadge, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7 },
     cc:    { score: ccScore, total: 6, grade: scoreToGrade(ccScore, 6), badge: ccBadge, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
-    synth: { score: synthScore, total: 4, grade: scoreToGrade(synthScore, 4), badge: synthBadge, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: synthCh.ivRank, ivRankSource: ivRankSource,
+    synth: { score: synthScore, total: 4, grade: scoreToGrade(synthScore, 4), badge: synthBadge, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
              c1: synthCh.c1, c2: synthCh.c2, c3: synthCh.c3, c4: synthCh.c4, c5: synthCh.c5, c6: synthCh.c6, c7: synthCh.c7 },
     msl:   { score: mslScore, total: 7, grade: scoreToGrade(mslScore, 7), badge: mslBadge, weighted: mslCh.weighted, t1Pass: mslCh.t1Pass,
              mr: mslCh.mr, callRatio: mslCh.callRatio, netDebitPct: mslCh.netDebitPct, riskRatio: mslCh.riskRatio, riskVsStockPct: mslCh.riskVsStockPct, expiry: mslCh.expiry,
@@ -1880,7 +1988,7 @@ async function handleScores(req, env) {
   // Enforce ticker limits based on tier
   let allowedTickers;
   if (userTier === 'trader') {
-    // Trader: IA11 + custom up to maxTotal (25)
+    // Trader: the 9 IA names + custom, capped at maxTotal (23)
     allowedTickers = tickers.slice(0, tierConfig.maxTotal).map(t => t.toUpperCase());
   } else {
     // IA Edition / Trial: only IA11 tickers allowed
