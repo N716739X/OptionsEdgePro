@@ -48,9 +48,9 @@ function createMrDb() {
             return { success: true };
           }
           if (sql.includes('INTO user_mr_signals')) {
-            const [user_id, ticker, signal, mr_value, interval, source, updated_at] = this.args;
+            const [user_id, ticker, signal, mr_value, interval, source, updated_at, bar_key] = this.args;
             upsert(userSignals, r => r.user_id === user_id && r.ticker === ticker, {
-              user_id, ticker, signal, mr_value, interval, source, updated_at,
+              user_id, ticker, signal, mr_value, interval, source, updated_at, bar_key: bar_key == null ? null : bar_key,
             });
             return { success: true };
           }
@@ -62,8 +62,10 @@ function createMrDb() {
             return { success: true };
           }
           if (sql.includes('INTO mr_signals')) {
-            const [ticker, signal, mr_value, interval, updated_at] = this.args;
-            upsert(globalSignals, r => r.ticker === ticker, { ticker, signal, mr_value, interval, updated_at });
+            const [ticker, signal, mr_value, interval, updated_at, bar_key] = this.args;
+            upsert(globalSignals, r => r.ticker === ticker, {
+              ticker, signal, mr_value, interval, updated_at, bar_key: bar_key == null ? null : bar_key,
+            });
             return { success: true };
           }
           if (sql.startsWith('DELETE FROM mr_signals')) {
@@ -383,13 +385,80 @@ test('scoring uses the real user MR and leaves it unset when absent', async () =
   assert.equal(src.includes('function calcMeanRev'), false);
 });
 
+test('POST /api/mr returns before the storage write resolves', async () => {
+  const db = createMrDb();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const orig = db.prepare.bind(db);
+  db.prepare = function(sql) {
+    const api = orig(sql);
+    const run = api.run.bind(api);
+    api.run = async function() {
+      if (sql.includes('INTO user_mr_signals')) await gate;
+      return run();
+    };
+    return api;
+  };
+  const token = await signupActive(db, 'fast@example.com');
+  const env = envWith(db);
+  const setup = await (await worker.fetch(new Request('https://worker.test/api/mr/token', {
+    headers: { Authorization: 'Bearer ' + token },
+  }), env)).json();
+  const jobs = [];
+  const ctx = { waitUntil(p) { jobs.push(p); } };
+  const res = await worker.fetch(post('https://worker.test/api/mr', {
+    token: setup.token, ticker: 'AVGO', mr: -0.27, interval: '4h',
+  }), env, ctx);
+  const body = await res.json();
+  assert.equal(res.status, 200, JSON.stringify(body));
+  assert.equal(body.ticker, 'AVGO');
+  assert.equal(body.mr, -0.27);
+  assert.equal(body.signal, 'neutral');
+  assert.equal(jobs.length, 1);
+  assert.equal(db.userSignals.length, 0);
+  release();
+  await jobs[0];
+  assert.equal(db.userSignals.length, 1);
+  assert.equal(db.userSignals[0].ticker, 'AVGO');
+  assert.equal(db.userSignals[0].mr_value, -0.27);
+  assert.equal(db.userSignals[0].source, 'webhook');
+});
+
+test('MR webhook retries of the same bar do not duplicate, and an older bar does not clobber a newer one', async () => {
+  const db = createMrDb();
+  const token = await signupActive(db, 'idem@example.com');
+  const env = envWith(db);
+  const setup = await (await worker.fetch(new Request('https://worker.test/api/mr/token', {
+    headers: { Authorization: 'Bearer ' + token },
+  }), env)).json();
+  const bar = 1734476400000;
+  async function push(body) {
+    const res = await worker.fetch(post('https://worker.test/api/mr', { token: setup.token, ...body }), env);
+    assert.equal(res.status, 200);
+    return res.json();
+  }
+  await push({ ticker: 'PLTR', mr: -0.4, interval: '4h', time: bar });
+  const first = db.userSignals.find(s => s.ticker === 'PLTR');
+  assert.equal(first.mr_value, -0.4);
+  assert.equal(first.bar_key, bar);
+  const stamp = first.updated_at;
+  await push({ ticker: 'PLTR', mr: -0.4, interval: '4h', time: bar });
+  assert.equal(db.userSignals.filter(s => s.ticker === 'PLTR').length, 1);
+  assert.equal(db.userSignals.find(s => s.ticker === 'PLTR').updated_at, stamp);
+  await push({ ticker: 'PLTR', mr: -9, interval: '4h', time: bar - 4 * 3600000 });
+  assert.equal(db.userSignals.find(s => s.ticker === 'PLTR').mr_value, -0.4);
+  await push({ ticker: 'PLTR', mr: -2.5, interval: '4h', time: bar + 4 * 3600000 });
+  assert.equal(db.userSignals.find(s => s.ticker === 'PLTR').mr_value, -2.5);
+  assert.equal(db.userSignals.filter(s => s.ticker === 'PLTR').length, 1);
+});
+
 test('index.html is byte-identical to marketwatch-dev.html and the MR setup UI is present', () => {
   const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url));
   const live = readFileSync(new URL('../index.html', import.meta.url));
   assert.equal(Buffer.compare(dev, live), 0);
   const html = dev.toString('utf8');
   assert.match(html, /id="mr-setup-btn"/);
-  assert.match(html, />TV MR</);
+  assert.match(html, />TV MR Setup</);
   assert.match(html, /MR Unset/);
   assert.match(html, /api\/mr\/manual/);
   assert.match(html, /\{\{plot_0\}\}/);

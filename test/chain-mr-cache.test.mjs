@@ -80,40 +80,44 @@ test('live MR is scored into ENTRY READY, WAIT FOR MR, or structure-only CONFIRM
   const ready = liveMrScore({ structureScore: 5, structureTotal: 5, mr: -2.15, direction: 'bull' });
   assert.equal(ready.hasMr, true);
   assert.equal(ready.mrPass, true);
-  assert.equal(ready.score, 6);
-  assert.equal(ready.total, 6);
+  assert.equal(ready.score, 7);
+  assert.equal(ready.total, 7);
+  assert.equal(ready.grade, 'A');
   assert.equal(ready.action, 'ENTRY READY');
 
   const waiting = liveMrScore({ structureScore: 5, structureTotal: 5, mr: 0.78, direction: 'bull' });
   assert.equal(waiting.mrPass, false);
   assert.equal(waiting.score, 5);
-  assert.equal(waiting.total, 6);
+  assert.equal(waiting.total, 7);
+  assert.equal(waiting.grade, 'B');
   assert.equal(waiting.action, 'WAIT FOR MR');
 
   const callReady = liveMrScore({ structureScore: 5, structureTotal: 5, mr: 2, direction: 'call' });
   assert.equal(callReady.action, 'ENTRY READY');
-  assert.equal(callReady.score, 6);
+  assert.equal(callReady.score, 7);
   const callWait = liveMrScore({ structureScore: 5, structureTotal: 5, mr: 1.99, direction: 'call' });
   assert.equal(callWait.action, 'WAIT FOR MR');
   assert.equal(callWait.mrPass, false);
+  assert.equal(callWait.grade, 'B');
 
   const synth = liveMrScore({ structureScore: 3, structureTotal: 3, mr: -2, direction: 'bull' });
-  assert.equal(synth.score, 4);
-  assert.equal(synth.total, 4);
+  assert.equal(synth.score, 5);
+  assert.equal(synth.total, 5);
   assert.equal(synth.action, 'ENTRY READY');
 
   const unset = liveMrScore({ structureScore: 5, structureTotal: 5, mr: null, direction: 'bull' });
   assert.equal(unset.hasMr, false);
   assert.equal(unset.score, 5);
   assert.equal(unset.total, 5);
+  assert.equal(unset.grade, 'B');
   assert.equal(unset.action, 'CONFIRM MR');
   assert.equal(liveMrScore({ structureScore: 4, structureTotal: 5, mr: '', direction: 'bull' }).action, 'CONFIRM MR');
 
   const weak = liveMrScore({ structureScore: 2, structureTotal: 5, mr: -3, direction: 'bull' });
   assert.equal(weak.structureStrong, false);
   assert.equal(weak.action, null);
-  assert.equal(weak.score, 3);
-  assert.equal(weak.total, 6);
+  assert.equal(weak.score, 4);
+  assert.equal(weak.total, 7);
 });
 
 test('score_cache backfill restores CC, Synth, and MSL and refreshes MR', () => {
@@ -154,8 +158,9 @@ test('score_cache backfill restores CC, Synth, and MSL and refreshes MR', () => 
   assert.equal(filled.synth.c4, true);
   assert.equal(filled.synth.c1, true);
   assert.equal(filled.synth.action, 'ENTRY READY');
-  assert.equal(filled.synth.score, 4);
-  assert.equal(filled.synth.total, 4);
+  assert.equal(filled.synth.score, 6);
+  assert.equal(filled.synth.total, 6);
+  assert.equal(filled.synth.grade, 'A');
   assert.equal(filled.msl.chainScored, true);
   assert.equal(filled.msl.c2, true);
   assert.equal(filled.msl.c1, true);
