@@ -1296,7 +1296,7 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 }
 #trial-banner.hidden { display: none; }
 #trial-banner strong { font-weight: 800; }
-#trial-upgrade-btn {
+#trial-upgrade-btn, #manage-billing-btn {
   background: var(--green);
   color: #000;
   border: none;
@@ -1308,6 +1308,28 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
   cursor: pointer;
   text-transform: uppercase;
 }
+#manage-billing-btn { background: transparent; color: var(--green); border: 1px solid var(--green); }
+.banner-actions { display: flex; align-items: center; gap: 8px; }
+.banner-actions select {
+  background: var(--surface2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+  padding: 3px 6px;
+}
+.auth-field select {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border2);
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 13px;
+  padding: 10px 12px;
+  outline: none;
+  box-sizing: border-box;
+}
+#paywall-msg { text-align: center; font-size: 12px; color: var(--text); margin: 0 0 12px; line-height: 1.45; }
 /* ── Card glow states ── */
 .card-ideal {
   border-color: var(--green) !important;
@@ -1528,7 +1550,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     </div>
     <div class="auth-tagline">Real-time options scoring for strategy-driven traders</div>
 
-    <div class="auth-tabs">
+    <div class="auth-tabs" id="auth-tabs">
       <button class="auth-tab active" onclick="authSwitchTab('login')" id="tab-login">Sign In</button>
       <button class="auth-tab" onclick="authSwitchTab('signup')" id="tab-signup">Create Account</button>
     </div>
@@ -1579,7 +1601,27 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
         <input type="password" id="signup-password" placeholder="Min 8 characters" autocomplete="new-password">
       </div>
       <button class="auth-btn" id="signup-btn" onclick="doSignup()">Start Free Trial →</button>
-      <div class="auth-divider">7-day free trial · cancel anytime · card required after trial</div>
+      <div class="auth-divider">7-day free trial starts at checkout. No access until checkout succeeds.</div>
+    </div>
+
+    <div id="form-paywall" style="display:none">
+      <p id="paywall-msg">Choose a plan to start your 7-day trial. Access starts after checkout.</p>
+      <div class="auth-field">
+        <label>Edition</label>
+        <select id="paywall-tier">
+          <option value="ia">IA Edition</option>
+          <option value="trader">Trader Edition</option>
+        </select>
+      </div>
+      <div class="auth-field">
+        <label>Billing period</label>
+        <select id="paywall-plan">
+          <option value="monthly">Monthly</option>
+          <option value="annual">Annual</option>
+        </select>
+      </div>
+      <button class="auth-btn" id="paywall-checkout-btn" onclick="paywallCheckout()">Continue to checkout</button>
+      <button class="auth-btn" id="paywall-portal-btn" style="display:none;background:transparent;color:var(--green);border:1px solid var(--green)" onclick="doManageBilling()">Manage billing</button>
     </div>
   </div>
 </div>
@@ -1587,7 +1629,20 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 <!-- ═══ TRIAL BANNER ═══ -->
 <div id="trial-banner" class="hidden">
   <span>Trial active — <strong id="trial-days-left"></strong> remaining</span>
-  <button id="trial-upgrade-btn" onclick="doUpgrade()">Upgrade Now</button>
+  <div class="banner-actions">
+    <span id="upgrade-picks">
+      <select id="upgrade-tier" aria-label="Edition">
+        <option value="ia">IA Edition</option>
+        <option value="trader">Trader</option>
+      </select>
+      <select id="upgrade-plan" aria-label="Billing period">
+        <option value="monthly">Monthly</option>
+        <option value="annual">Annual</option>
+      </select>
+    </span>
+    <button id="trial-upgrade-btn" onclick="doUpgrade()">Change plan</button>
+    <button id="manage-billing-btn" onclick="doManageBilling()">Manage billing</button>
+  </div>
 </div>
 
 <!-- ═══ HEADER ═══ -->
@@ -1603,6 +1658,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <button class="hbtn" onclick="openTickerModal()">⚙ TICKERS</button>
     <button class="hbtn" id="alert-btn" onclick="toggleAlerts()" title="Alert me when any ticker earns an A grade">🔕 ALERTS</button>
     <button class="hbtn" onclick="refreshDashboard(true)">↺ REFRESH</button>
+    <button class="hbtn" id="billing-btn" onclick="doManageBilling()" title="Payment method, plan, and cancellation" style="display:none">Billing</button>
     <button class="hbtn" id="logout-btn" onclick="doLogout()" title="Log out and return to the sign-in screen">⇥ LOG OUT</button>
   </div>
 </header>
@@ -1923,15 +1979,43 @@ var _authToken = null;
 var _authUser  = null;
 var _selectedTier = 'ia';
 var _selectedPlan = 'monthly';
+try {
+  var _savedTier = localStorage.getItem('oe-tier');
+  var _savedPlan = localStorage.getItem('oe-plan');
+  if (_savedTier === 'ia' || _savedTier === 'trader') _selectedTier = _savedTier;
+  if (_savedPlan === 'monthly' || _savedPlan === 'annual') _selectedPlan = _savedPlan;
+} catch (e) {}
 var _userTier = 'trial'; // current user's active tier from server
 var IA11 = ['TSLA','NVDA','AMD','MRVL','PLTR','ALAB','AVGO','MU','GOOG'];
 
 function authSwitchTab(tab) {
-  document.getElementById('form-login').style.display  = tab === 'login'  ? '' : 'none';
-  document.getElementById('form-signup').style.display = tab === 'signup' ? '' : 'none';
+  showAuthPane(tab);
   document.getElementById('tab-login').classList.toggle('active',  tab === 'login');
   document.getElementById('tab-signup').classList.toggle('active', tab === 'signup');
   document.getElementById('auth-error').classList.remove('show');
+}
+function showAuthPane(which) {
+  var login = document.getElementById('form-login');
+  var signup = document.getElementById('form-signup');
+  var paywall = document.getElementById('form-paywall');
+  var tabs = document.getElementById('auth-tabs');
+  if (login) login.style.display = which === 'login' ? '' : 'none';
+  if (signup) signup.style.display = which === 'signup' ? '' : 'none';
+  if (paywall) paywall.style.display = which === 'paywall' ? '' : 'none';
+  if (tabs) tabs.style.display = which === 'paywall' ? 'none' : '';
+}
+// New Worker sends access:true/false from D1. A Worker that has not been
+// redeployed yet omits the field; fall back to the status it did send.
+function hasAccess(data) {
+  if (!data) return false;
+  if (typeof data.access === 'boolean') return data.access;
+  return data.status === 'active' || data.status === 'trialing';
+}
+function rememberPlanChoice() {
+  try {
+    localStorage.setItem('oe-tier', _selectedTier);
+    localStorage.setItem('oe-plan', _selectedPlan);
+  } catch (e) {}
 }
 
 function selectPlan(plan) {
@@ -1946,6 +2030,7 @@ function selectTier(tier) {
 function selectTierPlan(tier, plan) {
   _selectedTier = tier;
   _selectedPlan = plan;
+  rememberPlanChoice();
   selectTier(tier);
   // Update active price buttons within the selected tier
   ['ia','trader'].forEach(function(t) {
@@ -1981,6 +2066,7 @@ async function doLogin() {
     });
     var data = await res.json();
     if (!res.ok) { authShowError(data.error || 'Login failed.'); return; }
+    if (!hasAccess(data)) { showPaywall(data); return; }
     authSuccess(data);
   } catch(e) {
     authShowError('Connection error. Please try again.');
@@ -2004,9 +2090,10 @@ async function doSignup() {
     });
     var data = await res.json();
     if (!res.ok) { authShowError(data.error || 'Signup failed.'); return; }
-    // Account created — now redirect to Stripe checkout
+    // Account exists but stays locked until Stripe Checkout completes.
     _authToken = data.token;
     _authUser  = data;
+    try { localStorage.setItem('oe_token', data.token); } catch (e) {}
     await doCheckout(_selectedTier, _selectedPlan);
   } catch(e) {
     authShowError('Connection error. Please try again.');
@@ -2015,9 +2102,31 @@ async function doSignup() {
   }
 }
 
+function readUpgradeSelection() {
+  var t = document.getElementById('upgrade-tier');
+  var p = document.getElementById('upgrade-plan');
+  if (t && (t.value === 'ia' || t.value === 'trader')) _selectedTier = t.value;
+  if (p && (p.value === 'monthly' || p.value === 'annual')) _selectedPlan = p.value;
+  rememberPlanChoice();
+}
+function readPaywallSelection() {
+  var t = document.getElementById('paywall-tier');
+  var p = document.getElementById('paywall-plan');
+  if (t && (t.value === 'ia' || t.value === 'trader')) _selectedTier = t.value;
+  if (p && (p.value === 'monthly' || p.value === 'annual')) _selectedPlan = p.value;
+  rememberPlanChoice();
+}
+async function paywallCheckout() {
+  readPaywallSelection();
+  await doCheckout(_selectedTier, _selectedPlan);
+}
+
 async function doCheckout(tier, plan) {
   tier = tier || _selectedTier || 'ia';
   plan = plan || _selectedPlan || 'monthly';
+  _selectedTier = tier;
+  _selectedPlan = plan;
+  rememberPlanChoice();
   try {
     var res = await fetch(CF_PROXY + 'stripe/checkout', {
       method: 'POST',
@@ -2031,28 +2140,75 @@ async function doCheckout(tier, plan) {
     });
     var data = await res.json();
     if (data.url) { window.location.href = data.url; }
-    else { authShowError(data.error || 'Could not create checkout session.'); }
+    else { authShowError(data.error || 'Could not start checkout.'); }
   } catch(e) {
     authShowError('Connection error. Please try again.');
   }
 }
 
+async function doManageBilling() {
+  if (!_authToken) return;
+  try {
+    var res = await fetch(CF_PROXY + 'stripe/portal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + _authToken },
+      body: JSON.stringify({ returnUrl: window.location.href })
+    });
+    var data = await res.json();
+    if (data.url) { window.location.href = data.url; return; }
+    var msg = data.error || 'Could not open billing portal.';
+    var errEl = document.getElementById('auth-error');
+    if (errEl && !document.getElementById('auth-overlay').classList.contains('hidden')) authShowError(msg);
+    else alert(msg);
+  } catch (e) {
+    alert('Connection error. Please try again.');
+  }
+}
+
 async function doUpgrade() {
   if (!_authToken) return;
+  readUpgradeSelection();
   var btn = document.getElementById('trial-upgrade-btn');
-  btn.textContent = 'Loading…';
-  await doCheckout('ia', 'monthly');
-  btn.textContent = 'Upgrade Now';
+  var prev = btn ? btn.textContent : 'Change plan';
+  if (btn) btn.textContent = 'Loading…';
+  await doCheckout(_selectedTier, _selectedPlan);
+  if (btn) btn.textContent = prev;
+}
+
+function showPaywall(data) {
+  _authToken = data.token || _authToken;
+  _authUser = data;
+  if (_authToken) { try { localStorage.setItem('oe_token', _authToken); } catch (e) {} }
+  document.getElementById('auth-overlay').classList.remove('hidden');
+  showAuthPane('paywall');
+  var msg = document.getElementById('paywall-msg');
+  if (data.status === 'past_due') msg.textContent = 'Payment failed. Update billing to restore access.';
+  else if (data.status === 'paused') msg.textContent = 'Your subscription is paused. Manage billing to continue.';
+  else if (data.status === 'trial_expired') msg.textContent = 'Your trial has ended. Subscribe to continue.';
+  else msg.textContent = 'Choose a plan to start your 7-day trial. Access starts after checkout.';
+  var portalBtn = document.getElementById('paywall-portal-btn');
+  if (portalBtn) portalBtn.style.display = data.hasBilling ? '' : 'none';
+  var checkoutBtn = document.getElementById('paywall-checkout-btn');
+  if (checkoutBtn) checkoutBtn.style.display = (data.status === 'past_due' || data.status === 'paused') && data.hasBilling ? 'none' : '';
+  var t = document.getElementById('paywall-tier');
+  var p = document.getElementById('paywall-plan');
+  if (data.tier === 'ia' || data.tier === 'trader') _selectedTier = data.tier;
+  if (data.plan === 'monthly' || data.plan === 'annual') _selectedPlan = data.plan;
+  if (t) t.value = _selectedTier;
+  if (p) p.value = _selectedPlan;
 }
 
 function authSuccess(data) {
-  _authToken = data.token;
+  _authToken = data.token || _authToken;
   _authUser  = data;
   _userTier  = data.tier || 'trial';
-  try { localStorage.setItem('oe_token', data.token); } catch(e) {}
+  if (_authToken) { try { localStorage.setItem('oe_token', _authToken); } catch(e) {} }
+  if (!hasAccess(data)) { showPaywall(data); return; }
   document.getElementById('auth-overlay').classList.add('hidden');
   updateTrialBanner(data);
   applyTierUI();
+  var billingBtn = document.getElementById('billing-btn');
+  if (billingBtn) billingBtn.style.display = data.hasBilling ? '' : 'none';
   // Now that we have a valid token, load the dashboard data
   refreshDashboard();
   // If MSL Adjust is the restored tab, render tracked positions (now that _authUser is set)
@@ -2066,16 +2222,19 @@ function authLogout(msg) {
   _authToken = null;
   _authUser  = null;
   try { localStorage.removeItem('oe_token'); } catch(e) {}
+  showAuthPane('login');
   document.getElementById('auth-overlay').classList.remove('hidden');
   document.getElementById('trial-banner').classList.add('hidden');
+  var billingBtn = document.getElementById('billing-btn');
+  if (billingBtn) billingBtn.style.display = 'none';
   // Show session-kicked message if provided
   var errEl = document.getElementById('auth-error');
   if (msg && errEl) { errEl.textContent = msg; errEl.classList.add('show'); }
 }
 
 // User-initiated logout: clear the saved token and reload so the next login
-// mints a fresh JWT (the proxy trusts the token's baked-in subscription status,
-// so a stale token must be discarded, not just re-verified).
+// mints a fresh session. Access is re-checked against the database on every
+// request, but a logged-out browser should not keep the token.
 function doLogout() {
   try { localStorage.removeItem('oe_token'); } catch(e) {}
   _authToken = null;
@@ -2084,7 +2243,12 @@ function doLogout() {
 }
 
 // Check API responses for session-kicked (403)
+function lockForBilling(status) {
+  var base = _authUser || {};
+  showPaywall(Object.assign({}, base, { access: false, status: status || base.status || 'inactive', hasBilling: base.hasBilling !== false }));
+}
 function checkSessionKicked(r) {
+  if (r.status === 402) { lockForBilling('past_due'); return true; }
   if (r.status === 403) {
     r.clone().json().then(function(d) {
       if (d.error && d.error.indexOf('logged in elsewhere') !== -1) {
@@ -2100,46 +2264,70 @@ function updateTrialBanner(data) {
   var banner = document.getElementById('trial-banner');
   var msg = document.getElementById('trial-days-left');
   var btn = document.getElementById('trial-upgrade-btn');
+  var portal = document.getElementById('manage-billing-btn');
+  var picks = document.getElementById('upgrade-picks');
+  var tierSel = document.getElementById('upgrade-tier');
+  var planSel = document.getElementById('upgrade-plan');
   var tierLabel = (data.tier === 'trader') ? 'Trader Edition' : (data.tier === 'ia') ? 'IA Edition' : '';
+  if (data.tier === 'ia' || data.tier === 'trader') {
+    _selectedTier = data.tier;
+    if (tierSel) tierSel.value = data.tier;
+  }
+  if (data.plan === 'monthly' || data.plan === 'annual') {
+    _selectedPlan = data.plan;
+    if (planSel) planSel.value = data.plan;
+  }
+  if (portal) portal.style.display = data.hasBilling ? '' : 'none';
   if (data.status === 'trialing' && data.trialEnd) {
     var daysLeft = Math.max(0, Math.ceil((data.trialEnd - Math.floor(Date.now()/1000)) / 86400));
-    msg.textContent = daysLeft + ' day' + (daysLeft !== 1 ? 's' : '');
-    btn.style.display = '';
+    banner.querySelector('span').innerHTML = 'Trial active — <strong id="trial-days-left">' + daysLeft + ' day' + (daysLeft !== 1 ? 's' : '') + '</strong> remaining';
+    if (picks) picks.style.display = '';
+    if (btn) { btn.style.display = ''; btn.textContent = 'Change plan'; }
     banner.classList.remove('hidden');
   } else if (data.status === 'active') {
     var planLabel = (data.plan === 'annual' ? 'Annual' : 'Monthly');
     var fullLabel = tierLabel ? tierLabel + ' · ' + planLabel : planLabel + ' plan';
-    msg.textContent = fullLabel;
-    btn.style.display = 'none';
-    banner.classList.remove('hidden');
+    if (msg) msg.textContent = fullLabel;
     banner.querySelector('span').innerHTML = 'Subscription active — <strong id="trial-days-left">' + fullLabel + '</strong>';
-  } else if (data.status === 'trial_expired' || data.status === 'past_due') {
-    msg.textContent = '';
-    btn.textContent = 'Subscribe Now';
-    btn.style.display = '';
+    if (picks) picks.style.display = '';
+    if (btn) { btn.style.display = ''; btn.textContent = 'Change plan'; }
     banner.classList.remove('hidden');
-    banner.querySelector('span').innerHTML = 'Your trial has expired';
+  } else if (data.status === 'trial_expired' || data.status === 'past_due' || data.status === 'paused') {
+    if (picks) picks.style.display = '';
+    if (btn) { btn.textContent = 'Subscribe'; btn.style.display = ''; }
+    banner.classList.remove('hidden');
+    var label = data.status === 'past_due' ? 'Payment failed' : (data.status === 'paused' ? 'Subscription paused' : 'Your trial has ended');
+    banner.querySelector('span').innerHTML = label;
   } else {
     banner.classList.add('hidden');
   }
+}
+
+async function verifySession() {
+  var res = await fetch(CF_PROXY + 'auth/verify', {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + _authToken }
+  });
+  var data = await res.json();
+  return data;
 }
 
 async function initAuth() {
   // Restore token from localStorage
   try { _authToken = _authToken || localStorage.getItem('oe_token'); } catch(e) {}
 
-  // Check if returning from Stripe checkout
+  // Returning from Stripe Checkout. The webhook can land a moment later, so poll.
   var params = new URLSearchParams(window.location.search);
   if (params.get('session_id') && _authToken) {
-    // Verify token and refresh status
-    var res = await fetch(CF_PROXY + 'auth/verify', {
-      method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + _authToken }
-    });
-    var data = await res.json();
-    if (data.valid) {
-      authSuccess({ token: _authToken, ...data });
-      window.history.replaceState({}, '', window.location.pathname);
+    var confirmed = null;
+    for (var attempt = 0; attempt < 8; attempt++) {
+      try { confirmed = await verifySession(); } catch (e) { confirmed = null; }
+      if (confirmed && confirmed.valid && hasAccess(confirmed)) break;
+      await new Promise(function(resolve) { setTimeout(resolve, 1000); });
+    }
+    window.history.replaceState({}, '', window.location.pathname);
+    if (confirmed && confirmed.valid) {
+      authSuccess({ token: _authToken, ...confirmed });
       return;
     }
   }
@@ -2147,11 +2335,7 @@ async function initAuth() {
   // Try to verify saved token
   if (_authToken) {
     try {
-      var res = await fetch(CF_PROXY + 'auth/verify', {
-        method: 'POST',
-        headers: { 'Authorization': 'Bearer ' + _authToken }
-      });
-      var data = await res.json();
+      var data = await verifySession();
       if (data.valid) {
         authSuccess({ token: _authToken, ...data });
         return;
@@ -2784,7 +2968,7 @@ async function fetchTD(endpoint, params) {
   if (!r.ok) {
     // 402 comes from the app's OWN subscription gate (requireAuth), NOT the data feed — surface
     // the real reason. 429 = genuine upstream rate limit. 401 = re-login.
-    if (r.status === 402) { var b402 = {}; try { b402 = await r.json(); } catch (e) {} throw new Error(b402.error || 'Your OptionsEdge Pro subscription or trial has expired — please subscribe to continue.'); }
+    if (r.status === 402) { var b402 = {}; try { b402 = await r.json(); } catch (e) {} lockForBilling('past_due'); throw new Error(b402.error || 'Your OptionsEdge Pro subscription or trial has expired — please subscribe to continue.'); }
     if (r.status === 401) throw new Error('Please log in again to continue.');
     if (r.status === 429) throw new Error('Market data is temporarily rate-limited — try again in a moment.');
     throw new Error('Market data unavailable (HTTP ' + r.status + ').');
@@ -2953,7 +3137,7 @@ async function fetchMD(path, params) {
           if (stale) return stale;
         }
         // 402 is the app's own subscription gate (requireAuth), not MarketData — show the real reason.
-        if (r.status === 402) { var m402; try { m402 = JSON.parse(errText).error; } catch (e) {} throw new Error(m402 || 'Your OptionsEdge Pro subscription or trial has expired — please subscribe to continue.'); }
+        if (r.status === 402) { var m402; try { m402 = JSON.parse(errText).error; } catch (e) {} lockForBilling('past_due'); throw new Error(m402 || 'Your OptionsEdge Pro subscription or trial has expired — please subscribe to continue.'); }
         if (r.status === 401) throw new Error('Please log in again to continue.');
         throw new Error('Options data unavailable (HTTP ' + r.status + ').');
       }
