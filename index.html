@@ -225,6 +225,26 @@ header {
 }
 .hbtn:hover { border-color: var(--accent); color: var(--accent); }
 
+.mr-pill {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+}
+.mr-unset {
+  color: var(--text-muted);
+  border: 1px dashed var(--border2);
+  border-radius: 8px;
+  padding: 1px 6px;
+  cursor: pointer;
+  background: transparent;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+}
+.mr-unset:hover { color: var(--accent); border-color: var(--accent); }
+
 /* ═══════════════════════════════════════════════════════
    NAV TABS
 ═══════════════════════════════════════════════════════ */
@@ -613,6 +633,42 @@ header {
   box-shadow: 0 0 40px #9900ff44;
 }
 .modal h3 { font-size: 14px; color: var(--accent); margin-bottom: 14px; }
+.mr-modal { width: min(640px, 95vw); max-height: 88vh; overflow: auto; }
+.mr-kicker { font-size: 10px; letter-spacing: 0.8px; text-transform: uppercase; color: var(--text-muted); font-weight: 700; margin: 14px 0 6px; }
+.mr-url-row, .mr-json-row { display: flex; gap: 8px; align-items: stretch; min-width: 0; }
+.mr-code {
+  flex: 1;
+  min-width: 0;
+  background: var(--surface2);
+  border: 1px solid var(--border2);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  margin: 0;
+}
+.mr-steps { margin: 0 0 4px; padding-left: 18px; color: var(--text); font-size: 12px; line-height: 1.55; }
+.mr-steps li { margin: 4px 0; }
+.mr-read-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.mr-read-row.mr-row-focus { background: rgba(0, 255, 204, 0.06); border-radius: 6px; }
+.mr-read-ticker { font-weight: 800; color: var(--accent); font-size: 12px; }
+.mr-read-now { font-size: 11px; font-weight: 700; min-width: 0; }
+.mr-src { font-size: 9px; font-weight: 800; letter-spacing: 0.4px; text-transform: uppercase; border: 1px solid var(--border2); border-radius: 8px; padding: 1px 5px; color: var(--accent); margin-left: 4px; }
+.mr-age { color: var(--text-muted); font-size: 10px; font-weight: 600; margin-left: 4px; }
+.mr-num { text-transform: none; width: 92px; flex: none; padding: 6px 8px; }
+.mr-status { min-height: 16px; font-size: 11px; color: var(--text-muted); margin-top: 8px; }
+.mr-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
 .ticker-tags {
   display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px;
 }
@@ -1750,6 +1806,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <div class="market-status closed" id="mkt-status">CLOSED</div>
     <button class="hbtn" onclick="toggleTheme()">◑ THEME</button>
     <button class="hbtn" onclick="openTickerModal()">⚙ TICKERS</button>
+    <button class="hbtn" id="mr-setup-btn" onclick="openMrModal()" title="TradingView IA-Mean-Reversion webhook and manual readings">TV MR</button>
     <button class="hbtn" id="alert-btn" onclick="toggleAlerts()" title="Alert me when any ticker earns an A grade">🔕 ALERTS</button>
     <button class="hbtn" onclick="refreshDashboard(true)">↺ REFRESH</button>
     <button class="hbtn" id="billing-btn" onclick="doManageBilling()" title="Payment method, plan, and cancellation" style="display:none">Billing</button>
@@ -2018,6 +2075,44 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     </div>
     <div id="msl-positions"></div>
     <div id="msladj-results"><div class="placeholder"><div class="ph-icon">↔</div><p>Enter your current MSL legs — the tool scans the chain and highlights the best strikes to roll down to</p></div></div>
+  </div>
+</div>
+
+<!-- ═══ TRADINGVIEW MR MODAL ═══ -->
+<div class="modal-overlay" id="mr-modal">
+  <div class="modal mr-modal">
+    <h3>TradingView MR Setup &amp; Manual Readings</h3>
+    <p style="font-size:12px;color:var(--text-muted);line-height:1.5;margin:0 0 8px">IA-Mean-Reversion [3.6] is invite-only, so this app reads the indicator's <strong>Plot</strong> from your own TradingView alert — or from a number you enter below.</p>
+
+    <div class="mr-kicker">1 · Personal webhook URL</div>
+    <div class="mr-url-row">
+      <code class="mr-code" id="mr-webhook-url">https://marketwatchpro.mattdavis-7f2.workers.dev/api/mr</code>
+      <button class="btn-primary" type="button" onclick="copyMrText(document.getElementById('mr-webhook-url').textContent, this)">Copy</button>
+    </div>
+
+    <div class="mr-kicker">2 · Alert message</div>
+    <div class="mr-json-row">
+      <pre class="mr-code" id="mr-sample-json">{"token":"…","ticker":"{{ticker}}","interval":"{{interval}}","mr":"{{plot_0}}"}</pre>
+      <button class="btn-primary" type="button" onclick="copyMrText(document.getElementById('mr-sample-json').textContent, this)">Copy</button>
+    </div>
+    <div class="mr-actions">
+      <button class="btn-cancel" type="button" onclick="regenerateMrToken()">Regenerate Token</button>
+    </div>
+
+    <div class="mr-kicker">3 · TradingView setup</div>
+    <ol class="mr-steps">
+      <li>Open <strong>IA-Mean-Reversion [3.6]</strong> on the <strong>4h</strong> chart.</li>
+      <li>Create an alert. Condition: <strong>Plot</strong> · <strong>Greater Than</strong> · <strong>-999</strong>.</li>
+      <li>Trigger: <strong>Once Per Bar Close</strong>.</li>
+      <li>Paste the Webhook URL and the JSON message, then create the alert.</li>
+    </ol>
+
+    <div class="mr-kicker">4 · Manual MR readings</div>
+    <div id="mr-readings"></div>
+    <div class="mr-status" id="mr-status"></div>
+    <div class="modal-footer">
+      <button class="btn-primary" type="button" onclick="closeMrModal()">Done</button>
+    </div>
   </div>
 </div>
 
@@ -2806,6 +2901,172 @@ document.getElementById('ticker-modal').addEventListener('click', function(e) {
   if (e.target === this) closeTickerModal();
 });
 
+// ═══════════════════════════════════════════════════════
+// TRADINGVIEW MR — personal webhook + manual readings
+// ═══════════════════════════════════════════════════════
+var _mrFocus = null;
+function openMrModal(ticker) {
+  _mrFocus = ticker ? String(ticker).toUpperCase() : null;
+  var modal = document.getElementById('mr-modal');
+  if (modal) modal.classList.add('open');
+  loadMrSetup();
+}
+function closeMrModal() {
+  var modal = document.getElementById('mr-modal');
+  if (modal) modal.classList.remove('open');
+  _mrFocus = null;
+}
+function setMrStatus(text) {
+  var el = document.getElementById('mr-status');
+  if (el) el.textContent = text || '';
+}
+function copyMrText(text, btn) {
+  var done = function(ok) {
+    if (!btn) return;
+    var prev = btn.textContent;
+    btn.textContent = ok ? 'Copied' : 'Copy failed';
+    setTimeout(function() { btn.textContent = prev; }, 1200);
+  };
+  var fallback = function() {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      ta.remove();
+      done(!!ok);
+    } catch (e) { done(false); }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function() { done(true); }).catch(fallback);
+  } else fallback();
+}
+function _mrAuthHeaders() {
+  var h = { 'Content-Type': 'application/json' };
+  if (_authToken) h.Authorization = 'Bearer ' + _authToken;
+  return h;
+}
+async function loadMrSetup(keepStatus) {
+  if (!_authToken) { setMrStatus('Log in to connect your TradingView account.'); renderMrReadings([]); return; }
+  if (!keepStatus) setMrStatus('');
+  try {
+    var headers = { 'Authorization': 'Bearer ' + _authToken };
+    var tokRes = await fetch(CF_PROXY + 'api/mr/token', { headers: headers });
+    var sigRes = await fetch(CF_PROXY + 'api/mr/user', { headers: headers });
+    var tok = await tokRes.json();
+    var sig = await sigRes.json();
+    if (!tokRes.ok) throw new Error(tok.error || 'Could not load your webhook token');
+    var urlEl = document.getElementById('mr-webhook-url');
+    var jsonEl = document.getElementById('mr-sample-json');
+    if (urlEl && tok.webhookUrl) urlEl.textContent = tok.webhookUrl;
+    if (jsonEl && tok.samplePayload) jsonEl.textContent = JSON.stringify(tok.samplePayload);
+    renderMrReadings((sig && sig.signals) || []);
+  } catch (e) {
+    setMrStatus(e.message || 'Could not load MR setup');
+  }
+}
+async function regenerateMrToken() {
+  if (!_authToken) { setMrStatus('Log in to connect your TradingView account.'); return; }
+  if (!confirm('Regenerate your TradingView webhook token? Alerts using the old token will stop until you paste the new one.')) return;
+  setMrStatus('Regenerating…');
+  try {
+    var r = await fetch(CF_PROXY + 'api/mr/token/regenerate', { method: 'POST', headers: _mrAuthHeaders(), body: '{}' });
+    var tok = await r.json();
+    if (!r.ok) throw new Error(tok.error || 'Could not regenerate token');
+    var urlEl = document.getElementById('mr-webhook-url');
+    var jsonEl = document.getElementById('mr-sample-json');
+    if (urlEl && tok.webhookUrl) urlEl.textContent = tok.webhookUrl;
+    if (jsonEl && tok.samplePayload) jsonEl.textContent = JSON.stringify(tok.samplePayload);
+    setMrStatus('New token saved. Update the alert message in TradingView.');
+  } catch (e) {
+    setMrStatus(e.message || 'Could not regenerate token');
+  }
+}
+function renderMrReadings(signals) {
+  var box = document.getElementById('mr-readings');
+  if (!box) return;
+  var by = {};
+  (signals || []).forEach(function(s) { if (s && s.ticker) by[String(s.ticker).toUpperCase()] = s; });
+  var list = (tickers && tickers.length) ? tickers : [];
+  if (!list.length) { box.innerHTML = '<div style="font-size:12px;color:var(--text-muted)">Add tickers to your watchlist to enter readings.</div>'; return; }
+  box.innerHTML = list.map(function(t) {
+    var s = by[t];
+    var val = (s && s.mr_value != null && isFinite(Number(s.mr_value))) ? Number(s.mr_value) : null;
+    var src = s ? (s.source === 'manual' ? 'Manual' : 'TV') : '';
+    var age = (s && s.updated_at) ? _mrAgo(s.updated_at) : '';
+    var focus = _mrFocus === t ? ' mr-row-focus' : '';
+    var shown = val == null ? '<span style="color:var(--text-muted);font-weight:600">unset</span>' : ((val > 0 ? '+' : '') + val.toFixed(2));
+    return '<div class="mr-read-row' + focus + '" id="mr-row-' + t + '">' +
+      '<div class="mr-read-ticker">' + t + '</div>' +
+      '<div class="mr-read-now">' + shown +
+        (src ? '<span class="mr-src">' + src + '</span>' : '') +
+        (age ? '<span class="mr-age">' + age + '</span>' : '') +
+      '</div>' +
+      '<input class="modal-input mr-num" id="mr-input-' + t + '" type="number" step="0.01" min="-20" max="20" placeholder="MR" value="' + (val == null ? '' : val) + '">' +
+      '<button class="btn-primary" type="button" onclick="saveManualMr(\'' + t + '\')">Save</button>' +
+      '<button class="btn-cancel" type="button" onclick="clearManualMr(\'' + t + '\')">Clear</button>' +
+    '</div>';
+  }).join('');
+  if (_mrFocus) {
+    var row = document.getElementById('mr-row-' + _mrFocus);
+    var input = document.getElementById('mr-input-' + _mrFocus);
+    if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+    if (input) { try { input.focus(); input.select(); } catch (e) {} }
+  }
+}
+function applyLocalMr(ticker, rec) {
+  var d = cardData[ticker];
+  if (!d) return;
+  if (!rec || rec.cleared) {
+    d.meanRev = null; d.weeklyMeanRev = null; d.ethMr = null; d.mslMR = null; d.synthMR = null;
+    d.put_c2 = null; d.cc_c2 = null; d.synth_c1 = null; d.msl_c1 = null;
+  } else {
+    var n = Number(rec.mr != null ? rec.mr : rec.mr_value);
+    d.meanRev = n; d.weeklyMeanRev = n; d.mslMR = n; d.synthMR = n;
+    d.ethMr = { value: n, signal: rec.signal, interval: rec.interval || '4h', source: rec.source || 'manual', updatedAt: rec.updatedAt || rec.updated_at || Date.now() };
+    d.put_c2 = n <= -2; d.cc_c2 = n >= 2; d.synth_c1 = n <= -2; d.msl_c1 = n <= -2;
+  }
+  try { renderColumns(); } catch (e) {}
+}
+async function saveManualMr(ticker) {
+  var input = document.getElementById('mr-input-' + ticker);
+  var mr = input ? parseFloat(input.value) : NaN;
+  if (!isFinite(mr) || mr < -20 || mr > 20) { setMrStatus('Enter an MR value between -20 and 20.'); return; }
+  setMrStatus('Saving ' + ticker + '…');
+  try {
+    var r = await fetch(CF_PROXY + 'api/mr/manual', {
+      method: 'POST', headers: _mrAuthHeaders(),
+      body: JSON.stringify({ ticker: ticker, mr: mr, interval: '4h' })
+    });
+    var body = await r.json();
+    if (!r.ok) throw new Error(body.error || 'Save failed');
+    applyLocalMr(ticker, body);
+    setMrStatus(ticker + ' saved.');
+    loadMrSetup(true);
+  } catch (e) { setMrStatus(e.message || 'Save failed'); }
+}
+async function clearManualMr(ticker) {
+  setMrStatus('Clearing ' + ticker + '…');
+  try {
+    var r = await fetch(CF_PROXY + 'api/mr/manual', {
+      method: 'POST', headers: _mrAuthHeaders(),
+      body: JSON.stringify({ ticker: ticker, clear: true })
+    });
+    var body = await r.json();
+    if (!r.ok) throw new Error(body.error || 'Clear failed');
+    applyLocalMr(ticker, { cleared: true });
+    setMrStatus(ticker + ' cleared.');
+    loadMrSetup(true);
+  } catch (e) { setMrStatus(e.message || 'Clear failed'); }
+}
+document.getElementById('mr-modal').addEventListener('click', function(e) {
+  if (e.target === this) closeMrModal();
+});
+
 
 
 // ═══════════════════════════════════════════════════════
@@ -2912,109 +3173,41 @@ function renderGroupedSuggestions(suggWarn, suggGood) {
   out += '</div>';
   return out;
 }
-// ── Mean Reversion: Wilder RSI(14) → EMA(9) smooth → (val-50)/12.5 ──
-// Calibrated to James's InvestAnswers IA-Mean-Reversion on 4H/RTH.
-// scale=12.5 maps RSI to ±4, with OB/OS ±2 bands at RSI 75/25.
-// Fit from live chart pairs (smoothed RSI, MR): MRVL 48.09/-0.149, NVDA 38.05/-0.972 → scale ~12.3-12.8.
-function calcMeanRev(closes) {
-  if (!closes || closes.length < 30) return NaN;
-  var period = 14, emaP = 9, scale = 12.5;
-  // Wilder RSI series
-  var gains = [], losses = [];
-  for (var i = 1; i < closes.length; i++) {
-    var diff = closes[i] - closes[i - 1];
-    gains.push(Math.max(0, diff));
-    losses.push(Math.max(0, -diff));
-  }
-  var avgG = 0, avgL = 0;
-  for (var j = 0; j < period; j++) { avgG += gains[j]; avgL += losses[j]; }
-  avgG /= period; avgL /= period;
-  var rsiSeries = [];
-  for (var k = period; k < gains.length; k++) {
-    avgG = (avgG * (period - 1) + gains[k]) / period;
-    avgL = (avgL * (period - 1) + losses[k]) / period;
-    rsiSeries.push(avgL === 0 ? 100 : 100 - (100 / (1 + avgG / avgL)));
-  }
-  if (rsiSeries.length < emaP) return NaN;
-  // EMA smooth
-  var mult = 2 / (emaP + 1);
-  var ema = rsiSeries[0];
-  for (var m = 1; m < rsiSeries.length; m++) {
-    ema = (rsiSeries[m] - ema) * mult + ema;
-  }
-  return (ema - 50) / scale;
+// Real IA-Mean-Reversion reading for a ticker (TradingView webhook or manual entry).
+// NaN when unset — callers' !isNaN checks then leave MR criteria unset. Never a local RSI/EMA proxy.
+function realMeanRev(ticker) {
+  var d = cardData[(ticker || '').toUpperCase()];
+  if (!d) return NaN;
+  var em = d.ethMr;
+  if (em && em.value != null && isFinite(Number(em.value))) return Number(em.value);
+  if (d.meanRev != null && isFinite(Number(d.meanRev))) return Number(d.meanRev);
+  return NaN;
 }
-
-// Aggregate TwelveData 30-min bars (newest-first, ET datetimes) into 4H closes,
-// oldest-first. 4H buckets are anchored to the ET clock (…04:00 / 08:00 / 12:00 /
-// 16:00 / 20:00), so extended-hours (pre/post-market) bars fall into the 04–08 and
-// 16–20 buckets — matching the ETH 4H chart Laura & James read their Mean-BT on.
-// Each 4H close = the close of the LAST 30-min bar inside its bucket.
-function aggregate30mTo4h(vals) {
-  var buckets = {};
-  for (var i = 0; i < vals.length; i++) {
-    var dt = vals[i] && vals[i].datetime;
-    if (!dt) continue;
-    var c = parseFloat(vals[i].close);
-    if (isNaN(c)) continue;
-    var hh = parseInt(String(dt).slice(11, 13), 10);
-    if (isNaN(hh)) hh = 0;
-    var key = String(dt).slice(0, 10) + '_' + (Math.floor(hh / 4) * 4);
-    var ex = buckets[key];
-    if (!ex || dt > ex.dt) buckets[key] = { dt: dt, close: c }; // keep latest sub-bar = bucket close
-  }
-  return Object.keys(buckets)
-    .sort(function(a, b) { return buckets[a].dt < buckets[b].dt ? -1 : 1; })
-    .map(function(k) { return buckets[k].close; });
+function mrParts(ticker, value) {
+  var em = (cardData[(ticker || '').toUpperCase()] || {}).ethMr || null;
+  var n = (value != null && value !== '' && isFinite(Number(value))) ? Number(value) : null;
+  if (n == null && em && em.value != null && isFinite(Number(em.value))) n = Number(em.value);
+  if (n == null) return { unset: true, ticker: (ticker || '').toUpperCase() };
+  var src = (em && em.source === 'manual') ? 'Manual' : 'TradingView';
+  var age = (em && em.updatedAt) ? _mrAgo(em.updatedAt) : '';
+  var zone = mrZone(n);
+  var color = zone.cls === 'down' ? 'var(--green)' : zone.cls === 'up' ? 'var(--red)' : 'var(--text-muted)';
+  var shown = (n > 0 ? '+' : '') + n.toFixed(2);
+  return { unset: false, n: n, src: src, age: age, color: color, shown: shown, tip: src + (age ? ' · ' + age : ''), ticker: (ticker || '').toUpperCase() };
 }
-
-// True if TwelveData's newest bar (newest-first series) is older than ~5 days —
-// data feed lagging the live quote, so MR would be bogus → caller shows "—".
-function mrSeriesStale(newestStr) {
-  if (!newestStr) return false;
-  var dp = String(newestStr).slice(0, 10).split('-'); // "YYYY-MM-DD ..." → date only (tz-safe)
-  if (dp.length !== 3) return false;
-  var barUTC   = Date.UTC(parseInt(dp[0]), parseInt(dp[1]) - 1, parseInt(dp[2]));
-  var now      = new Date();
-  var todayUTC = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  return (todayUTC - barUTC) / 86400000 > 5; // survives long holiday weekends
-}
-
-// Set once per session if the ETH (prepost) fetch proves unavailable — extended
-// hours needs TwelveData Pro; on Grow/lower the request errors. After the first
-// failure we skip straight to the RTH 4h fallback so we don't burn a wasted call
-// (and a slow round-trip) on every ticker.
-var _mrEthUnavailable = false;
-
-// Fetch 4H closes for the mean-reversion calc, oldest-first.
-// PREFERRED: extended-hours (ETH) 4H — James/Laura read Mean-BT on the ETH chart.
-// TwelveData only serves prepost at ≤30-min, so we pull 30-min ETH bars and build
-// the 4H series ourselves (aggregate30mTo4h). If prepost is unavailable (non-Pro
-// plan → the request errors) we FALL BACK to regular-hours 4h bars, which works on
-// every plan. Scale stays 12.5 (a 4H calibration) either way.
-async function fetchMeanRev(ticker, interval) {
-  if (!_mrEthUnavailable) {
-    try {
-      var data = await fetchTD('time_series', { symbol: ticker, interval: '30min', outputsize: 500, prepost: true, timezone: 'America/New_York' });
-      var vals = data.values || [];
-      if (vals.length >= 60 && !mrSeriesStale(vals[0] && vals[0].datetime)) {
-        var closes = aggregate30mTo4h(vals); // oldest-first 4H (ETH) closes
-        if (closes.length >= 30) return calcMeanRev(closes);
-      }
-      // Reached here on a 200 with too-few bars — treat as ETH unavailable and fall back.
-      _mrEthUnavailable = true;
-    } catch (e) {
-      _mrEthUnavailable = true; // prepost errored (likely non-Pro plan) → use RTH from now on
-    }
+function mrFooterHtml(ticker, value) {
+  var p = mrParts(ticker, value);
+  if (p.unset) {
+    return '<span class="mr-pill mr-unset" title="No IA-Mean-Reversion reading yet. Connect TradingView or enter it manually." onclick="event.stopPropagation(); openMrModal(\'' + p.ticker + '\')">MR Unset</span>';
   }
-  // Fallback: regular-hours 4h bars (all plans). Slightly under-reads MR magnitude on
-  // volatile days vs the ETH chart, but never leaves MR blank.
-  var d2 = await fetchTD('time_series', { symbol: ticker, interval: '4h', outputsize: 60 });
-  var v2 = d2.values || [];
-  if (v2.length < 30) return NaN;
-  if (mrSeriesStale(v2[0] && v2[0].datetime)) return NaN;
-  var c2 = v2.map(function(v) { return parseFloat(v.close); }).reverse();
-  return calcMeanRev(c2);
+  return '<span class="mr-pill" style="color:' + p.color + '" title="' + p.tip + '">MR ' + p.shown + '</span>';
+}
+function mrStatHtml(ticker, value) {
+  var p = mrParts(ticker, value);
+  if (p.unset) {
+    return '<div class="stat-group"><span class="mr-pill mr-unset" title="No IA-Mean-Reversion reading yet. Connect TradingView or enter it manually." onclick="openMrModal(\'' + p.ticker + '\')">MR Unset</span></div>';
+  }
+  return '<div class="stat-group" title="' + p.tip + '"><span class="stat-label">MR</span><span class="stat-value" style="color:' + p.color + '">MR ' + p.shown + '</span></div>';
 }
 
 function dteFromStr(dateStr) {
@@ -3267,14 +3460,14 @@ async function fetchMD(path, params) {
 
 async function fetchPriceData(ticker, tf) {
   var useTF = tf || currentTF; // callers can pin a timeframe; analyzer tabs use currentTF
-  // Quote is essential; SMA-200 and MR degrade gracefully. A just-IPO'd stock (e.g. SPCX) has
+  // Quote is essential; SMA-200 degrades gracefully. A just-IPO'd stock (e.g. SPCX) has
   // no 200-day history, so TwelveData errors on the SMA — catch it → NaN (criteria show N/A)
-  // instead of failing the whole load. Likewise MR falls back to NaN → shows "—".
-  var [quoteData, smaData, meanRev] = await Promise.all([
+  // instead of failing the whole load. MR is the real TradingView/manual reading, or unset.
+  var [quoteData, smaData] = await Promise.all([
     fetchTD('quote',  { symbol: ticker }),
-    fetchTD('sma',    { symbol: ticker, interval: useTF, time_period: 200, outputsize: 1 }).catch(function(){ return { values: [] }; }),
-    fetchMeanRev(ticker, useTF).catch(function(){ return NaN; })
+    fetchTD('sma',    { symbol: ticker, interval: useTF, time_period: 200, outputsize: 1 }).catch(function(){ return { values: [] }; })
   ]);
+  var meanRev = realMeanRev(ticker);
   var price    = parseFloat(quoteData.close || quoteData.price);
   var change   = parseFloat(quoteData.change);
   var changePct= parseFloat(quoteData.percent_change);
@@ -3518,7 +3711,7 @@ function mrConfirmRow(ticker, dir) {
       '</div>';
     }
     // A signal exists but it's the opposite side or stale — show it as context, still let the user confirm manually.
-    var oppLabel = em.signal === 'buy' ? 'BUY' : 'SELL';
+    var oppLabel = em.signal === 'buy' ? 'BUY' : em.signal === 'sell' ? 'SELL' : 'NEUTRAL';
     return '<div class="criterion" data-mrc="' + tk + '|' + dir + '" onclick="toggleMrConfirm(\'' + tk + '\',\'' + dir + '\')" style="cursor:pointer;border-left:3px solid ' + (manualOn ? 'var(--green)' : 'var(--yellow)') + '" title="Latest ETH Mean-BT from TradingView shown for context. Tap to confirm your ' + trig + ' manually.">' +
       '<span class="rank-pip" style="background:transparent">⏱</span>' +
       '<div class="' + (manualOn ? 'badge-pass' : 'badge-na') + '">' + (manualOn ? '✓' : '☐') + '</div>' +
@@ -3556,19 +3749,6 @@ function ethMrActive(ticker, dir) {
   if ((Date.now() - em.updatedAt) > _ETH_FRESH_MS) return false;
   return em.signal === (dir === 'top' ? 'sell' : 'buy');
 }
-// Price-bar chip showing the live ETH Mean-BT signal (empty string when none received).
-function ethMrChipHtml(ticker) {
-  var em = _ethMr(ticker);
-  if (!em) return '';
-  var fresh = (Date.now() - em.updatedAt) <= _ETH_FRESH_MS;
-  var isBuy = em.signal === 'buy';
-  var color = fresh ? (isBuy ? 'var(--green)' : 'var(--red)') : 'var(--text-muted)';
-  var valStr = (em.value != null) ? ' ' + fmt(em.value, 1) : '';
-  return '<div class="stat-group" title="Live ETH Mean-BT from your TradingView alert webhook (not scored).">' +
-    '<span class="stat-label">📡 ETH Mean-BT</span>' +
-    '<span class="stat-value" style="color:' + color + '">' + (isBuy ? 'BUY' : 'SELL') + valStr + ' · ' + _mrAgo(em.updatedAt) + (fresh ? '' : ' · stale') + '</span></div>';
-}
-
 var COL_IDS = { put: 'col-put', cc: 'col-cc', synth: 'col-synth', msl: 'col-msl' };
 
 var _dashCompact = localStorage.getItem('owp-dash-compact') === '1';
@@ -3637,7 +3817,7 @@ function buildSkeletonRow(ticker) {
 
 // Plain-English tooltips for the dashboard mini-box abbreviations (Laura's framing)
 var GLOSSARY = {
-  'MR':    'Mean Reversion (4H) — REFERENCE ONLY, not scored. This is regular-hours data and can under-read the extended-hours Mean-BT Laura/James use. Your timing call: confirm the −2 (buy) / +2 (sell-call) on your own TradingView ETH chart.',
+  'MR':    'IA-Mean-Reversion [3.6] from your TradingView alert or a manual reading. Unset until you connect a webhook or enter the number. Triggers stay at −2 (buy) and +2 (sell-call).',
   'SMA':   'Price vs the 200-day moving average — Laura wants price ABOVE it (confirmed uptrend).',
   'EARN':  'No earnings before expiry — avoids the earnings gap and IV crush.',
   'PREM':  'Premium collected as a % of the stock price (income yield).',
@@ -3746,9 +3926,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
 
   var mr      = strategy === 'msl' ? (d.mslMR != null ? d.mslMR : d.meanRev) :
                 (strategy === 'synth') ? (d.weeklyMeanRev != null ? d.weeklyMeanRev : d.meanRev) : d.meanRev;
-  var mrZ     = mrZone(mr);
-  var mrColor = mrZ.cls;
-  var mrDisp  = mrZ.short;
+  var mrHtml  = mrFooterHtml(ticker, mr);
 
   // Badge — separate pills. Low structure scores read WAIT on every strategy.
   var badgeCls, badgeTxt, badgeStale = false, badgeScore = true, badgeMr = true;
@@ -3906,7 +4084,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
         ? 'VOL 30D ' + sparklineSVG(d.atrSeries, 60, 16)
         : 'VOL 30D <span style="color:var(--text-muted);opacity:0.4">—</span>') +
     '</div>' +
-    '<div class="card-footer">' + scoreHtml + '<span style="font-size:12px;color:var(--text-muted)"' + glossAttr(GLOSSARY.MR) + '>' + mrDisp + '</span></div>' +
+    '<div class="card-footer">' + scoreHtml + mrHtml + '</div>' +
   '</div>';
 }
 
@@ -4263,11 +4441,7 @@ async function runSynthPhase3(ticker) {
   try {
     var d = cardData[ticker];
     if (!d) return;
-    // Synth uses 4H Mean Reversion — James's scale
-    var weeklyMR = d.meanRev; // fallback to daily if weekly fetch fails
-    try {
-      weeklyMR = await fetchMeanRev(ticker, '4h');
-    } catch(e) { /* use daily MR as fallback */ }
+    var weeklyMR = realMeanRev(ticker);
 
     var pd = { price: d.price, meanRev: weeklyMR, ivRank: d.ivRank };
 
@@ -4381,8 +4555,7 @@ async function runMslPhase3(ticker) {
   try {
     var d = cardData[ticker];
     if (!d) return;
-    var fourHourMR = d.meanRev;
-    try { fourHourMR = await fetchMeanRev(ticker, '4h'); } catch(e) {}
+    var fourHourMR = realMeanRev(ticker);
 
     var pd = { price: d.price, meanRev: fourHourMR, ivRank: d.ivRank };
     var expirations = d.expirations || await fetchExpirations(ticker);
@@ -4758,18 +4931,12 @@ function priceBarHtml(ticker, pd, tfLabel) {
   var chgColor = pd.change >= 0 ? 'up' : 'down';
   var chgSign  = pd.change >= 0 ? '+' : '';
   var aboveSMA = pd.price > pd.sma200;
-  var mrLabel = tfLabel ? 'MR · ' + tfLabel : 'MR';
-  var mrVal = pd.meanRev;
-  var mrZ   = mrZone(mrVal);
   return '<div class="price-bar">' +
     '<span class="pb-ticker">' + ticker + '</span>' +
     '<span class="pb-price ' + chgColor + '">' + fmtDollar(pd.price) +
       '<span style="font-size:13px;margin-left:8px">' + chgSign + fmt(pd.change) + ' (' + chgSign + fmt(pd.changePct,2) + '%)</span>' +
     '</span>' +
-    '<div class="stat-group"' + glossAttr(GLOSSARY.MR) + '>' +
-      '<span class="stat-label">' + mrLabel + ' <span style="opacity:.55;font-weight:600;letter-spacing:0">(RTH est.)</span></span>' +
-      '<span class="stat-value ' + mrZ.cls + '">' + (!isNaN(mrVal) ? fmt(mrVal,2) + ' · ' + mrZ.short : mrZ.label) + '</span></div>' +
-    ethMrChipHtml(ticker) +
+    mrStatHtml(ticker, pd.meanRev) +
     '<div class="stat-group"><span class="stat-label">200 SMA</span>' +
       '<span class="stat-value">' + fmtDollar(pd.sma200) + '</span></div>' +
     '<div class="stat-group"><span class="stat-label">vs SMA</span>' +
@@ -5802,10 +5969,7 @@ async function runSynth(forceTicker) {
     setStatus('synth-status', spinner() + 'Price & indicators…', 'loading');
     var pd = await fetchPriceData(ticker);
 
-    // Synth uses 4H Mean Reversion — James's scale
-    try {
-      pd.meanRev = await fetchMeanRev(ticker, '4h');
-    } catch(e) { /* keep daily MR as fallback */ }
+    pd.meanRev = realMeanRev(ticker);
 
     setStatus('synth-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
@@ -6451,7 +6615,7 @@ async function gradeSynth() {
   try {
     setStatus('synth-status', spinner() + 'Grading your SL…', 'loading');
     var pd = await fetchPriceData(ticker, '4h');
-    try { pd.meanRev = await fetchMeanRev(ticker, '4h'); } catch (e) {}
+    pd.meanRev = realMeanRev(ticker);
     var dte = dteFromStr(expiry);
     var chains = await Promise.all([fetchChain(ticker, expiry, 'call'), fetchChain(ticker, expiry, 'put')]);
     var callChain = chains[0], putChain = chains[1];
@@ -6635,7 +6799,7 @@ async function gradeMsl() {
   try {
     setStatus('msl-status', spinner() + 'Grading your MSL…', 'loading');
     var pd = await fetchPriceData(ticker, '4h');
-    try { pd.meanRev = await fetchMeanRev(ticker, '4h'); } catch (e) {}
+    pd.meanRev = realMeanRev(ticker);
     var dte = dteFromStr(expiry);
     var chains = await Promise.all([fetchChain(ticker, expiry, 'call'), fetchChain(ticker, expiry, 'put')]);
     var callRaw = chains[0], putRaw = chains[1];
@@ -6740,10 +6904,7 @@ async function runMsl(forceTicker) {
     setStatus('msl-status', spinner() + 'Price & indicators…', 'loading');
     var pd = await fetchPriceData(ticker);
 
-    // MSL uses 4-hour Mean Reversion (Laura's IADSS 4H chart)
-    try {
-      pd.meanRev = await fetchMeanRev(ticker, '4h');
-    } catch(e) { /* keep daily MR as fallback */ }
+    pd.meanRev = realMeanRev(ticker);
 
     setStatus('msl-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
@@ -6891,7 +7052,7 @@ async function runMsl(forceTicker) {
       '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700">Expiry</span><span style="color:var(--accent);font-weight:800">' + expiryDisplay(bestExpiry) + '</span>' +
       '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700;margin-left:8px">DTE</span><span style="color:var(--accent);font-weight:800">' + dte + ' days</span>' +
       '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700;margin-left:8px">Net Debit % of Price</span><span style="color:' + (netDebitPct !== null && netDebitPct <= 33 ? 'var(--green)' : 'var(--accent)') + ';font-weight:800">' + (netDebitPct !== null ? fmt(netDebitPct,1) + '%' : '—') + '</span>' +
-      '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700;margin-left:8px" title="App regular-hours MR estimate — not scored; confirm on your ETH chart">MR · 4H (RTH est.)</span><span style="color:var(--' + (mrZone(pd.meanRev).cls === 'down' ? 'green' : mrZone(pd.meanRev).cls === 'up' ? 'red' : 'text-muted') + ');font-weight:800">' + (!isNaN(pd.meanRev) ? fmt(pd.meanRev,2) + ' · ' + mrZone(pd.meanRev).short : '—') + '</span>' +
+      '<span style="margin-left:8px">' + mrFooterHtml(ticker, pd.meanRev) + '</span>' +
     '</div>';
 
     // Trade Summary
@@ -8077,7 +8238,7 @@ async function runMslAdjust() {
     html += '<div class="info-box">' +
       '<div class="info-item"><div class="info-label">Expiry (' + (expIsYours ? 'Yours' : 'Farthest') + ')</div><div class="info-val">' + expiry + '</div></div>' +
       '<div class="info-item"><div class="info-label">DTE</div><div class="info-val">' + dte + '</div></div>' +
-      '<div class="info-item" title="App regular-hours MR estimate — can under-read the true ETH Mean-BT. Not scored; confirm on your ETH chart."><div class="info-label">MR · 4H (RTH est.)</div><div class="info-val ' + mrZ.cls + '">' + (hasMR ? fmt(mr,2) + ' · ' + mrZ.short : '—') + '</div></div>' +
+      '<div class="info-item" title="' + (mrParts(ticker, mr).unset ? 'No IA-Mean-Reversion reading yet' : mrParts(ticker, mr).tip) + '"><div class="info-label">MR</div><div class="info-val">' + mrFooterHtml(ticker, mr) + '</div></div>' +
       '<div class="info-item"><div class="info-label">vs 200-day SMA</div><div class="info-val ' + (atOrBelowSMA ? 'up' : '') + '">' + (smaDistPct !== null ? (smaDistPct >= 0 ? '+' : '') + fmt(smaDistPct,1) + '%' : '—') + '</div></div>' +
       '<div class="info-item"><div class="info-label">Current BE' + (effBE !== null ? ' · est' : '') + '</div><div class="info-val">' + (effBE !== null ? fmtDollar(effBE) : '—') + '</div></div>' +
     '</div>';
@@ -8098,7 +8259,7 @@ async function runMslAdjust() {
       '<div style="font-size:12.5px;font-weight:800;color:var(--accent);margin-bottom:3px">📟 Set these TradingView alerts to catch the next roll window</div>' +
       '<div style="font-size:11px;color:var(--text-muted);line-height:1.5;margin-bottom:9px">Roll <b>at the bottom, not on the way down.</b> These fire when Laura\'s conditions line up — so you don\'t have to babysit the chart:</div>' +
       '<div style="display:flex;flex-direction:column;gap:8px;font-size:11.5px;line-height:1.5;color:var(--text)">' +
-        '<div><b>①&nbsp; Mean-BT crosses below −2</b> — the primary bottom trigger. In TradingView: alert on the IA-Mean-Reversion indicator, condition <em>“crossing down”</em> value <b>−2</b>, on the <b>4H</b>.' + (hasMR ? ' <span style="color:var(--text-muted)">Now: ' + fmt(mr,2) + ' · ' + mrZ.short + '.</span>' : '') + '</div>' +
+        '<div><b>①&nbsp; Mean-BT crosses below −2</b> — the primary bottom trigger. In TradingView: alert on the IA-Mean-Reversion indicator, condition <em>“crossing down”</em> value <b>−2</b>, on the <b>4H</b>.' + (hasMR ? ' <span style="color:var(--text-muted)">Now: MR ' + ((mr > 0 ? '+' : '') + Number(mr).toFixed(2)) + ' · ' + mrZ.label + '.</span>' : ' <span style="color:var(--text-muted)">No reading yet — use TV MR to connect TradingView or enter it.</span>') + '</div>' +
         '<div><b>②&nbsp; Price crosses the 200-day SMA</b> — the support / buy-divergence zone. In TradingView: add a 200 SMA, alert condition <em>“crossing”</em> price × the SMA line.' + (pd.sma200 ? ' <span style="color:var(--text-muted)">200 SMA ≈ ' + fmtDollar(pd.sma200) + (smaDistPct !== null ? ', price is ' + (smaDistPct >= 0 ? '+' : '') + fmt(smaDistPct,1) + '% away.' : '.') + '</span>' : '') + '</div>' +
         (hasShort ? '<div><b>③&nbsp; Price alert at ' + fmtDollar(shortStrike) + '</b> — your short-put strike. If price falls to here, rolling the long put down gets urgent. In TradingView: a simple <em>price</em> alert at ' + fmtDollar(shortStrike) + '.</div>' : '') +
       '</div>' +
