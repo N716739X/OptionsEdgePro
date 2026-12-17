@@ -11,7 +11,8 @@
 //   STRIPE_ANNUAL_PRICE               IA Edition annual price id
 //   STRIPE_TRADER_MONTHLY_PRICE
 //   STRIPE_TRADER_ANNUAL_PRICE
-//   MR_TOKEN                          TradingView Mean-BT webhook (required; no fallback)
+//   MR_TOKEN                          optional shared TradingView webhook (global mr_signals).
+//                                     Per-user tokens live on users.mr_token.
 // Optional:
 //   ALLOWED_ORIGINS                   comma-separated origins; replaces the built-in list
 
@@ -19,11 +20,13 @@
 // Admin emails get full Trader-tier access regardless of subscription status
 const ADMIN_EMAILS = ['mattdavis@whiskerseeker.com'];
 const IA11_TICKERS = ['TSLA','NVDA','AMD','MRVL','PLTR','ALAB','AVGO','MU','GOOG'];
+// IA watchlist is 9 names (the old IA11 list minus SATS and NPPTF). Trader adds 14 custom = 23 total.
 const TIER_LIMITS = {
-  ia:     { tickers: IA11_TICKERS, maxCustom: 0,  maxTotal: 11 },
-  trader: { tickers: IA11_TICKERS, maxCustom: 14, maxTotal: 25 },
-  trial:  { tickers: IA11_TICKERS, maxCustom: 0,  maxTotal: 11 },
+  ia:     { tickers: IA11_TICKERS, maxCustom: 0,  maxTotal: IA11_TICKERS.length },
+  trader: { tickers: IA11_TICKERS, maxCustom: 14, maxTotal: IA11_TICKERS.length + 14 },
+  trial:  { tickers: IA11_TICKERS, maxCustom: 0,  maxTotal: IA11_TICKERS.length },
 };
+export { TIER_LIMITS, IA11_TICKERS };
 
 // Deployed page is GitHub Pages. Local dev servers are included so a laptop can
 // call the Worker. Set ALLOWED_ORIGINS to replace this list (include every origin
@@ -119,6 +122,7 @@ async function initDB(db) {
   // Add columns if missing (existing tables)
   await db.prepare("ALTER TABLE users ADD COLUMN session_id TEXT").run().catch(() => {});
   await db.prepare("ALTER TABLE users ADD COLUMN tier TEXT DEFAULT 'trial'").run().catch(() => {});
+  await db.prepare("ALTER TABLE users ADD COLUMN mr_token TEXT").run().catch(() => {});
   // Cache table for last-known chain data (survives weekends/market closed)
   await db.prepare(
     "CREATE TABLE IF NOT EXISTS chain_cache (ticker TEXT PRIMARY KEY, iv_rank REAL, best_strike REAL, best_premium REAL, best_delta REAL, prem_pct REAL, earnings_risk INTEGER, updated_at INTEGER)"
@@ -128,8 +132,13 @@ async function initDB(db) {
     "CREATE TABLE IF NOT EXISTS iv_history (ticker TEXT NOT NULL, sample_date TEXT NOT NULL, atm_iv REAL, PRIMARY KEY (ticker, sample_date))"
   ).run();
   // Latest ETH Mean-Reversion (Mean-BT) signal per ticker, pushed in from TradingView alert webhooks.
+  // Global table stays for the shared MR_TOKEN (and a future central IA feed).
   await db.prepare(
     "CREATE TABLE IF NOT EXISTS mr_signals (ticker TEXT PRIMARY KEY, signal TEXT, mr_value REAL, interval TEXT, updated_at INTEGER)"
+  ).run();
+  // Per-user readings: each member's TradingView webhook token, or a manual override.
+  await db.prepare(
+    "CREATE TABLE IF NOT EXISTS user_mr_signals (user_id TEXT NOT NULL, ticker TEXT NOT NULL, signal TEXT, mr_value REAL, interval TEXT, source TEXT DEFAULT 'webhook', updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, ticker))"
   ).run();
 }
 
@@ -927,74 +936,17 @@ async function mapLimit(items, limit, fn) {
   return results;
 }
 
-// Mean Reversion: Wilder RSI(14) → EMA(9) smooth → (val-50)/12.5
-// Calibrated to James's InvestAnswers IA-Mean-Reversion on 4H/RTH.
-// scale=12.5 maps RSI to ±4, with OB/OS ±2 bands at RSI 75/25.
-// Fit from live chart pairs (smoothed RSI, MR): MRVL 48.09/-0.149, NVDA 38.05/-0.972 → scale ~12.3-12.8.
-function calcMeanRev(closes) {
-  if (!closes || closes.length < 30) return NaN;
-  const period = 14, emaP = 9, scale = 12.5;
-  const gains = [], losses = [];
-  for (let i = 1; i < closes.length; i++) {
-    const diff = closes[i] - closes[i - 1];
-    gains.push(Math.max(0, diff));
-    losses.push(Math.max(0, -diff));
-  }
-  let avgG = 0, avgL = 0;
-  for (let j = 0; j < period; j++) { avgG += gains[j]; avgL += losses[j]; }
-  avgG /= period; avgL /= period;
-  const rsiSeries = [];
-  for (let k = period; k < gains.length; k++) {
-    avgG = (avgG * (period - 1) + gains[k]) / period;
-    avgL = (avgL * (period - 1) + losses[k]) / period;
-    rsiSeries.push(avgL === 0 ? 100 : 100 - (100 / (1 + avgG / avgL)));
-  }
-  if (rsiSeries.length < emaP) return NaN;
-  const mult = 2 / (emaP + 1);
-  let ema = rsiSeries[0];
-  for (let m = 1; m < rsiSeries.length; m++) {
-    ema = (rsiSeries[m] - ema) * mult + ema;
-  }
-  return (ema - 50) / scale;
+// A real IA-Mean-Reversion reading is a finite number. null / blank / NaN / Infinity are unset.
+function finiteMr(v) {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(String(v).trim());
+  return Number.isFinite(n) ? n : null;
 }
-
-// Aggregate TwelveData 30-min bars (newest-first, ET datetimes) into 4H closes,
-// oldest-first. 4H buckets anchor to the ET clock (…04:00/08:00/12:00/16:00/20:00),
-// so extended-hours bars are included — matching the ETH 4H chart James's Mean-BT
-// uses. Each 4H close = the close of the last 30-min bar inside its bucket.
-function aggregate30mTo4h(vals) {
-  const buckets = {};
-  for (let i = 0; i < vals.length; i++) {
-    const dt = vals[i] && vals[i].datetime;
-    if (!dt) continue;
-    const c = parseFloat(vals[i].close);
-    if (isNaN(c)) continue;
-    let hh = parseInt(String(dt).slice(11, 13), 10);
-    if (isNaN(hh)) hh = 0;
-    const key = String(dt).slice(0, 10) + '_' + (Math.floor(hh / 4) * 4);
-    const ex = buckets[key];
-    if (!ex || dt > ex.dt) buckets[key] = { dt, close: c }; // latest sub-bar = bucket close
-  }
-  return Object.keys(buckets)
-    .sort((a, b) => (buckets[a].dt < buckets[b].dt ? -1 : 1))
-    .map(k => buckets[k].close);
+// MR criterion: null when there is no real reading (never a fake pass/fail).
+function mrAtMost(mr, bound) {
+  const n = finiteMr(mr);
+  return n == null ? null : n <= bound;
 }
-
-// True if the newest bar (newest-first series) is older than ~5 days — feed lagging.
-function mrSeriesStale(newestStr) {
-  if (!newestStr) return false;
-  const dp = String(newestStr).slice(0, 10).split('-');
-  if (dp.length !== 3) return false;
-  const barUTC   = Date.UTC(parseInt(dp[0]), parseInt(dp[1]) - 1, parseInt(dp[2]));
-  const now      = new Date();
-  const todayUTC = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  return (todayUTC - barUTC) / 86400000 > 5;
-}
-
-// Set once per isolate if the ETH (prepost) fetch proves unavailable — extended hours
-// needs TwelveData Pro; on Grow/lower the request errors. After the first failure we
-// fetch RTH 4h directly instead of burning a wasted prepost call on every ticker.
-let mrEthUnavailable = false;
 
 // Restrict an option chain to "round" strikes so the MSL never picks an off-round strike
 // (e.g. 325/335 beside the 320/330/340 ladder). Mirrors frontend mslFilterRoundStrikes:
@@ -1121,9 +1073,91 @@ function scoreToGrade(score, total) {
 
 function badgeInfo(score, total, isScored) {
   const pct = total > 0 ? (score / total) * 100 : 0;
+  // Low-score wording is WAIT on every strategy. isScored is retained for callers.
+  void isScored;
   if (pct >= 75) return { cls: 'badge-ideal', txt: 'IDEAL \u00b7 ' + score + '/' + total };
   if (pct >= 40) return { cls: 'badge-watch', txt: 'WATCH \u00b7 ' + score + '/' + total };
-  return { cls: 'badge-notready', txt: (isScored ? 'NO TRADE' : 'WAIT') + ' \u00b7 ' + score + '/' + total };
+  return { cls: 'badge-notready', txt: 'WAIT \u00b7 ' + score + '/' + total };
+}
+
+// ── Pure helpers shared with the analyzers (keep the frontend copies in sync) ──
+// Wide bid-ask (>15% of mid) or thin open interest (<100). Same guard CSP and covered calls use.
+export const LIQ_WIDE_SPREAD_PCT = 15;
+export const LIQ_THIN_OI = 100;
+export function legLiquidity(bid, ask, mid, oi) {
+  const spreadPct = (bid != null && ask != null && mid != null && mid > 0)
+    ? ((ask - bid) / mid * 100) : null;
+  const oiN = (oi == null || isNaN(Number(oi))) ? null : Number(oi);
+  return {
+    spreadPct,
+    wideSpread: spreadPct != null && spreadPct > LIQ_WIDE_SPREAD_PCT,
+    thinOi: oiN != null && oiN < LIQ_THIN_OI,
+  };
+}
+
+// Grade Mine: use the typed strike when that contract is listed. Otherwise report the nearest
+// listed strike. Never substitute without the caller showing `snapped`.
+export function resolveTypedStrike(strikes, typed) {
+  if (!strikes || !strikes.length || typed == null || isNaN(typed)) {
+    return { idx: -1, strike: null, snapped: false, typed: typed };
+  }
+  for (let i = 0; i < strikes.length; i++) {
+    if (strikes[i] != null && Math.abs(strikes[i] - typed) <= 0.001) {
+      return { idx: i, strike: strikes[i], snapped: false, typed: typed };
+    }
+  }
+  let idx = -1, best = Infinity;
+  for (let i = 0; i < strikes.length; i++) {
+    if (strikes[i] == null) continue;
+    const d = Math.abs(strikes[i] - typed);
+    if (d < best) { best = d; idx = i; }
+  }
+  if (idx < 0) return { idx: -1, strike: null, snapped: false, typed: typed };
+  return { idx, strike: strikes[idx], snapped: Math.abs(strikes[idx] - typed) > 0.001, typed: typed };
+}
+
+// Course 301 same-strike ATM synthetic long: the strike nearest spot that exists on BOTH
+// the call and the put chain. Breakeven = that strike + net debit (call mid − put mid).
+// This is the SL the "within 10%" check compares against — not a synthetic built on the
+// MSL's deep-ITM call.
+export function sameStrikeAtmSynthetic(price, callChain, putChain) {
+  if (price == null || !callChain || !callChain.strike || !putChain || !putChain.strike) return null;
+  const putMap = {};
+  for (let i = 0; i < putChain.strike.length; i++) {
+    if (putChain.strike[i] != null) putMap[putChain.strike[i]] = i;
+  }
+  let best = Infinity, bc = -1, bp = -1, strike = null;
+  for (let i = 0; i < callChain.strike.length; i++) {
+    const s = callChain.strike[i];
+    if (s == null || !(s in putMap)) continue;
+    const d = Math.abs(s - price);
+    if (d < best) { best = d; bc = i; bp = putMap[s]; strike = s; }
+  }
+  if (bc < 0) return null;
+  const callMid = callChain.mid ? callChain.mid[bc] : null;
+  const putMid = putChain.mid ? putChain.mid[bp] : null;
+  const netDebit = (callMid != null && putMid != null) ? (callMid - putMid) : null;
+  return {
+    strike, callIdx: bc, putIdx: bp, callMid, putMid, netDebit,
+    breakeven: netDebit == null ? null : strike + netDebit,
+  };
+}
+
+// |MSL breakeven − ATM-SL breakeven| / ATM-SL breakeven, in percent. null when either side is missing.
+export function breakevenGapPct(mslBreakeven, slBreakeven) {
+  if (mslBreakeven == null || slBreakeven == null || slBreakeven === 0) return null;
+  return Math.abs(mslBreakeven - slBreakeven) / Math.abs(slBreakeven) * 100;
+}
+export function breakevenWithin10(mslBreakeven, slBreakeven) {
+  const pct = breakevenGapPct(mslBreakeven, slBreakeven);
+  return pct == null ? null : pct <= 10;
+}
+
+// Below the 42% put-credit floor the short put stays ATM (Course 301). Guidance widens the
+// long put inside 20–30% of price, or waits. It does not push the short put further OTM.
+export function mslPutCreditGuidance(putCreditPct) {
+  if (putCreditPct == null || isNaN(putCreditPct) || putCreditPct >= 42) return null;
+  return 'Keep the short put at the ATM strike (Course 301). Widen the long put inside the 20–30% width limit, or wait for better IV / a better setup. Do not move the short put further OTM.';
 }
 
 // \u2500\u2500 Server-side LEAPS-chain scoring for MSL + Synthetic Long \u2500\u2500
@@ -1131,7 +1165,7 @@ function badgeInfo(score, total, isScored) {
 // cards match the analyzers, without the client needing to fetch chains (phase 3).
 function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   const out = { chainScored: false, expiry: expiry, mr: mr,
-    c1: !isNaN(mr) ? mr <= -2 : null, c2: null, c3: null, c4: dte >= 365, c5: null, c6: null, c7: null, c8: null, c9: null,
+    c1: mrAtMost(mr, -2), c2: null, c3: null, c4: dte >= 365, c5: null, c6: null, c7: null, c8: null, c9: null,
     weighted: null, t1Pass: null, score: null, callRatio: null, netDebitPct: null, putCreditPct: null, riskRatio: null,
     threeXFail: null, target3x: null, move3xPct: null };
   if (!callChain || !callChain.strike || !putChain || !putChain.strike || !callChain.strike.length || !putChain.strike.length) return out;
@@ -1236,10 +1270,10 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   out.c8 = riskVsStockPct !== null ? riskVsStockPct <= 50 : null; // MM60: ≤ 50% of owning stock
   out.c9 = (putSpreadCredit !== null && price) ? ((putSpreadCredit / price * 100) >= 6) : null; // credit ≥6% of stock price
   out.callRatio = callRatio; out.netDebitPct = netDebitPct; out.putCreditPct = putCreditPct; out.riskRatio = riskRatio; out.riskVsStockPct = riskVsStockPct;
-  // Laura's 3X rule (BUYING OPTIONS): new-trade target for a 3X PROFIT = strike + 4 x premium,
-  // where premium = the net debit (cash paid) — the extra 1x backs the cost out of the gain, so the
-  // net profit is 3x the money in. (Equivalent to breakeven + 3 x net debit.) Flag when that target
-  // sits above the 52-wk high (resistance / ATH proxy) — reward is thin at this entry (caps the grade).
+  // Laura's 3X PROFIT target = call strike + 4 × net debit (cash paid). Equivalent to
+  // breakeven + 3 × net debit: one multiple pays the debit back, three are profit.
+  // An earlier build used call strike + 3 × risk (debit + spread width). That is NOT this
+  // formula — see ONBOARDING.md. Flag when the target sits above the 52-wk high.
   const target3x = (callStrike != null && netDebit != null) ? (callStrike + 4 * netDebit) : null;
   out.target3x = target3x;
   out.move3xPct = (target3x !== null && price) ? ((target3x / price - 1) * 100) : null;
@@ -1252,6 +1286,7 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   out.chainScored = true;
   return out;
 }
+export { scoreMslChains };
 
 // Cache key for public market data. Vendor tokens never become part of the key.
 export function upstreamCacheKey(rawUrl) {
@@ -1775,7 +1810,7 @@ async function ivRankState(env, ticker, todayIv) {
 
 function scoreSynthChains(price, mr, expiry, dte, callChain, putChain) {
   const out = { chainScored: false, expiry: expiry, dte: dte, mr: mr,
-    c1: !isNaN(mr) ? mr <= -2 : null, c2: null, c3: dte >= 540, c4: null, c5: null, c6: null, c7: null, ivRank: null, netCostPct: null, score: null };
+    c1: mrAtMost(mr, -2), c2: null, c3: dte >= 540, c4: null, c5: null, c6: null, c7: null, ivRank: null, netCostPct: null, score: null };
   let slCall = null, slPut = null;
   if (callChain && callChain.strike && putChain && putChain.strike) {
     const putMap = {};
@@ -1839,22 +1874,18 @@ function seedIvRank(ticker, liveIv) {
 // (widened by any collected extreme). Once it has ~a year of its own data (≥60 samples spanning ≥300d),
 // it switches to its OWN trailing range — which ages out stale old extremes (auto-narrows) and retires
 // the seed entirely, so it's self-maintaining from then on. Best-effort; returns null if uncomputable.
-async function computeIvRank(env, ticker, liveIv) {
+// Classify a live ATM IV against Barchart seeds and any accumulated high/low.
+// source 'seed' = IV_SEED (widened by collected extremes while history is young)
+// source 'accum' = trailing range once ≥60 samples span ≥300 days, or a seedless name with samples
+// null = no seed and no samples → caller keeps the cross-strike proxy
+export function resolveIvRankSource(ticker, liveIv, acc) {
   if (liveIv == null || isNaN(liveIv)) return null;
-  let accHi = null, accLo = null, cnt = 0, spanDays = 0;
-  if (env && env.DB) {
-    try {
-      await recordAtmIv(env, ticker, _ivYmd(new Date()), liveIv); // one sample per calendar day
-      const since = _ivYmd(new Date(Date.now() - 365 * 86400000));
-      const row = await env.DB.prepare("SELECT MIN(atm_iv) lo, MAX(atm_iv) hi, COUNT(*) c, MIN(sample_date) mn, MAX(sample_date) mx FROM iv_history WHERE ticker = ? AND sample_date >= ? AND atm_iv IS NOT NULL").bind(ticker, since).first();
-      if (row && row.c) {
-        accLo = row.lo; accHi = row.hi; cnt = row.c;
-        if (row.mn && row.mx) spanDays = Math.round((new Date(row.mx) - new Date(row.mn)) / 86400000);
-      }
-    } catch (e) { /* accumulation is best-effort */ }
-  }
-  const seed = IV_SEED[ticker];
-  const mature = cnt >= 60 && spanDays >= 300; // ~a year of self-collected history → trust it, drop the seed
+  const seed = IV_SEED[String(ticker || '').toUpperCase()];
+  const cnt = acc && acc.count ? acc.count : 0;
+  const spanDays = acc && acc.spanDays ? acc.spanDays : 0;
+  const accHi = acc && acc.hi != null && !isNaN(acc.hi) ? acc.hi : null;
+  const accLo = acc && acc.lo != null && !isNaN(acc.lo) ? acc.lo : null;
+  const mature = cnt >= 60 && spanDays >= 300 && accHi != null && accLo != null;
   let hi, lo, source;
   if (mature) {
     hi = Math.max(accHi, liveIv); lo = Math.min(accLo, liveIv); source = 'accum';
@@ -1862,16 +1893,34 @@ async function computeIvRank(env, ticker, liveIv) {
     hi = Math.max(seed.h, accHi != null ? accHi : seed.h, liveIv);
     lo = Math.min(seed.l, accLo != null ? accLo : seed.l, liveIv);
     source = 'seed';
-  } else if (cnt > 0) {
+  } else if (cnt > 0 && accHi != null && accLo != null) {
     hi = Math.max(accHi, liveIv); lo = Math.min(accLo, liveIv); source = 'accum';
   } else {
     return null;
   }
-  if (hi <= lo) return null;
+  if (!(hi > lo)) return null;
   return { rank: Math.min(100, Math.max(0, (liveIv - lo) / (hi - lo) * 100)), source, samples: cnt };
 }
 
-async function scoreTicker(ticker, env) {
+async function computeIvRank(env, ticker, liveIv) {
+  if (liveIv == null || isNaN(liveIv)) return null;
+  let acc = null;
+  if (env && env.DB) {
+    try {
+      await recordAtmIv(env, ticker, _ivYmd(new Date()), liveIv); // one sample per calendar day
+      const since = _ivYmd(new Date(Date.now() - 365 * 86400000));
+      const row = await env.DB.prepare("SELECT MIN(atm_iv) lo, MAX(atm_iv) hi, COUNT(*) c, MIN(sample_date) mn, MAX(sample_date) mx FROM iv_history WHERE ticker = ? AND sample_date >= ? AND atm_iv IS NOT NULL").bind(ticker, since).first();
+      if (row && row.c) {
+        let spanDays = 0;
+        if (row.mn && row.mx) spanDays = Math.round((new Date(row.mx) - new Date(row.mn)) / 86400000);
+        acc = { hi: row.hi, lo: row.lo, count: row.c, spanDays };
+      }
+    } catch (e) { /* accumulation is best-effort */ }
+  }
+  return resolveIvRankSource(ticker, liveIv, acc);
+}
+
+async function scoreTicker(ticker, env, mrRecord) {
   const dataSources = { quote: 'marketdata', candles: 'none', earnings: 'none', chainMode: 'cached' };
   // Same cache + chain mode=cached path as the module helper, plus telemetry for this ticker.
   async function cachedFetch(url) {
@@ -1880,20 +1929,20 @@ async function scoreTicker(ticker, env) {
     });
   }
 
-  // Phase 1: quote + daily candles (SMA-200, ATR) from MarketData, TwelveData only if that fails.
-  // Mean reversion stays on TwelveData 30-min/4h bars — MarketData candles are daily.
-  // &country=United States pins the US listing — some symbols are multi-exchange (e.g. SPCX
-  // lists on NASDAQ + Swiss SIX + Canadian CDRs), and TwelveData 400s on an ambiguous symbol.
-  const TD_COUNTRY = '&country=United%20States';
-  // MR source: ETH 30-min (aggregated to 4H) when prepost is available (TwelveData Pro),
-  // else RTH 4h. Once prepost has failed this isolate, go straight to RTH.
-  const mrTsUrl = !env.TD_KEY ? null : (mrEthUnavailable
-    ? 'https://api.twelvedata.com/time_series?symbol=' + ticker + '&interval=4h&outputsize=60' + TD_COUNTRY + '&apikey=' + env.TD_KEY
-    : 'https://api.twelvedata.com/time_series?symbol=' + ticker + '&interval=30min&outputsize=500&prepost=true&timezone=America%2FNew_York' + TD_COUNTRY + '&apikey=' + env.TD_KEY);
-  const [quote, candles, tsData] = await Promise.all([
+  // Quote, SMA-200, and ATR come from MarketData daily candles (TwelveData only if that fails).
+  // Mean Reversion is the caller's TradingView webhook or manual entry — not a local proxy.
+  const meanRev = finiteMr(mrRecord && mrRecord.value);
+  const weeklyMeanRev = meanRev;
+  const ethMr = meanRev == null ? null : {
+    value: meanRev,
+    signal: (mrRecord && mrRecord.signal) || (meanRev <= -2 ? 'buy' : (meanRev >= 2 ? 'sell' : 'neutral')),
+    interval: (mrRecord && mrRecord.interval) || null,
+    source: (mrRecord && mrRecord.source) || 'webhook',
+    updatedAt: mrRecord && mrRecord.updatedAt != null ? mrRecord.updatedAt : null,
+  };
+  const [quote, candles] = await Promise.all([
     loadQuote(ticker, env, { getJson: cachedFetch }),
     loadCandleIndicators(ticker, env, { getJson: cachedFetch }),
-    mrTsUrl ? cachedFetch(mrTsUrl).catch(() => ({ values: [] })) : Promise.resolve({ values: [] }),
   ]);
   dataSources.quote = quote.source;
   dataSources.candles = candles.source;
@@ -1903,36 +1952,8 @@ async function scoreTicker(ticker, env) {
   const changePct = quote.changePct;
   const week52H = quote.week52H;
   const week52L = quote.week52L;
-  // Mean Reversion: Wilder RSI(14) → EMA(9) smooth → (val-50)/12.5 — matches James's indicator.
-  // Preferred source is ETH 30-min bars aggregated into 4H (James/Laura read Mean-BT on the
-  // ETH chart); falls back to RTH 4h when prepost is unavailable (non-Pro plan). Scale=12.5
-  // is a 4H calibration and holds for both.
-  // Data-quality guard: reject thin or stale series so recently-surged / thinly-covered
-  // names (where TwelveData's history lags the live quote) return NaN instead of a bogus MR.
-  const tsVals = tsData.values || [];
-  let meanRev = NaN;
-  const minBars = mrEthUnavailable ? 30 : 60;
-  if (tsVals.length >= minBars && !mrSeriesStale(tsVals[0] && tsVals[0].datetime)) {
-    const closes = mrEthUnavailable
-      ? tsVals.map(v => parseFloat(v.close)).reverse() // RTH 4h: closes are already 4H, oldest-first
-      : aggregate30mTo4h(tsVals);                      // ETH 30-min → oldest-first 4H closes
-    if (closes.length >= 30) meanRev = calcMeanRev(closes);
-  }
-  // ETH attempt yielded nothing (prepost unavailable on this plan) → remember + fall back to RTH 4h.
-  if (isNaN(meanRev) && !mrEthUnavailable && env.TD_KEY) {
-    mrEthUnavailable = true;
-    const rth = await cachedFetch('https://api.twelvedata.com/time_series?symbol=' + ticker + '&interval=4h&outputsize=60' + TD_COUNTRY + '&apikey=' + env.TD_KEY).catch(() => ({ values: [] }));
-    const rv = rth.values || [];
-    if (rv.length >= 30 && !mrSeriesStale(rv[0] && rv[0].datetime)) {
-      meanRev = calcMeanRev(rv.map(v => parseFloat(v.close)).reverse());
-    }
-  }
   const sma200 = candles.sma200;
   const atrSeries = candles.atrSeries || [];
-
-  // All strategies use 4H Mean Reversion — James's scale (RSI14/EMA9/scale25)
-  // weeklyMeanRev alias kept for backward compat with scoring fields below
-  const weeklyMeanRev = meanRev; // same 4H value — no separate weekly fetch needed
 
   // Phase 2: expirations. ATR already came off the daily candles.
   const expData = await cachedFetch('https://api.marketdata.app/v1/options/expirations/' + ticker + '/?token=' + env.MD_TOKEN).catch(() => ({ expirations: [] }));
@@ -1963,7 +1984,9 @@ async function scoreTicker(ticker, env) {
         'https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + bestExpiry + '&side=put&token=' + env.MD_TOKEN
       ));
 
-      // IV rank from chain
+      // ~30–45 DTE ATM IV — the live input to Barchart-seeded IV Rank (computeIvRank).
+      todayAtmIv = atmIvFromChain(putChain, price);
+      // Cross-strike proxy, used only when this ticker has no Barchart seed and no accumulated range.
       if (putChain?.iv?.length > 0) {
         const ivs = putChain.iv.filter(v => v !== null && v !== undefined && !isNaN(v) && v > 0)
           .map(v => v <= 1 ? v * 100 : v).sort((a, b) => a - b);
@@ -2056,7 +2079,7 @@ async function scoreTicker(ticker, env) {
 
   // ── Score all 4 strategies ──
   const put_c1 = null; // IV Rank is not one of the CSP analyzer's 6 criteria
-  const put_c2 = !isNaN(meanRev) ? meanRev <= -2 : null; // Laura OG (mirror of MM45 calls): −2 MR (Deeply Oversold), 4H
+  const put_c2 = meanRev != null ? meanRev <= -2 : null; // Laura OG (mirror of MM45 calls): −2 MR (Deeply Oversold), 4H
   const put_c3 = !isNaN(sma200) ? price > sma200 : null;  // Price above 200 SMA (confirmed uptrend)
   const put_c4 = earningsRisk === null ? null : !earningsRisk;
   const put_c5 = premPct !== null ? premPct > 2 : null;
@@ -2065,7 +2088,7 @@ async function scoreTicker(ticker, env) {
   const putScore = [put_c2, put_c3, put_c4, put_c5, put_c6, put_c7].filter(x => x === true).length;
 
   const cc_c1 = null; // IV Rank is not one of the CC analyzer's 6 criteria
-  const cc_c2 = !isNaN(meanRev) ? meanRev >= 2 : null; // Laura OG: +2 MR (Deeply Overbought), 4H
+  const cc_c2 = meanRev != null ? meanRev >= 2 : null; // Laura OG: +2 MR (Deeply Overbought), 4H
   const cc_c3 = !isNaN(sma200) ? price > sma200 : null;  // Price above 200 SMA (confirmed uptrend)
   const cc_c4 = ccEarnRisk === null ? null : !ccEarnRisk;
   const cc_c5 = ccPremPct !== null ? ccPremPct >= 2 : null; // premium from the CALL we'd sell
@@ -2100,10 +2123,17 @@ async function scoreTicker(ticker, env) {
   }
   const synthCh = scoreSynthChains(price, weeklyMeanRev, leapsExpiry, leapsDte, leapsCall, leapsPut);
   const mslCh   = scoreMslChains(price, meanRev, leapsExpiry, leapsDte, leapsCall, leapsPut, week52H);
-  if (synthCh.ivRank !== null) ivRank = synthCh.ivRank; // match the analyzer's LEAPS-expiry IV rank (proxy)
-  // IV Rank removed from the scoring path — it was informational only (never scored on the SL, not used in
-  // MSL grades) and its per-ticker D1 write+read added serial latency to every card, slowing the dashboard.
+  if (ivRank === null && synthCh.ivRank !== null) ivRank = synthCh.ivRank; // proxy until a seed/accum rank exists
+  // Barchart IV_SEED (source 'seed') or a mature self-collected range (source 'accum').
+  // 'proxy' only when this ticker has neither a seed nor accumulated samples.
   let ivRankSource = 'proxy';
+  let ivSamples = 0;
+  const seededIv = await computeIvRank(env, ticker, todayAtmIv);
+  if (seededIv && seededIv.rank != null && (seededIv.source === 'seed' || seededIv.source === 'accum')) {
+    ivRank = seededIv.rank;
+    ivRankSource = seededIv.source;
+    ivSamples = seededIv.samples || 0;
+  }
   const chainScored = synthCh.chainScored && mslCh.chainScored;
 
   const synthScore = synthCh.score !== null ? synthCh.score : [synthCh.c1, synthCh.c3, synthCh.c4, synthCh.c7].filter(x => x === true).length;
@@ -2117,14 +2147,14 @@ async function scoreTicker(ticker, env) {
 
   return {
     ticker,
-    price, change, changePct, week52H, week52L, meanRev, weeklyMeanRev, sma200,
-    ivRank, ivRankSource, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
+    price, change, changePct, week52H, week52L, meanRev, weeklyMeanRev, ethMr, sma200,
+    ivRank, ivRankSource, ivSamples, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
     atrSeries, chainScored, mslExpiry: leapsExpiry, expirations: rawExpirations, dataSources,
     // Covered-call-specific display data (its own expiry/strike/premium from the call chain)
     ccExpiry, ccDte, ccStrike, ccPremium, ccPremPct,
     put:   { score: putScore, total: 6, grade: scoreToGrade(putScore, 6), badge: putBadge, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7 },
     cc:    { score: ccScore, total: 6, grade: scoreToGrade(ccScore, 6), badge: ccBadge, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
-    synth: { score: synthScore, total: 4, grade: scoreToGrade(synthScore, 4), badge: synthBadge, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: synthCh.ivRank, ivRankSource: ivRankSource,
+    synth: { score: synthScore, total: 4, grade: scoreToGrade(synthScore, 4), badge: synthBadge, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
              c1: synthCh.c1, c2: synthCh.c2, c3: synthCh.c3, c4: synthCh.c4, c5: synthCh.c5, c6: synthCh.c6, c7: synthCh.c7 },
     msl:   { score: mslScore, total: 7, grade: scoreToGrade(mslScore, 7), badge: mslBadge, weighted: mslCh.weighted, t1Pass: mslCh.t1Pass,
              mr: mslCh.mr, callRatio: mslCh.callRatio, netDebitPct: mslCh.netDebitPct, riskRatio: mslCh.riskRatio, riskVsStockPct: mslCh.riskVsStockPct, expiry: mslCh.expiry,
@@ -2193,22 +2223,97 @@ async function handleIvSeed(req, env) {
   }
 }
 
-// ── ETH Mean-Reversion (Mean-BT) webhook — TradingView alert → this endpoint → D1 ──
-// Protected by a shared token (not JWT — TradingView can't send one). The token
-// must be set as the MR_TOKEN secret. There is no baked-in fallback.
+// ── IA-Mean-Reversion — per-user TradingView webhooks + manual readings ──
+// TradingView can't send a JWT. A personal users.mr_token scopes writes to that
+// member; the optional MR_TOKEN secret still writes the global mr_signals table.
+const MR_WEBHOOK_URL = 'https://marketwatchpro.mattdavis-7f2.workers.dev/api/mr';
+
 function _mrToken(env) {
   const t = env && typeof env.MR_TOKEN === 'string' ? env.MR_TOKEN.trim() : '';
   return t || null;
 }
 function _normTicker(t) { return String(t || '').trim().toUpperCase().split(':').pop(); } // "NASDAQ:KWEB" → "KWEB"
 
+function generateMrToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+function mrSetupResponse(token) {
+  return {
+    token,
+    webhookUrl: MR_WEBHOOK_URL,
+    samplePayload: {
+      token,
+      ticker: '{{ticker}}',
+      interval: '{{interval}}',
+      mr: '{{plot_0}}',
+    },
+  };
+}
+
+// Personal token first, then the shared secret. No token and no secret → 503
+// (the webhook was never configured). A token that matches neither → 403.
+async function resolveMrScope(env, presented) {
+  const token = typeof presented === 'string' ? presented.trim() : '';
+  if (token && env && env.DB) {
+    try {
+      await initDB(env.DB);
+      const user = await env.DB.prepare('SELECT id FROM users WHERE mr_token = ?').bind(token).first();
+      if (user && user.id) return { scope: 'user', userId: user.id };
+    } catch (e) { /* fall through to the shared secret */ }
+  }
+  const globalTok = _mrToken(env);
+  if (globalTok && token === globalTok) return { scope: 'global' };
+  if (!globalTok && !token) return { error: json({ error: 'MR webhook is not configured' }, 503) };
+  return { error: json({ error: 'bad token' }, 403) };
+}
+
+// Any finite number is stored. ±2 only decides buy / sell / neutral.
+function resolveMrSignal(body) {
+  if (body && typeof body.mr === 'string' && body.mr.includes('{{')) {
+    return { error: 'Invalid mr value (unexpanded placeholder)', status: 400 };
+  }
+  const mrVal = finiteMr(body && body.mr);
+  const sig0 = String((body && body.signal) || '').toLowerCase();
+  if ((body && body.clear === true) || sig0 === 'clear' || sig0 === 'none' || sig0 === 'reset') {
+    return { clear: true };
+  }
+  let signal = (sig0 === 'buy' || sig0 === 'sell') ? sig0 : '';
+  if (!signal) {
+    const s = ((body && (body.signal || body.action || body.alert)) || '').toString().toLowerCase();
+    if (s.includes('buy') || s.includes('oversold') || s.includes('long')) signal = 'buy';
+    else if (s.includes('sell') || s.includes('overbought') || s.includes('short')) signal = 'sell';
+  }
+  if (!signal) {
+    if (mrVal == null) return { error: 'mr value or buy/sell signal required', status: 400 };
+    signal = mrVal <= -2 ? 'buy' : (mrVal >= 2 ? 'sell' : 'neutral');
+  }
+  return { signal, mrVal };
+}
+
 async function handleMrWebhook(req, env, url) {
-  if (!_mrToken(env)) return json({ error: 'MR webhook is not configured' }, 503);
-  // POST: TradingView posts the alert Message (we expect JSON) as the body. GET: read (token-gated) for debugging.
+  // GET: token-gated read. POST: TradingView posts the alert Message as JSON.
   if (req.method === 'GET') {
-    if (url.searchParams.get('token') !== _mrToken(env)) return json({ error: 'bad token' }, 403);
+    const scope = await resolveMrScope(env, url.searchParams.get('token') || '');
+    if (scope.error) return scope.error;
     await initDB(env.DB);
     const one = url.searchParams.get('ticker');
+    if (scope.scope === 'user') {
+      if (one) {
+        const row = await env.DB.prepare(
+          "SELECT ticker, signal, mr_value, interval, source, updated_at FROM user_mr_signals WHERE user_id = ? AND ticker = ?"
+        ).bind(scope.userId, _normTicker(one)).first();
+        return json({ signal: row || null });
+      }
+      const rows = await env.DB.prepare(
+        "SELECT ticker, signal, mr_value, interval, source, updated_at FROM user_mr_signals WHERE user_id = ? ORDER BY updated_at DESC"
+      ).bind(scope.userId).all();
+      return json({ signals: (rows && rows.results) || [] });
+    }
     if (one) {
       const row = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at FROM mr_signals WHERE ticker = ?").bind(_normTicker(one)).first();
       return json({ signal: row || null });
@@ -2216,42 +2321,141 @@ async function handleMrWebhook(req, env, url) {
     const rows = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at FROM mr_signals ORDER BY updated_at DESC").all();
     return json({ signals: (rows && rows.results) || [] });
   }
-  // POST
+
   let body = {};
   try { body = await req.json(); }
-  catch (e) {
-    // fall back to raw text so a mis-formatted alert still tells us what came in
-    try { const txt = await req.text(); body = JSON.parse(txt); } catch (e2) { return json({ error: 'body must be JSON' }, 400); }
-  }
-  if ((body.token || (url && url.searchParams.get('token'))) !== _mrToken(env)) return json({ error: 'bad token' }, 403);
+  catch (e) { return json({ error: 'body must be JSON' }, 400); }
+  const presented = body.token || (url && url.searchParams.get('token')) || '';
+  const scope = await resolveMrScope(env, String(presented));
+  if (scope.error) return scope.error;
+
+  const resolved = resolveMrSignal(body);
+  if (resolved.error) return json({ error: resolved.error }, resolved.status || 400);
   const ticker = _normTicker(body.ticker);
-  if (!ticker) return json({ error: 'ticker required' }, 400);
-  // Clear intent — remove a ticker's signal (e.g. it went back to neutral, or to wipe test data).
-  const _sig0 = String(body.signal || '').toLowerCase();
-  if (body.clear === true || _sig0 === 'clear' || _sig0 === 'none' || _sig0 === 'flat' || _sig0 === 'reset' || _sig0 === 'neutral') {
-    await initDB(env.DB);
-    await env.DB.prepare("DELETE FROM mr_signals WHERE ticker = ?").bind(ticker).run();
-    return json({ ok: true, ticker, cleared: true });
-  }
-  // Map the alert to a buy/sell signal. Accept explicit signal, or infer from a value/name.
-  let signal = String(body.signal || '').toLowerCase();
-  if (signal !== 'buy' && signal !== 'sell') {
-    const s = (body.signal || body.action || body.alert || '').toString().toLowerCase();
-    if (s.includes('buy') || s.includes('oversold') || s.includes('long')) signal = 'buy';
-    else if (s.includes('sell') || s.includes('overbought') || s.includes('short')) signal = 'sell';
-  }
-  const mrVal = (body.mr != null && !isNaN(parseFloat(body.mr))) ? parseFloat(body.mr) : null;
-  if (signal !== 'buy' && signal !== 'sell') {
-    if (mrVal != null && mrVal <= -2) signal = 'buy';
-    else if (mrVal != null && mrVal >= 2) signal = 'sell';
-  }
-  if (signal !== 'buy' && signal !== 'sell') return json({ error: 'could not resolve buy/sell signal' }, 400);
+  if (!ticker || !/^[A-Z0-9.\-]{1,15}$/.test(ticker)) return json({ error: 'ticker required' }, 400);
   const interval = String(body.interval || body.timeframe || '').slice(0, 16) || null;
   await initDB(env.DB);
+
+  if (resolved.clear) {
+    if (scope.scope === 'user') {
+      await env.DB.prepare("DELETE FROM user_mr_signals WHERE user_id = ? AND ticker = ?").bind(scope.userId, ticker).run();
+    } else {
+      await env.DB.prepare("DELETE FROM mr_signals WHERE ticker = ?").bind(ticker).run();
+    }
+    return json({ ok: true, ticker, cleared: true });
+  }
+
+  const updatedAt = Date.now();
+  if (scope.scope === 'user') {
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO user_mr_signals (user_id, ticker, signal, mr_value, interval, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).bind(scope.userId, ticker, resolved.signal, resolved.mrVal, interval, 'webhook', updatedAt).run();
+  } else {
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO mr_signals (ticker, signal, mr_value, interval, updated_at) VALUES (?, ?, ?, ?, ?)"
+    ).bind(ticker, resolved.signal, resolved.mrVal, interval, updatedAt).run();
+  }
+  return json({ ok: true, ticker, signal: resolved.signal, mr: resolved.mrVal, interval });
+}
+
+async function ensureMrToken(env, user) {
+  const existing = user && user.mr_token ? String(user.mr_token).trim() : '';
+  if (existing) return existing;
+  const token = generateMrToken();
+  await env.DB.prepare('UPDATE users SET mr_token = ? WHERE id = ?').bind(token, user.id).run();
+  user.mr_token = token;
+  return token;
+}
+
+async function handleMrToken(req, env) {
+  const auth = await requireAuth(req, env);
+  if (auth.error) return auth.error;
+  await initDB(env.DB);
+  const token = await ensureMrToken(env, auth.user);
+  return json(mrSetupResponse(token));
+}
+
+async function handleMrTokenRegenerate(req, env) {
+  const auth = await requireAuth(req, env);
+  if (auth.error) return auth.error;
+  await initDB(env.DB);
+  const token = generateMrToken();
+  await env.DB.prepare('UPDATE users SET mr_token = ? WHERE id = ?').bind(token, auth.user.id).run();
+  auth.user.mr_token = token;
+  return json(mrSetupResponse(token));
+}
+
+async function handleMrUserSignals(req, env) {
+  const auth = await requireAuth(req, env);
+  if (auth.error) return auth.error;
+  await initDB(env.DB);
+  const rows = await env.DB.prepare(
+    "SELECT ticker, signal, mr_value, interval, source, updated_at FROM user_mr_signals WHERE user_id = ? ORDER BY ticker"
+  ).bind(auth.user.id).all();
+  return json({ signals: (rows && rows.results) || [] });
+}
+
+async function handleMrManual(req, env) {
+  const auth = await requireAuth(req, env);
+  if (auth.error) return auth.error;
+  let body = {};
+  try { body = await req.json(); } catch (e) { return json({ error: 'body must be JSON' }, 400); }
+  const ticker = _normTicker(body.ticker);
+  if (!ticker || !/^[A-Z0-9.\-]{1,15}$/.test(ticker)) return json({ error: 'ticker required' }, 400);
+  await initDB(env.DB);
+  if (body.clear === true) {
+    await env.DB.prepare("DELETE FROM user_mr_signals WHERE user_id = ? AND ticker = ?").bind(auth.user.id, ticker).run();
+    return json({ ok: true, ticker, cleared: true });
+  }
+  const mrVal = finiteMr(body.mr);
+  if (mrVal == null || mrVal < -20 || mrVal > 20) {
+    return json({ error: 'mr must be a finite number between -20 and 20' }, 400);
+  }
+  const signal = mrVal <= -2 ? 'buy' : (mrVal >= 2 ? 'sell' : 'neutral');
+  const interval = String(body.interval || '4h').slice(0, 16) || '4h';
+  const updatedAt = Date.now();
   await env.DB.prepare(
-    "INSERT OR REPLACE INTO mr_signals (ticker, signal, mr_value, interval, updated_at) VALUES (?, ?, ?, ?, ?)"
-  ).bind(ticker, signal, mrVal, interval, Date.now()).run();
-  return json({ ok: true, ticker, signal, mr: mrVal, interval });
+    "INSERT OR REPLACE INTO user_mr_signals (user_id, ticker, signal, mr_value, interval, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).bind(auth.user.id, ticker, signal, mrVal, interval, 'manual', updatedAt).run();
+  return json({
+    ok: true, ticker, signal, mr: mrVal, mr_value: mrVal, interval,
+    source: 'manual', updated_at: updatedAt, updatedAt,
+  });
+}
+
+function mrRecordFromRow(r, sourceFallback) {
+  return {
+    ticker: String(r.ticker || '').toUpperCase(),
+    signal: r.signal || null,
+    value: finiteMr(r.mr_value),
+    interval: r.interval || null,
+    source: r.source || sourceFallback || 'webhook',
+    updatedAt: r.updated_at != null ? r.updated_at : null,
+  };
+}
+
+// User rows win. Global mr_signals fills a ticker only when this user has no row.
+async function loadMrMap(env, userId) {
+  const map = {};
+  if (!env || !env.DB) return map;
+  try {
+    const userRows = await env.DB.prepare(
+      "SELECT ticker, signal, mr_value, interval, source, updated_at FROM user_mr_signals WHERE user_id = ?"
+    ).bind(userId).all();
+    for (const r of ((userRows && userRows.results) || [])) {
+      map[String(r.ticker).toUpperCase()] = mrRecordFromRow(r);
+    }
+  } catch (e) { /* per-user table is best-effort */ }
+  try {
+    const globalRows = await env.DB.prepare(
+      "SELECT ticker, signal, mr_value, interval, updated_at FROM mr_signals"
+    ).all();
+    for (const r of ((globalRows && globalRows.results) || [])) {
+      const tk = String(r.ticker).toUpperCase();
+      if (!map[tk]) map[tk] = mrRecordFromRow(r, 'webhook');
+    }
+  } catch (e) { /* global feed is best-effort */ }
+  return map;
 }
 
 async function handleScores(req, env) {
@@ -2269,7 +2473,7 @@ async function handleScores(req, env) {
   // Enforce ticker limits based on tier
   let allowedTickers;
   if (userTier === 'trader') {
-    // Trader: IA11 + custom up to maxTotal (25)
+    // Trader: the 9 IA names + custom, capped at maxTotal (23)
     allowedTickers = tickers.slice(0, tierConfig.maxTotal).map(t => t.toUpperCase());
   } else {
     // IA Edition / Trial: only IA11 tickers allowed
@@ -2278,23 +2482,18 @@ async function handleScores(req, env) {
 
   if (allowedTickers.length === 0) return json({ error: 'No permitted tickers for your plan', tier: userTier }, 403);
 
+  // Real IA-Mean-Reversion readings for this user (global feed only fills gaps).
+  const mrMap = await loadMrMap(env, authCheck.user.id);
+
   // Score allowed tickers with bounded concurrency — each ticker makes several
   // upstream option-chain calls, so scoring all at once can trip the rate limit.
   const results = await mapLimit(allowedTickers, 5, async (t) => {
     try {
-      return await scoreTicker(t, env);
+      return await scoreTicker(t, env, mrMap[t] || null);
     } catch (e) {
       return { ticker: t, error: e.message };
     }
   });
-
-  // Attach the latest ETH Mean-BT signal per ticker (one batched read — no per-ticker cost).
-  try {
-    const mrRows = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at FROM mr_signals").all();
-    const mrMap = {};
-    ((mrRows && mrRows.results) || []).forEach(r => { mrMap[r.ticker] = { signal: r.signal, value: r.mr_value, interval: r.interval, updatedAt: r.updated_at }; });
-    results.forEach(s => { if (s && s.ticker && mrMap[s.ticker]) s.ethMr = mrMap[s.ticker]; });
-  } catch (e) { /* MR overlay is best-effort */ }
 
   return json({ scores: results, tier: userTier, allowedTickers });
 }
@@ -2324,6 +2523,10 @@ export default {
 
       if (url.pathname === '/api/scores' && request.method === 'POST') return await handleScores(request, env);
 
+      if (url.pathname === '/api/mr/token' && request.method === 'GET') return await handleMrToken(request, env);
+      if (url.pathname === '/api/mr/token/regenerate' && request.method === 'POST') return await handleMrTokenRegenerate(request, env);
+      if (url.pathname === '/api/mr/user' && request.method === 'GET') return await handleMrUserSignals(request, env);
+      if (url.pathname === '/api/mr/manual' && request.method === 'POST') return await handleMrManual(request, env);
       if (url.pathname === '/api/mr') return await handleMrWebhook(request, env, url);
 
       if (url.pathname === '/' || url.pathname === '') return await handleProxy(request, env);
