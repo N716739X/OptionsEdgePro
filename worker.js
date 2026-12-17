@@ -134,12 +134,15 @@ async function initDB(db) {
   // Latest ETH Mean-Reversion (Mean-BT) signal per ticker, pushed in from TradingView alert webhooks.
   // Global table stays for the shared MR_TOKEN (and a future central IA feed).
   await db.prepare(
-    "CREATE TABLE IF NOT EXISTS mr_signals (ticker TEXT PRIMARY KEY, signal TEXT, mr_value REAL, interval TEXT, updated_at INTEGER)"
+    "CREATE TABLE IF NOT EXISTS mr_signals (ticker TEXT PRIMARY KEY, signal TEXT, mr_value REAL, interval TEXT, updated_at INTEGER, bar_key INTEGER)"
   ).run();
+  await db.prepare("ALTER TABLE mr_signals ADD COLUMN bar_key INTEGER").run().catch(() => {});
   // Per-user readings: each member's TradingView webhook token, or a manual override.
+  // bar_key is the bar-open timestamp (ms) so a TradingView retry of the same bar is a no-op.
   await db.prepare(
-    "CREATE TABLE IF NOT EXISTS user_mr_signals (user_id TEXT NOT NULL, ticker TEXT NOT NULL, signal TEXT, mr_value REAL, interval TEXT, source TEXT DEFAULT 'webhook', updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, ticker))"
+    "CREATE TABLE IF NOT EXISTS user_mr_signals (user_id TEXT NOT NULL, ticker TEXT NOT NULL, signal TEXT, mr_value REAL, interval TEXT, source TEXT DEFAULT 'webhook', updated_at INTEGER NOT NULL, bar_key INTEGER, PRIMARY KEY (user_id, ticker))"
   ).run();
+  await db.prepare("ALTER TABLE user_mr_signals ADD COLUMN bar_key INTEGER").run().catch(() => {});
   // Last good CC / Synth / MSL scores. Created here so a deploy needs no manual migration.
   await db.prepare(
     "CREATE TABLE IF NOT EXISTS score_cache (ticker TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)"
@@ -1076,56 +1079,189 @@ function earningsBeforeExpiry(ticker, expiryStr) {
   return earningsDate < expiryDate;
 }
 
-function scoreToGrade(score, total) {
-  const pct = total > 0 ? (score / total) * 100 : 0;
-  if (pct >= 90) return 'A';
-  if (pct >= 75) return 'B';
-  if (pct >= 55) return 'C';
-  if (pct >= 35) return 'D';
+// Letter cutoffs match the dashboard: A≥85 B≥70 C≥55 D≥40.
+export function scoreToGrade(score, total) {
+  const pct = total > 0 ? score / total : 0;
+  if (pct >= 0.85) return 'A';
+  if (pct >= 0.70) return 'B';
+  if (pct >= 0.55) return 'C';
+  if (pct >= 0.40) return 'D';
   return 'F';
 }
 
 function badgeInfo(score, total, isScored) {
   const pct = total > 0 ? (score / total) * 100 : 0;
-  // Low-score wording is WAIT on every strategy. isScored is retained for callers.
+  // Structure badge bands match the dashboard Ideal (≥70) / Watch (≥40) / Wait.
+  // isScored is retained for callers. The letter grade is separate and MR-gated.
   void isScored;
-  if (pct >= 75) return { cls: 'badge-ideal', txt: 'IDEAL \u00b7 ' + score + '/' + total };
+  if (pct >= 70) return { cls: 'badge-ideal', txt: 'IDEAL \u00b7 ' + score + '/' + total };
   if (pct >= 40) return { cls: 'badge-watch', txt: 'WATCH \u00b7 ' + score + '/' + total };
   return { cls: 'badge-notready', txt: 'WAIT \u00b7 ' + score + '/' + total };
+}
+
+// Point scheme (integer, half-weight quality checks):
+//   Laura OG rule = 2. App quality check = 1 (half an OG rule).
+//   MSL credit and risk gates = 4 (double an OG rule) and also cap the letter.
+//   MR is an OG rule (2) plus an A-grade gate: unset or failing caps the letter at B.
+export const GRADE_PTS = { og: 2, quality: 1, gate: 4 };
+export const MSL_RISK_NEARMISS = 55;
+
+const GRADE_RANK = { A: 5, B: 4, C: 3, D: 2, F: 1 };
+export function capGrade(g, maxG) {
+  if (!g || !maxG) return g || '';
+  return (GRADE_RANK[g] || 0) > (GRADE_RANK[maxG] || 0) ? maxG : g;
+}
+
+// Unset or failing MR cannot be an A. A passing reading leaves the letter alone.
+export function applyMrGate(grade, mrPass) {
+  if (!grade) return grade;
+  if (mrPass === true) return grade;
+  return capGrade(grade, 'B');
+}
+
+export function mrPasses(mr, direction, threshold) {
+  const n = finiteMr(mr);
+  if (n == null) return null;
+  if (direction === 'call') return n >= (threshold == null ? 2 : threshold);
+  return n <= (threshold == null ? -2 : threshold);
+}
+
+// null pass = unknown, omitted from both numerator and denominator.
+export function flagPoint(pass, weight, isMr) {
+  if (pass !== true && pass !== false) return null;
+  return { earned: pass ? weight : 0, weight, mr: !!isMr };
+}
+
+export function sumGradeParts(parts) {
+  let score = 0, total = 0;
+  for (const p of parts) {
+    if (!p) continue;
+    score += p.earned;
+    total += p.weight;
+  }
+  return { score, total };
+}
+
+export function gradeFromParts(parts, mrPass, caps) {
+  const folded = sumGradeParts(parts);
+  let g = folded.total > 0 ? scoreToGrade(folded.score, folded.total) : '';
+  for (const c of caps || []) g = capGrade(g, c);
+  g = applyMrGate(g, mrPass);
+  const struct = sumGradeParts((parts || []).filter(p => p && !p.mr));
+  return {
+    score: folded.score,
+    total: folded.total,
+    grade: g,
+    structScore: struct.score,
+    structTotal: struct.total,
+    mrPass: mrPass === true ? true : (mrPass === false ? false : null),
+  };
+}
+
+// CSP income: breakeven (strike − premium) at or below the daily 200 SMA. Course 201 L5.
+export function cspBreakevenPass(strike, premium, sma200) {
+  if (strike == null || premium == null || sma200 == null || strike === '' || premium === '' || sma200 === '') return null;
+  const s = Number(strike), p = Number(premium), m = Number(sma200);
+  if (![s, p, m].every(Number.isFinite)) return null;
+  return (s - p) <= m;
+}
+
+// Covered call: daily 200 MA at or above the strike sold. Course 202.
+export function ccStrikeSmaPass(strike, sma200) {
+  if (strike == null || sma200 == null || strike === '' || sma200 === '') return null;
+  const k = Number(strike), m = Number(sma200);
+  if (!Number.isFinite(k) || !Number.isFinite(m)) return null;
+  return m >= k;
+}
+
+// MSL long-put spread width. Selection may go to 30%; the scored OG rule passes only at ≤20%.
+export function mslWidthPass(width, price) {
+  const w = Number(width), px = Number(price);
+  if (!Number.isFinite(w) || !Number.isFinite(px) || px <= 0) return null;
+  return (w / px) <= 0.20;
+}
+
+export function mslLetterCaps({ creditPass, riskPass, riskVsStock, threeXFail }) {
+  const caps = [];
+  if (creditPass !== true || riskPass !== true) {
+    const near = creditPass === true && riskPass !== true
+      && riskVsStock != null && Number(riskVsStock) <= MSL_RISK_NEARMISS;
+    caps.push(near ? 'C' : 'D');
+  }
+  if (threeXFail === true) caps.push('B');
+  return caps;
+}
+
+// CSP / CC parts. deltaQuality: the 0.15–0.25 income band is an app check (1 pt).
+// Accumulation's 0.40–0.60 ATM band is an OG rule (2 pt). Breakeven is income-only (pass null to omit).
+export function incomeParts({ mrPass, sma, breakeven, earn, dte, prem, delta, deltaQuality }) {
+  return [
+    flagPoint(mrPass, GRADE_PTS.og, true),
+    flagPoint(sma, GRADE_PTS.og),
+    flagPoint(breakeven, GRADE_PTS.og),
+    flagPoint(earn, GRADE_PTS.og),
+    flagPoint(dte, GRADE_PTS.og),
+    flagPoint(prem, GRADE_PTS.quality),
+    flagPoint(delta, deltaQuality ? GRADE_PTS.quality : GRADE_PTS.og),
+  ];
+}
+
+export function synthParts({ mrPass, dte, debit, spread }) {
+  return [
+    flagPoint(mrPass, GRADE_PTS.og, true),
+    flagPoint(dte, GRADE_PTS.og),
+    flagPoint(debit, GRADE_PTS.quality),
+    flagPoint(spread, GRADE_PTS.quality),
+  ];
+}
+
+export function mslParts({ mrPass, credit, risk, ie, dte, debit, prem, width, be10 }) {
+  return [
+    flagPoint(mrPass, GRADE_PTS.og, true),
+    flagPoint(credit, GRADE_PTS.gate),
+    flagPoint(risk, GRADE_PTS.gate),
+    flagPoint(ie, GRADE_PTS.og),
+    flagPoint(dte, GRADE_PTS.og),
+    flagPoint(width, GRADE_PTS.og),
+    flagPoint(be10, GRADE_PTS.og),
+    flagPoint(debit, GRADE_PTS.quality),
+    flagPoint(prem, GRADE_PTS.quality),
+  ];
 }
 
 // Structure is "ready" at the same 70% the dashboard uses for an Ideal badge.
 export const MR_STRONG_PCT = 0.70;
 
-// Fold a live MR reading into a structure-only score.
-// direction 'bull' passes at MR <= -2 (CSP, synthetic long, MSL).
-// direction 'call' passes at MR >= +2 (covered call).
-// No reading keeps the structure-only total and the CONFIRM MR action.
-export function liveMrScore({ structureScore, structureTotal, mr, direction }) {
+// Fold a live MR reading into an already-weighted structure score.
+// direction 'bull' passes at MR <= threshold (default -2). direction 'call' passes at MR >= threshold (default +2).
+// No reading keeps the structure total, caps the letter at B, and returns CONFIRM MR.
+// mrWeight defaults to one OG rule (2).
+export function liveMrScore({ structureScore, structureTotal, mr, direction, threshold, mrWeight }) {
   const passes = Math.max(0, Number(structureScore) || 0);
   const base = Math.max(0, Number(structureTotal) || 0);
+  const w = mrWeight == null ? GRADE_PTS.og : mrWeight;
   const n = finiteMr(mr);
+  const mrPass = n == null ? null : (direction === 'call'
+    ? n >= (threshold == null ? 2 : threshold)
+    : n <= (threshold == null ? -2 : threshold));
   const structureStrong = base > 0 && passes / base >= MR_STRONG_PCT;
-  if (n == null) {
-    return {
-      score: passes,
-      total: base,
-      grade: scoreToGrade(passes, base),
-      action: 'CONFIRM MR',
-      mrPass: null,
-      hasMr: false,
-      structureStrong,
-    };
-  }
-  const mrPass = direction === 'call' ? n >= 2 : n <= -2;
-  const score = passes + (mrPass ? 1 : 0);
-  const total = base + 1;
+  const parts = [
+    base > 0 ? { earned: passes, weight: base, mr: false } : null,
+    n == null ? null : { earned: mrPass ? w : 0, weight: w, mr: true },
+  ];
+  const graded = gradeFromParts(parts, mrPass, []);
   let action = null;
-  if (structureStrong && mrPass) action = 'ENTRY READY';
+  if (n == null) action = 'CONFIRM MR';
+  else if (structureStrong && mrPass) action = 'ENTRY READY';
   else if (structureStrong && !mrPass) action = 'WAIT FOR MR';
   return {
-    score, total, grade: scoreToGrade(score, total),
-    action, mrPass, hasMr: true, structureStrong,
+    score: graded.score,
+    total: graded.total,
+    grade: graded.grade,
+    action,
+    mrPass,
+    hasMr: n != null,
+    structureStrong,
   };
 }
 
@@ -1219,8 +1355,10 @@ export function mslPutCreditGuidance(putCreditPct) {
 // Ports the frontend runMslPhase3 / runSynthPhase3 logic exactly so dashboard
 // cards match the analyzers, without the client needing to fetch chains (phase 3).
 function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
+  const rawCall = callChain, rawPut = putChain;
   const out = { chainScored: false, expiry: expiry, mr: mr,
     c1: mrAtMost(mr, -2), c2: null, c3: null, c4: dte >= 365, c5: null, c6: null, c7: null, c8: null, c9: null,
+    c10: null, c11: null,
     weighted: null, t1Pass: null, score: null, callRatio: null, netDebitPct: null, putCreditPct: null, riskRatio: null,
     threeXFail: null, target3x: null, move3xPct: null };
   if (!callChain || !callChain.strike || !putChain || !putChain.strike || !callChain.strike.length || !putChain.strike.length) return out;
@@ -1319,11 +1457,20 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   const riskVsStockPct = (mslRisk !== null && price) ? (mslRisk / price * 100) : null;
   out.c2 = putCreditPct !== null ? putCreditPct >= 42 : null;
   out.c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
-  out.c5 = netDebitPct !== null ? netDebitPct <= 45 : null; // net debit sanity cap (course MSLs run 24-42%); ≤33% = ideal
+  out.c5 = netDebitPct !== null ? netDebitPct <= 45 : null; // app quality check (half weight): net debit sanity cap ≤45%
   out.c6 = callOI !== null ? callOI >= 500 : null;
   out.c7 = soldPutOI !== null ? soldPutOI >= 500 : null;
-  out.c8 = riskVsStockPct !== null ? riskVsStockPct <= 50 : null; // MM60: ≤ 50% of owning stock
-  out.c9 = (putSpreadCredit !== null && price) ? ((putSpreadCredit / price * 100) >= 6) : null; // credit ≥6% of stock price
+  out.c8 = riskVsStockPct !== null ? riskVsStockPct <= 50 : null; // MM60 gate: ≤ 50% of owning stock
+  out.c9 = (putSpreadCredit !== null && price) ? ((putSpreadCredit / price * 100) >= 6) : null; // app quality check: credit ≥6% of price
+  const spreadWidthPct = (spreadWidth > 0 && price) ? (spreadWidth / price * 100) : null;
+  out.spreadWidthPct = spreadWidthPct;
+  out.c10 = mslWidthPass(spreadWidth, price); // OG: width ≤20% of price (selection may still use 30%)
+  const mslBe = (callStrike != null && netDebit != null) ? (callStrike + netDebit) : null;
+  const atmSl = sameStrikeAtmSynthetic(price, rawCall, rawPut);
+  const slBe = atmSl ? atmSl.breakeven : null;
+  out.mslBreakeven = mslBe;
+  out.slBreakeven = slBe;
+  out.c11 = breakevenWithin10(mslBe, slBe); // OG: MSL breakeven within 10% of the same-strike ATM SL
   out.callRatio = callRatio; out.netDebitPct = netDebitPct; out.putCreditPct = putCreditPct; out.riskRatio = riskRatio; out.riskVsStockPct = riskVsStockPct;
   // Laura's 3X PROFIT target = call strike + 4 × net debit (cash paid). Equivalent to
   // breakeven + 3 × net debit: one multiple pays the debit back, three are profit.
@@ -1333,11 +1480,21 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   out.target3x = target3x;
   out.move3xPct = (target3x !== null && price) ? ((target3x / price - 1) * 100) : null;
   out.threeXFail = (target3x !== null && week52H) ? (target3x > week52H) : null;
-  out.score = [out.c1, out.c2, out.c3, out.c4, out.c5, out.c8, out.c9].filter(x => x === true).length;
-  out.weighted = (out.c1 === true ? 2 : 0) + (out.c2 === true ? 2 : 0) + (out.c8 === true ? 2 : 0) +
-                 (out.c3 === true ? 1 : 0) + (out.c5 === true ? 1 : 0) + (out.c4 === true ? 1 : 0) + (out.c9 === true ? 1 : 0);
+  const mslGraded = gradeFromParts(
+    mslParts({
+      mrPass: out.c1, credit: out.c2, risk: out.c8, ie: out.c3, dte: out.c4,
+      debit: out.c5, prem: out.c9, width: out.c10, be10: out.c11,
+    }),
+    out.c1,
+    mslLetterCaps({ creditPass: out.c2, riskPass: out.c8, riskVsStock: riskVsStockPct, threeXFail: out.threeXFail })
+  );
+  out.score = mslGraded.score;
+  out.total = mslGraded.total;
+  out.grade = mslGraded.grade;
+  out.weighted = mslGraded.score;
   const oiHardReject = (callOI !== null && callOI < 10) || (soldPutOI !== null && soldPutOI < 25);
-  out.t1Pass = (out.c1 === true && out.c2 === true && out.c8 === true && !oiHardReject);
+  // Thesis gates are credit + risk + tradeable legs. MR caps the letter at B; it does not cap at D.
+  out.t1Pass = (out.c2 === true && out.c8 === true && !oiHardReject);
   out.chainScored = true;
   return out;
 }
@@ -2083,41 +2240,61 @@ function refreshCachedStrategy(part, kind, mr) {
   if (!part) return part;
   const n = finiteMr(mr);
   if (kind === 'cc') {
-    const c2 = n == null ? null : n >= 2;
-    const flags = [part.c3, part.c4, part.c5, part.c6, part.c7];
+    const c2 = mrPasses(n, 'call');
+    const graded = gradeFromParts(incomeParts({
+      mrPass: c2,
+      sma: part.c3,
+      breakeven: null,
+      earn: part.c4,
+      dte: part.c7,
+      prem: part.c5,
+      delta: part.c6,
+      deltaQuality: true,
+    }), c2, []);
+    const struct = sumGradeParts(incomeParts({
+      mrPass: null, sma: part.c3, breakeven: null, earn: part.c4, dte: part.c7, prem: part.c5, delta: part.c6, deltaQuality: true,
+    }));
     const folded = liveMrScore({
-      structureScore: countTrue(flags),
-      structureTotal: part.c4 == null ? 4 : 5,
-      mr: n, direction: 'call',
+      structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'call',
     });
-    return Object.assign({}, part, { c2, score: folded.score, total: folded.total, grade: folded.grade, action: folded.action });
+    return Object.assign({}, part, {
+      c2, score: graded.score, total: graded.total, grade: graded.grade, action: folded.action,
+    });
   }
   if (kind === 'synth') {
-    const c1 = mrAtMost(n, -2);
-    const flags = [part.c3, part.c4, part.c7];
+    const c1 = mrPasses(n, 'bull');
+    const graded = gradeFromParts(synthParts({
+      mrPass: c1, dte: part.c3, debit: part.c4, spread: part.c7,
+    }), c1, []);
+    const struct = sumGradeParts(synthParts({ mrPass: null, dte: part.c3, debit: part.c4, spread: part.c7 }));
     const folded = liveMrScore({
-      structureScore: countTrue(flags), structureTotal: 3, mr: n, direction: 'bull',
+      structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'bull',
     });
     return Object.assign({}, part, {
       c1, mr: n, chainScored: part.chainScored !== false,
-      score: folded.score, total: folded.total, grade: folded.grade, action: folded.action,
+      score: graded.score, total: graded.total, grade: graded.grade, action: folded.action,
     });
   }
   if (kind === 'msl') {
-    const c1 = mrAtMost(n, -2);
-    const hasC9 = part.c9 === true || part.c9 === false;
-    const flags = [part.c2, part.c3, part.c4, part.c5, part.c8].concat(hasC9 ? [part.c9] : []);
-    const folded = liveMrScore({
-      structureScore: countTrue(flags),
-      structureTotal: hasC9 ? 6 : 5,
-      mr: n, direction: 'bull',
+    const c1 = mrPasses(n, 'bull');
+    const caps = mslLetterCaps({
+      creditPass: part.c2, riskPass: part.c8, riskVsStock: part.riskVsStockPct, threeXFail: part.threeXFail,
     });
-    const weighted = (c1 === true ? 2 : 0) + (part.c2 === true ? 2 : 0) + (part.c8 === true ? 2 : 0) +
-      (part.c3 === true ? 1 : 0) + (part.c5 === true ? 1 : 0) + (part.c4 === true ? 1 : 0) + (part.c9 === true ? 1 : 0);
-    const t1Pass = c1 === true && part.c2 === true && part.c8 === true && !part.oiHardReject;
+    const graded = gradeFromParts(mslParts({
+      mrPass: c1, credit: part.c2, risk: part.c8, ie: part.c3, dte: part.c4,
+      debit: part.c5, prem: part.c9, width: part.c10, be10: part.c11,
+    }), c1, caps);
+    const struct = sumGradeParts(mslParts({
+      mrPass: null, credit: part.c2, risk: part.c8, ie: part.c3, dte: part.c4,
+      debit: part.c5, prem: part.c9, width: part.c10, be10: part.c11,
+    }));
+    const folded = liveMrScore({
+      structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'bull',
+    });
+    const t1Pass = part.c2 === true && part.c8 === true && !part.oiHardReject;
     return Object.assign({}, part, {
-      c1, mr: n, chainScored: true, weighted, t1Pass,
-      score: folded.score, total: folded.total, grade: folded.grade, action: folded.action,
+      c1, mr: n, chainScored: true, weighted: graded.score, t1Pass,
+      score: graded.score, total: graded.total, grade: graded.grade, action: folded.action,
     });
   }
   return part;
@@ -2324,34 +2501,48 @@ export async function scoreTicker(ticker, env, mrRecord) {
   }
   const ccPremPct = (ccPremium && price) ? (ccPremium / price * 100) : null;
   const ccUpside = (ccStrike && price) ? ((ccStrike - price) / price * 100) : null;
-  const ccOtmOk = ccUpside !== null ? (ccUpside >= 5 && ccUpside <= 12) : null; // near a resistance level (~8–10%)
+  const ccOtmOk = ccUpside !== null ? (ccUpside >= 5 && ccUpside <= 12) : null; // app quality check: 5–12% OTM
 
   // ── Score all 4 strategies ──
-  const put_c1 = null; // IV Rank is not one of the CSP analyzer's 6 criteria
-  const put_c2 = meanRev != null ? meanRev <= -2 : null; // Laura OG (mirror of MM45 calls): −2 MR (Deeply Oversold), 4H
+  // OG rules are 2 points, app quality checks are 1. MR is an OG rule and an A-grade gate.
+  const put_c1 = null; // IV Rank is not one of the CSP criteria
+  const put_c2 = mrPasses(meanRev, 'bull'); // Laura OG: −2 MR (Deeply Oversold), 4H
   const put_c3 = !isNaN(sma200) ? price > sma200 : null;  // Price above 200 SMA (confirmed uptrend)
   const put_c4 = earningsRisk === null ? null : !earningsRisk;
-  const put_c5 = premPct !== null ? premPct > 2 : null;
-  const put_c6 = deltaOk;
+  const put_c5 = premPct !== null ? premPct > 2 : null; // app quality check
+  const put_c6 = deltaOk ? true : (bestDelta !== null ? false : null); // app quality check: 0.15–0.25
   const put_c7 = incomeDtePass(dte, bestExpiry);
-  const putStructFlags = [put_c3, put_c4, put_c5, put_c6, put_c7];
+  const put_c8 = cspBreakevenPass(bestStrike, bestPremium, sma200); // OG: breakeven ≤ daily 200 SMA
+  const putGraded = gradeFromParts(incomeParts({
+    mrPass: put_c2, sma: put_c3, breakeven: put_c8, earn: put_c4, dte: put_c7,
+    prem: put_c5, delta: put_c6, deltaQuality: true,
+  }), put_c2, []);
+  const putStruct = sumGradeParts(incomeParts({
+    mrPass: null, sma: put_c3, breakeven: put_c8, earn: put_c4, dte: put_c7,
+    prem: put_c5, delta: put_c6, deltaQuality: true,
+  }));
   const putFold = liveMrScore({
-    structureScore: countTrue(putStructFlags),
-    structureTotal: put_c4 == null ? 4 : 5,
+    structureScore: putStruct.score, structureTotal: putStruct.total,
     mr: meanRev, direction: 'bull',
   });
 
-  const cc_c1 = null; // IV Rank is not one of the CC analyzer's 6 criteria
-  const cc_c2 = meanRev != null ? meanRev >= 2 : null; // Laura OG: +2 MR (Deeply Overbought), 4H
-  const cc_c3 = !isNaN(sma200) ? price > sma200 : null;  // Price above 200 SMA (confirmed uptrend)
+  const cc_c1 = null; // IV Rank is not one of the CC criteria
+  const cc_c2 = mrPasses(meanRev, 'call'); // Laura OG: +2 MR (Deeply Overbought), 4H
+  const cc_c3 = ccStrikeSmaPass(ccStrike, sma200); // Course 202: 200 SMA at or above the strike sold
   const cc_c4 = ccEarnRisk === null ? null : !ccEarnRisk;
-  const cc_c5 = ccPremPct !== null ? ccPremPct >= 2 : null; // premium from the CALL we'd sell
-  const cc_c6 = ccOtmOk;                                    // strike 5–15% OTM (targets 8%)
+  const cc_c5 = ccPremPct !== null ? ccPremPct >= 2 : null; // app quality check
+  const cc_c6 = ccOtmOk;                                    // app quality check: 5–12% OTM
   const cc_c7 = incomeDtePass(ccDte, ccExpiry);
-  const ccStructFlags = [cc_c3, cc_c4, cc_c5, cc_c6, cc_c7];
+  const ccGraded = gradeFromParts(incomeParts({
+    mrPass: cc_c2, sma: cc_c3, breakeven: null, earn: cc_c4, dte: cc_c7,
+    prem: cc_c5, delta: cc_c6, deltaQuality: true,
+  }), cc_c2, []);
+  const ccStruct = sumGradeParts(incomeParts({
+    mrPass: null, sma: cc_c3, breakeven: null, earn: cc_c4, dte: cc_c7,
+    prem: cc_c5, delta: cc_c6, deltaQuality: true,
+  }));
   const ccFold = liveMrScore({
-    structureScore: countTrue(ccStructFlags),
-    structureTotal: cc_c4 == null ? 4 : 5,
+    structureScore: ccStruct.score, structureTotal: ccStruct.total,
     mr: meanRev, direction: 'call',
   });
 
@@ -2395,23 +2586,36 @@ export async function scoreTicker(ticker, env, mrRecord) {
   }
   const chainScored = !!(synthCh.chainScored && mslCh.chainScored);
 
-  const synthFlags = [synthCh.c3, synthCh.c4, synthCh.c7];
+  const synthGraded = gradeFromParts(synthParts({
+    mrPass: mrPasses(meanRev, 'bull'), dte: synthCh.c3, debit: synthCh.c4, spread: synthCh.c7,
+  }), mrPasses(meanRev, 'bull'), []);
+  const synthStruct = sumGradeParts(synthParts({
+    mrPass: null, dte: synthCh.c3, debit: synthCh.c4, spread: synthCh.c7,
+  }));
   const synthFold = liveMrScore({
-    structureScore: countTrue(synthFlags), structureTotal: 3, mr: meanRev, direction: 'bull',
+    structureScore: synthStruct.score, structureTotal: synthStruct.total, mr: meanRev, direction: 'bull',
   });
-  const mslHasC9 = mslCh.c9 === true || mslCh.c9 === false;
-  const mslFlags = [mslCh.c2, mslCh.c3, mslCh.c4, mslCh.c5, mslCh.c8].concat(mslHasC9 ? [mslCh.c9] : []);
+  const mslCaps = mslLetterCaps({
+    creditPass: mslCh.c2, riskPass: mslCh.c8, riskVsStock: mslCh.riskVsStockPct, threeXFail: mslCh.threeXFail,
+  });
+  const mslGraded = gradeFromParts(mslParts({
+    mrPass: mrPasses(meanRev, 'bull'), credit: mslCh.c2, risk: mslCh.c8, ie: mslCh.c3, dte: mslCh.c4,
+    debit: mslCh.c5, prem: mslCh.c9, width: mslCh.c10, be10: mslCh.c11,
+  }), mrPasses(meanRev, 'bull'), mslCaps);
+  const mslStruct = sumGradeParts(mslParts({
+    mrPass: null, credit: mslCh.c2, risk: mslCh.c8, ie: mslCh.c3, dte: mslCh.c4,
+    debit: mslCh.c5, prem: mslCh.c9, width: mslCh.c10, be10: mslCh.c11,
+  }));
   const mslFold = liveMrScore({
-    structureScore: countTrue(mslFlags),
-    structureTotal: mslHasC9 ? 6 : 5,
-    mr: meanRev, direction: 'bull',
+    structureScore: mslStruct.score, structureTotal: mslStruct.total, mr: meanRev, direction: 'bull',
   });
-  // Structure badge stays Ideal/Watch/Wait. `action` is the MR pill: ENTRY READY,
-  // WAIT FOR MR, or CONFIRM MR when no webhook/manual reading exists yet.
-  const putBadge = badgeInfo(countTrue(putStructFlags), putFold.hasMr ? (put_c4 == null ? 4 : 5) : putFold.total, true);
-  const ccBadge = badgeInfo(countTrue(ccStructFlags), ccFold.hasMr ? (cc_c4 == null ? 4 : 5) : ccFold.total, true);
-  const synthBadge = badgeInfo(countTrue(synthFlags), 3, false);
-  const mslBadge = badgeInfo(countTrue(mslFlags), mslHasC9 ? 6 : 5, false);
+  // Structure badge stays Ideal/Watch/Wait (MR excluded). `action` is the MR pill:
+  // ENTRY READY, WAIT FOR MR, or CONFIRM MR when no webhook/manual reading exists yet.
+  // The letter grade includes MR and is capped at B until MR passes.
+  const putBadge = badgeInfo(putStruct.score, putStruct.total, true);
+  const ccBadge = badgeInfo(ccStruct.score, ccStruct.total, true);
+  const synthBadge = badgeInfo(synthStruct.score, synthStruct.total, false);
+  const mslBadge = badgeInfo(mslStruct.score, mslStruct.total, false);
 
   const ccLive = !!(callChain && Array.isArray(callChain.strike) && callChain.strike.length);
   const synthLive = !!synthCh.chainScored;
@@ -2425,14 +2629,15 @@ export async function scoreTicker(ticker, env, mrRecord) {
     ccChainOk: ccLive,
     // Covered-call-specific display data (its own expiry/strike/premium from the call chain)
     ccExpiry, ccDte, ccStrike, ccPremium, ccPremPct,
-    put:   { score: putFold.score, total: putFold.total, grade: putFold.grade, badge: putBadge, action: putFold.action, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7 },
-    cc:    { score: ccFold.score, total: ccFold.total, grade: ccFold.grade, badge: ccBadge, action: ccFold.action, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
-    synth: { score: synthFold.score, total: synthFold.total, grade: synthFold.grade, badge: synthBadge, action: synthFold.action, chainScored: synthLive, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
+    put:   { score: putGraded.score, total: putGraded.total, grade: putGraded.grade, badge: putBadge, action: putFold.action, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7, c8: put_c8 },
+    cc:    { score: ccGraded.score, total: ccGraded.total, grade: ccGraded.grade, badge: ccBadge, action: ccFold.action, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
+    synth: { score: synthGraded.score, total: synthGraded.total, grade: synthGraded.grade, badge: synthBadge, action: synthFold.action, chainScored: synthLive, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
              c1: synthCh.c1, c2: synthCh.c2, c3: synthCh.c3, c4: synthCh.c4, c5: synthCh.c5, c6: synthCh.c6, c7: synthCh.c7 },
-    msl:   { score: mslFold.score, total: mslFold.total, grade: mslFold.grade, badge: mslBadge, action: mslFold.action, chainScored: mslLive, weighted: mslCh.weighted, t1Pass: mslCh.t1Pass,
+    msl:   { score: mslGraded.score, total: mslGraded.total, grade: mslGraded.grade, badge: mslBadge, action: mslFold.action, chainScored: mslLive, weighted: mslGraded.score, t1Pass: mslCh.t1Pass,
              mr: mslCh.mr, callRatio: mslCh.callRatio, netDebitPct: mslCh.netDebitPct, riskRatio: mslCh.riskRatio, riskVsStockPct: mslCh.riskVsStockPct, expiry: mslCh.expiry,
              threeXFail: mslCh.threeXFail, target3x: mslCh.target3x, move3xPct: mslCh.move3xPct,
-             c1: mslCh.c1, c2: mslCh.c2, c3: mslCh.c3, c4: mslCh.c4, c5: mslCh.c5, c6: mslCh.c6, c7: mslCh.c7, c8: mslCh.c8, c9: mslCh.c9 },
+             spreadWidthPct: mslCh.spreadWidthPct, mslBreakeven: mslCh.mslBreakeven, slBreakeven: mslCh.slBreakeven,
+             c1: mslCh.c1, c2: mslCh.c2, c3: mslCh.c3, c4: mslCh.c4, c5: mslCh.c5, c6: mslCh.c6, c7: mslCh.c7, c8: mslCh.c8, c9: mslCh.c9, c10: mslCh.c10, c11: mslCh.c11 },
   };
 
   const ccPriced = ccStrike != null || ccPremium != null || cc_c5 != null || cc_c6 != null;
@@ -2566,11 +2771,12 @@ function mrSetupResponse(token) {
 
 // Personal token first, then the shared secret. No token and no secret → 503
 // (the webhook was never configured). A token that matches neither → 403.
-async function resolveMrScope(env, presented) {
+async function resolveMrScope(env, presented, opts) {
   const token = typeof presented === 'string' ? presented.trim() : '';
+  const init = !opts || opts.init !== false;
   if (token && env && env.DB) {
     try {
-      await initDB(env.DB);
+      if (init) await initDB(env.DB);
       const user = await env.DB.prepare('SELECT id FROM users WHERE mr_token = ?').bind(token).first();
       if (user && user.id) return { scope: 'user', userId: user.id };
     } catch (e) { /* fall through to the shared secret */ }
@@ -2604,7 +2810,107 @@ function resolveMrSignal(body) {
   return { signal, mrVal };
 }
 
-async function handleMrWebhook(req, env, url) {
+// TradingView {{interval}} is minutes ("240") or a label ("4h"). Unknown intervals bucket to 1 minute
+// so a retry burst still collapses, and a later alert in the next minute is a new bar.
+export function mrIntervalMs(interval) {
+  const s = String(interval || '').trim().toLowerCase();
+  if (!s) return 0;
+  if (s === '4h' || s === '240' || s === '240m') return 4 * 3600000;
+  if (s === '1h' || s === '60' || s === '60m') return 3600000;
+  if (s === '12h') return 12 * 3600000;
+  if (s === '1d' || s === 'd' || s === '1day') return 86400000;
+  const m = s.match(/^(\d+)\s*(m|min|h|hr|d)?$/);
+  if (!m) return 0;
+  const n = Number(m[1]);
+  const u = m[2] || 'm';
+  if (u === 'h' || u === 'hr') return n * 3600000;
+  if (u === 'd') return n * 86400000;
+  return n * 60000;
+}
+
+// Bar identity for idempotent webhook writes. An explicit time/bar wins; otherwise the open
+// of the interval bucket that contains nowMs. Retries of the same bar share this key.
+export function mrBarKey(interval, nowMs, explicit) {
+  if (explicit != null && explicit !== '' && !String(explicit).includes('{{')) {
+    const n = Number(explicit);
+    if (Number.isFinite(n) && n > 1e11) return Math.floor(n);
+    if (Number.isFinite(n) && n > 1e9 && n < 1e11) return Math.floor(n * 1000);
+  }
+  const dur = mrIntervalMs(interval) || 60000;
+  const t = nowMs == null ? Date.now() : nowMs;
+  return Math.floor(t / dur) * dur;
+}
+
+function mrExplicitBar(body) {
+  if (!body) return null;
+  const raw = body.bar != null ? body.bar : (body.time != null ? body.time : body.timenow);
+  if (raw == null || raw === '' || String(raw).includes('{{')) return null;
+  return raw;
+}
+
+function sameMrDelivery(existing, barKey, mrVal, signal) {
+  if (!existing || existing.bar_key == null || barKey == null) return false;
+  if (Number(existing.bar_key) !== Number(barKey)) return false;
+  if ((existing.signal || null) !== (signal || null)) return false;
+  const a = finiteMr(existing.mr_value);
+  const b = finiteMr(mrVal);
+  if (a == null && b == null) return true;
+  return a != null && b != null && a === b;
+}
+
+function olderMrBar(existing, barKey) {
+  if (!existing || existing.bar_key == null || barKey == null) return false;
+  return Number(existing.bar_key) > Number(barKey);
+}
+
+// D1 write only. No market-data calls and no rescoring. Same ticker+interval+bar is a no-op,
+// and a stale retry of an older bar does not replace a newer one.
+async function persistMrDelivery(env, scope, ticker, resolved, interval, barKey) {
+  if (!env || !env.DB) return;
+  await initDB(env.DB);
+  if (resolved.clear) {
+    if (scope.scope === 'user') {
+      await env.DB.prepare("DELETE FROM user_mr_signals WHERE user_id = ? AND ticker = ?").bind(scope.userId, ticker).run();
+    } else {
+      await env.DB.prepare("DELETE FROM mr_signals WHERE ticker = ?").bind(ticker).run();
+    }
+    return;
+  }
+  if (scope.scope === 'user') {
+    const existing = await env.DB.prepare(
+      "SELECT signal, mr_value, bar_key, source FROM user_mr_signals WHERE user_id = ? AND ticker = ?"
+    ).bind(scope.userId, ticker).first();
+    if (sameMrDelivery(existing, barKey, resolved.mrVal, resolved.signal)) return;
+    if (olderMrBar(existing, barKey)) return;
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO user_mr_signals (user_id, ticker, signal, mr_value, interval, source, updated_at, bar_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(scope.userId, ticker, resolved.signal, resolved.mrVal, interval, 'webhook', Date.now(), barKey).run();
+  } else {
+    const existing = await env.DB.prepare(
+      "SELECT signal, mr_value, bar_key FROM mr_signals WHERE ticker = ?"
+    ).bind(ticker).first();
+    if (sameMrDelivery(existing, barKey, resolved.mrVal, resolved.signal)) return;
+    if (olderMrBar(existing, barKey)) return;
+    await env.DB.prepare(
+      "INSERT OR REPLACE INTO mr_signals (ticker, signal, mr_value, interval, updated_at, bar_key) VALUES (?, ?, ?, ?, ?, ?)"
+    ).bind(ticker, resolved.signal, resolved.mrVal, interval, Date.now(), barKey).run();
+  }
+}
+
+// Start the write now. With ctx.waitUntil the response does not wait for it.
+// Without ctx (unit tests, local) the caller awaits the same promise.
+function scheduleMrWrite(ctx, work) {
+  const pending = Promise.resolve().then(work);
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(pending.catch((err) => {
+      console.error('MR webhook write failed:', err && err.message ? err.message : err);
+    }));
+    return null;
+  }
+  return pending;
+}
+
+async function handleMrWebhook(req, env, url, ctx) {
   // GET: token-gated read. POST: TradingView posts the alert Message as JSON.
   if (req.method === 'GET') {
     const scope = await resolveMrScope(env, url.searchParams.get('token') || '');
@@ -2631,11 +2937,13 @@ async function handleMrWebhook(req, env, url) {
     return json({ signals: (rows && rows.results) || [] });
   }
 
+  // TradingView drops the webhook after ~3 seconds. Validate the token and the body,
+  // answer 200, and do the D1 write in ctx.waitUntil. Nothing here calls MarketData or rescores.
   let body = {};
   try { body = await req.json(); }
   catch (e) { return json({ error: 'body must be JSON' }, 400); }
   const presented = body.token || (url && url.searchParams.get('token')) || '';
-  const scope = await resolveMrScope(env, String(presented));
+  const scope = await resolveMrScope(env, String(presented), { init: false });
   if (scope.error) return scope.error;
 
   const resolved = resolveMrSignal(body);
@@ -2643,27 +2951,10 @@ async function handleMrWebhook(req, env, url) {
   const ticker = _normTicker(body.ticker);
   if (!ticker || !/^[A-Z0-9.\-]{1,15}$/.test(ticker)) return json({ error: 'ticker required' }, 400);
   const interval = String(body.interval || body.timeframe || '').slice(0, 16) || null;
-  await initDB(env.DB);
-
-  if (resolved.clear) {
-    if (scope.scope === 'user') {
-      await env.DB.prepare("DELETE FROM user_mr_signals WHERE user_id = ? AND ticker = ?").bind(scope.userId, ticker).run();
-    } else {
-      await env.DB.prepare("DELETE FROM mr_signals WHERE ticker = ?").bind(ticker).run();
-    }
-    return json({ ok: true, ticker, cleared: true });
-  }
-
-  const updatedAt = Date.now();
-  if (scope.scope === 'user') {
-    await env.DB.prepare(
-      "INSERT OR REPLACE INTO user_mr_signals (user_id, ticker, signal, mr_value, interval, source, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    ).bind(scope.userId, ticker, resolved.signal, resolved.mrVal, interval, 'webhook', updatedAt).run();
-  } else {
-    await env.DB.prepare(
-      "INSERT OR REPLACE INTO mr_signals (ticker, signal, mr_value, interval, updated_at) VALUES (?, ?, ?, ?, ?)"
-    ).bind(ticker, resolved.signal, resolved.mrVal, interval, updatedAt).run();
-  }
+  const barKey = mrBarKey(interval, Date.now(), mrExplicitBar(body));
+  const pending = scheduleMrWrite(ctx, () => persistMrDelivery(env, scope, ticker, resolved, interval, barKey));
+  if (pending) await pending;
+  if (resolved.clear) return json({ ok: true, ticker, cleared: true });
   return json({ ok: true, ticker, signal: resolved.signal, mr: resolved.mrVal, interval });
 }
 
@@ -2698,10 +2989,21 @@ async function handleMrUserSignals(req, env) {
   const auth = await requireAuth(req, env);
   if (auth.error) return auth.error;
   await initDB(env.DB);
-  const rows = await env.DB.prepare(
-    "SELECT ticker, signal, mr_value, interval, source, updated_at FROM user_mr_signals WHERE user_id = ? ORDER BY ticker"
-  ).bind(auth.user.id).all();
-  return json({ signals: (rows && rows.results) || [] });
+  // Same merge the dashboard uses: a manual or personal webhook row wins, and the
+  // global mr_signals feed fills any ticker this user has not overridden.
+  const map = await loadMrMap(env, auth.user.id);
+  const signals = Object.keys(map).sort().map((ticker) => {
+    const r = map[ticker];
+    return {
+      ticker,
+      signal: r.signal,
+      mr_value: r.value,
+      interval: r.interval,
+      source: r.source || 'webhook',
+      updated_at: r.updatedAt,
+    };
+  });
+  return json({ signals });
 }
 
 async function handleMrManual(req, env) {
@@ -2836,7 +3138,7 @@ export default {
       if (url.pathname === '/api/mr/token/regenerate' && request.method === 'POST') return await handleMrTokenRegenerate(request, env);
       if (url.pathname === '/api/mr/user' && request.method === 'GET') return await handleMrUserSignals(request, env);
       if (url.pathname === '/api/mr/manual' && request.method === 'POST') return await handleMrManual(request, env);
-      if (url.pathname === '/api/mr') return await handleMrWebhook(request, env, url);
+      if (url.pathname === '/api/mr') return await handleMrWebhook(request, env, url, ctx);
 
       if (url.pathname === '/' || url.pathname === '') return await handleProxy(request, env);
 
