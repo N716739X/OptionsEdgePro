@@ -373,7 +373,7 @@ test('proxy allowlist refuses SSRF and key-smuggling, and only then attaches the
     { target: 'https://api.twelvedata.com/quote/extra' },
     { mdPath: 'https://evil.example/' },
     { mdPath: 'options/chain/../../../etc' },
-    { mdPath: 'stocks/quotes/AAPL/' },
+    { mdPath: 'stocks/candles/5/AAPL/' },
     { mdPath: 'options/chain/TSLA/?token=nope' },
     { mdPath: '//evil.example/options/chain/TSLA/' },
   ];

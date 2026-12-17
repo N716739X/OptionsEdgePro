@@ -46,12 +46,18 @@ exports.handler = async function(event, context) {
   const params = { ...(event.queryStringParameters || {}) };
   const mdPath = params.path || '';
   delete params.path;
-  // Same allowlist as the Worker proxy: only option-chain reads, never an arbitrary path.
-  if (/[\\:@?#]|:\/\/|\.\./.test(mdPath) || !/^options\/(chain|expirations)\/[A-Za-z0-9.\-]{1,15}\/?$/.test(mdPath)) {
+  // Same allowlist as the Worker proxy: options chains plus stock quotes, candles, and earnings.
+  const MD_PARAM_ALLOW = new Set(['side', 'expiration', 'date', 'dte', 'strike', 'range', 'from', 'to', 'strikeLimit', '52week', 'extended', 'countback', 'mode', 'maxage']);
+  const pathOk = /^options\/(chain|expirations)\/[A-Za-z0-9.\-]{1,15}\/?$/.test(mdPath)
+    || /^stocks\/quotes\/[A-Za-z0-9.\-]{1,15}\/?$/.test(mdPath)
+    || /^stocks\/candles\/(D|W|M|H|1D|1W|1M)\/[A-Za-z0-9.\-]{1,15}\/?$/.test(mdPath)
+    || /^stocks\/earnings\/[A-Za-z0-9.\-]{1,15}\/?$/.test(mdPath);
+  if (/[\\:@?#]|:\/\/|\.\./.test(mdPath) || !pathOk) {
     return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ s: 'error', errmsg: 'Path not allowed' }) };
   }
-  delete params.token;
-  delete params.apikey;
+  Object.keys(params).forEach((k) => {
+    if (k.toLowerCase() === 'token' || k.toLowerCase() === 'apikey' || !MD_PARAM_ALLOW.has(k)) delete params[k];
+  });
   params.token = TOKEN;
 
   const queryStr = Object.entries(params).map(([k,v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
