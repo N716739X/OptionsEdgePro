@@ -2004,6 +2004,13 @@ function showAuthPane(which) {
   if (paywall) paywall.style.display = which === 'paywall' ? '' : 'none';
   if (tabs) tabs.style.display = which === 'paywall' ? 'none' : '';
 }
+// New Worker sends access:true/false from D1. A Worker that has not been
+// redeployed yet omits the field; fall back to the status it did send.
+function hasAccess(data) {
+  if (!data) return false;
+  if (typeof data.access === 'boolean') return data.access;
+  return data.status === 'active' || data.status === 'trialing';
+}
 function rememberPlanChoice() {
   try {
     localStorage.setItem('oe-tier', _selectedTier);
@@ -2059,7 +2066,7 @@ async function doLogin() {
     });
     var data = await res.json();
     if (!res.ok) { authShowError(data.error || 'Login failed.'); return; }
-    if (!data.access) { showPaywall(data); return; }
+    if (!hasAccess(data)) { showPaywall(data); return; }
     authSuccess(data);
   } catch(e) {
     authShowError('Connection error. Please try again.');
@@ -2196,7 +2203,7 @@ function authSuccess(data) {
   _authUser  = data;
   _userTier  = data.tier || 'trial';
   if (_authToken) { try { localStorage.setItem('oe_token', _authToken); } catch(e) {} }
-  if (!data.access) { showPaywall(data); return; }
+  if (!hasAccess(data)) { showPaywall(data); return; }
   document.getElementById('auth-overlay').classList.add('hidden');
   updateTrialBanner(data);
   applyTierUI();
@@ -2315,7 +2322,7 @@ async function initAuth() {
     var confirmed = null;
     for (var attempt = 0; attempt < 8; attempt++) {
       try { confirmed = await verifySession(); } catch (e) { confirmed = null; }
-      if (confirmed && confirmed.valid && confirmed.access) break;
+      if (confirmed && confirmed.valid && hasAccess(confirmed)) break;
       await new Promise(function(resolve) { setTimeout(resolve, 1000); });
     }
     window.history.replaceState({}, '', window.location.pathname);
