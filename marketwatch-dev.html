@@ -875,6 +875,9 @@ header {
 .price-bar .pb-ticker { font-size: 20px; font-weight: 900; color: var(--accent); text-shadow: 0 0 10px currentColor; }
 .price-bar .pb-price  { font-size: 24px; font-weight: 700; }
 .stat-group { display: flex; flex-direction: column; }
+.sr-level-stack { display: flex; flex-direction: column; line-height: 1.25; }
+.sr-level-sub { font-size: 11px; color: var(--text-muted); font-weight: 400; }
+.sr-strong { font-size: 10px; margin-left: 2px; opacity: 0.85; cursor: help; }
 .stat-label { font-size: 9px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
 .stat-value { font-size: 14px; font-weight: 700; }
 
@@ -4092,8 +4095,10 @@ function indicatorsFromCandles(raw) {
     atrSeries = wilderAtrSeries(h, l, c, 14).slice(-30);
   }
   var swings = (h.length === c.length && l.length === c.length) ? swingLevels(h, l, 60) : swingLevels([], [], 60);
+  var ema50 = c.length >= 50 ? emaFromCloses(c, 50) : NaN;
+  var ema100 = c.length >= 100 ? emaFromCloses(c, 100) : NaN;
   return {
-    sma200: sma200, atrSeries: atrSeries,
+    sma200: sma200, atrSeries: atrSeries, ema50: ema50, ema100: ema100, closes: c.slice(),
     support: swings.support, resistance: swings.resistance,
     supportKind: swings.supportKind, resistanceKind: swings.resistanceKind,
     highs: (h.length === c.length && l.length === c.length) ? h : [],
@@ -4122,9 +4127,10 @@ async function fetchPriceData(ticker, tf) {
   // MR is the real TradingView/manual reading, or unset.
   var pack = await Promise.all([
     fetchMarketQuote(ticker),
-    fetchDailyIndicators(ticker).catch(function(e){ if (e && e.billing) throw e; return null; })
+    fetchDailyIndicators(ticker).catch(function(e){ if (e && e.billing) throw e; return null; }),
+    loadFourHourExtendedCandlesFront(ticker).catch(function(e){ if (e && e.billing) throw e; return null; })
   ]);
-  var quoteData = pack[0], ind = pack[1];
+  var quoteData = pack[0], ind = pack[1], fourHour = pack[2];
   var meanRev = realMeanRev(ticker);
   var price    = parseFloat(quoteData.close || quoteData.price);
   var change   = parseFloat(quoteData.change);
@@ -4132,17 +4138,27 @@ async function fetchPriceData(ticker, tf) {
   var week52H  = parseFloat(quoteData.fifty_two_week && quoteData.fifty_two_week.high  ? quoteData.fifty_two_week.high  : quoteData.high);
   var week52L  = parseFloat(quoteData.fifty_two_week && quoteData.fifty_two_week.low   ? quoteData.fifty_two_week.low   : quoteData.low);
   var sma200   = (ind && isFinite(ind.sma200)) ? ind.sma200 : NaN;
-  var support = (ind && ind.support != null) ? ind.support : null;
-  var resistance = (ind && ind.resistance != null) ? ind.resistance : null;
-  var supportKind = (ind && ind.supportKind) || null;
-  var resistanceKind = (ind && ind.resistanceKind) || null;
-  if (ind && ind.highs && ind.highs.length && ind.lows && ind.lows.length && isFinite(price)) {
-    var lvl = swingLevels(ind.highs, ind.lows, 60, { price: price, week52H: week52H, week52L: week52L });
-    support = lvl.support;
-    supportKind = lvl.supportKind;
-    var ccRes = ccFixedResistance(ind.highs, ind.lows, sma200, price);
-    resistance = ccRes.resistance != null ? ccRes.resistance : lvl.resistance;
-    resistanceKind = ccRes.resistanceKind || lvl.resistanceKind;
+  var support = null, resistance = null, supportKind = null, resistanceKind = null;
+  var support2 = null, resistance2 = null, support2Kind = null, resistance2Kind = null;
+  var supportStrong = false, resistanceStrong = false, support2Strong = false, resistance2Strong = false;
+  if (isFinite(price)) {
+    var lvl = resolveLauraLevelsFront({
+      price: price,
+      fourHour: fourHour,
+      sma200: sma200,
+      ema50: ind && ind.ema50,
+      ema100: ind && ind.ema100,
+      week52H: week52H,
+      week52L: week52L,
+      dailyHighs: ind && ind.highs,
+      dailyLows: ind && ind.lows
+    });
+    support = lvl.support; resistance = lvl.resistance;
+    supportKind = lvl.supportKind; resistanceKind = lvl.resistanceKind;
+    support2 = lvl.support2; resistance2 = lvl.resistance2;
+    support2Kind = lvl.support2Kind; resistance2Kind = lvl.resistance2Kind;
+    supportStrong = !!lvl.supportStrong; resistanceStrong = !!lvl.resistanceStrong;
+    support2Strong = !!lvl.support2Strong; resistance2Strong = !!lvl.resistance2Strong;
   }
   if (!ind) {
     try {
@@ -4151,7 +4167,12 @@ async function fetchPriceData(ticker, tf) {
       sma200 = parseFloat(smaVals.length > 0 ? smaVals[0].sma : (smaData.sma || NaN));
     } catch (e) { sma200 = NaN; }
   }
-  return { price, change, changePct, week52H, week52L, meanRev, sma200, support: support, resistance: resistance, supportKind: supportKind, resistanceKind: resistanceKind };
+  return {
+    price: price, change: change, changePct: changePct, week52H: week52H, week52L: week52L, meanRev: meanRev, sma200: sma200,
+    support: support, resistance: resistance, supportKind: supportKind, resistanceKind: resistanceKind,
+    support2: support2, resistance2: resistance2, support2Kind: support2Kind, resistance2Kind: resistance2Kind,
+    supportStrong: supportStrong, resistanceStrong: resistanceStrong, support2Strong: support2Strong, resistance2Strong: resistance2Strong
+  };
 }
 
 // IV Rank derived from chain IV values (ATM IV vs chain min/max)
@@ -4680,6 +4701,390 @@ function isMrStaleFront(mrRecord, nowMs) { return isMrStale(mrRecord, nowMs); }
 function formatMrPendingCtFront(nowMs) { return formatMrPendingCt(nowMs); }
 function formatMrCandleTimeFront(mrRec) { return formatMrCandleCloseCt(mrRec); }
 /* MR_4H_SCHEDULE_SHARED_END */
+/* SUPPORT_RESISTANCE_SHARED_START */
+// Synced from support-resistance.mjs — do not edit by hand; run scripts/sync-support-resistance.mjs
+const PIVOT_WING_4H = 3;
+
+const MERGE_PCT = 0.0075;
+const TRIVIAL_PCT = 0.003;
+
+function sortCandleArrays(raw) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.c)) return null;
+  if (raw.s === 'error' || raw.s === 'no_data') return null;
+  let h = Array.isArray(raw.h) ? raw.h.map(Number) : [];
+  let l = Array.isArray(raw.l) ? raw.l.map(Number) : [];
+  let c = raw.c.map(Number);
+  let t = Array.isArray(raw.t) ? raw.t.map(Number) : null;
+  if (t && t.length === c.length && h.length === c.length && l.length === c.length) {
+    const idx = c.map((_, i) => i).sort((a, b) => t[a] - t[b]);
+    h = idx.map((i) => h[i]);
+    l = idx.map((i) => l[i]);
+    c = idx.map((i) => c[i]);
+    t = idx.map((i) => t[i]);
+  }
+  if (!c.length || h.length !== c.length || l.length !== c.length) return null;
+  return { t, h, l, c };
+}
+
+function emaFromCloses(closes, period) {
+  const p = Number(period);
+  if (!Array.isArray(closes) || closes.length < p || !Number.isFinite(p) || p < 1) return NaN;
+  const k = 2 / (p + 1);
+  let sum = 0;
+  for (let i = 0; i < p; i++) {
+    if (!Number.isFinite(closes[i])) return NaN;
+    sum += closes[i];
+  }
+  let ema = sum / p;
+  for (let i = p; i < closes.length; i++) {
+    if (!Number.isFinite(closes[i])) return NaN;
+    ema = closes[i] * k + ema * (1 - k);
+  }
+  return ema;
+}
+
+function findPivots(values, wing, mode) {
+  const wingN = Math.max(1, Number(wing) || 1);
+  const out = [];
+  if (!Array.isArray(values) || values.length < wingN * 2 + 1) return out;
+  for (let i = wingN; i < values.length - wingN; i++) {
+    const v = Number(values[i]);
+    if (!Number.isFinite(v)) continue;
+    let ok = true;
+    for (let k = 1; k <= wingN; k++) {
+      const left = Number(values[i - k]);
+      const right = Number(values[i + k]);
+      if (!Number.isFinite(left) || !Number.isFinite(right)) {
+        ok = false;
+        break;
+      }
+      if (mode === 'low') {
+        if (!(v < left && v < right)) ok = false;
+      } else if (!(v > left && v > right)) ok = false;
+    }
+    if (ok) out.push({ idx: i, value: v });
+  }
+  return out;
+}
+
+function oneHourBarToFourHourCloseMs(barCloseMs) {
+  const p = nyDateParts(barCloseMs);
+  const h = p.h;
+  let closeHour = MR_4H_CLOSES_ET[MR_4H_CLOSES_ET.length - 1];
+  if (h > 4 && h <= 8) closeHour = 8;
+  else if (h > 8 && h <= 12) closeHour = 12;
+  else if (h > 12 && h <= 16) closeHour = 16;
+  else if (h > 16 && h <= 20) closeHour = 20;
+  else {
+    // Overnight / pre-04:00 → 08:00 ET same calendar day (extended-hours session)
+    closeHour = 8;
+  }
+  return nyLocalToUtcMs(p.y, p.m, p.d, closeHour, 0);
+}
+
+function aggregate1hTo4h(candles) {
+  const sorted = sortCandleArrays(candles);
+  if (!sorted) return null;
+  const { t, h, l, c } = sorted;
+  const buckets = new Map();
+  for (let i = 0; i < c.length; i++) {
+    const openMs = t && Number.isFinite(t[i]) ? Number(t[i]) * (t[i] > 1e12 ? 1 : 1000) : null;
+    const closeMs = openMs != null ? openMs + 3600000 : null;
+    if (closeMs == null) continue;
+    const bucketKey = oneHourBarToFourHourCloseMs(closeMs);
+    let b = buckets.get(bucketKey);
+    if (!b) {
+      b = { closeMs: bucketKey, open: c[i], high: h[i], low: l[i], close: c[i] };
+      buckets.set(bucketKey, b);
+    } else {
+      b.high = Math.max(b.high, h[i]);
+      b.low = Math.min(b.low, l[i]);
+      b.close = c[i];
+    }
+  }
+  const keys = [...buckets.keys()].sort((a, b) => a - b);
+  return {
+    t: keys.map((k) => Math.floor(k / 1000)),
+    h: keys.map((k) => buckets.get(k).high),
+    l: keys.map((k) => buckets.get(k).low),
+    c: keys.map((k) => buckets.get(k).close),
+  };
+}
+
+function addCandidate(list, level, label, price) {
+  const v = Number(level);
+  if (!Number.isFinite(v) || !Number.isFinite(price)) return;
+  if (Math.abs(v - price) / price < TRIVIAL_PCT) return;
+  list.push({ level: v, sources: [label] });
+}
+
+function mergeCandidateList(candidates) {
+  if (!candidates.length) return [];
+  const sorted = candidates.slice().sort((a, b) => a.level - b.level);
+  const merged = [];
+  for (const cand of sorted) {
+    let placed = false;
+    for (const zone of merged) {
+      const mid = zone.level;
+      if (Math.abs(cand.level - mid) / mid <= MERGE_PCT) {
+        zone._levels = zone._levels || [zone.level];
+        zone._levels.push(cand.level);
+        zone.level = zone._levels.reduce((a, b) => a + b, 0) / zone._levels.length;
+        zone.sources.push(...cand.sources);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      merged.push({
+        level: cand.level,
+        _levels: [cand.level],
+        sources: cand.sources.slice(),
+        strong: false,
+      });
+    }
+  }
+  for (const zone of merged) {
+    const uniq = [...new Set(zone.sources)];
+    zone.strong = uniq.length >= 2;
+    zone.label = uniq.join(' + ');
+  }
+  return merged;
+}
+
+function pickNearestBelow(price, zones) {
+  const below = zones.filter((z) => z.level < price).sort((a, b) => b.level - a.level);
+  return below;
+}
+
+function pickNearestAbove(price, zones) {
+  const above = zones.filter((z) => z.level > price).sort((a, b) => a.level - b.level);
+  return above;
+}
+
+function zoneToFields(zone) {
+  if (!zone) {
+    return { level: null, kind: null, strong: false };
+  }
+  return { level: zone.level, kind: zone.label, strong: !!zone.strong };
+}
+
+function flipSupportResistanceCandidates(lows, highs, closes) {
+  const supports = [];
+  const resistances = [];
+  if (!closes || !closes.length) return { supports, resistances };
+  const hiPivots = findPivots(highs, PIVOT_WING_4H, 'high');
+  const loPivots = findPivots(lows, PIVOT_WING_4H, 'low');
+  for (const piv of hiPivots) {
+    let broke = false;
+    for (let j = piv.idx + 1; j < closes.length; j++) {
+      if (Number(closes[j]) > piv.value) {
+        broke = true;
+        break;
+      }
+    }
+    if (broke) supports.push({ level: piv.value, sources: ['old resistance'] });
+  }
+  for (const piv of loPivots) {
+    let broke = false;
+    for (let j = piv.idx + 1; j < closes.length; j++) {
+      if (Number(closes[j]) < piv.value) {
+        broke = true;
+        break;
+      }
+    }
+    if (broke) resistances.push({ level: piv.value, sources: ['old support'] });
+  }
+  return { supports, resistances };
+}
+
+function lauraSupportResistance(opts) {
+  const empty = {
+    support: null,
+    resistance: null,
+    supportKind: null,
+    resistanceKind: null,
+    support2: null,
+    resistance2: null,
+    support2Kind: null,
+    resistance2Kind: null,
+    supportStrong: false,
+    resistanceStrong: false,
+    support2Strong: false,
+    resistance2Strong: false,
+    source: 'none',
+  };
+  const price = Number(opts && opts.price);
+  if (!Number.isFinite(price)) return empty;
+
+  if (!opts || !opts.useFourHour || !opts.h4 || !opts.l4) return { ...empty, source: 'daily-fallback' };
+
+  const h4 = opts.h4;
+  const l4 = opts.l4;
+  const c4 = opts.c4 && opts.c4.length === h4.length ? opts.c4 : h4.map((_, i) => (h4[i] + l4[i]) / 2);
+
+  const supportCands = [];
+  const resistCands = [];
+
+  for (const piv of findPivots(l4, PIVOT_WING_4H, 'low')) {
+    addCandidate(supportCands, piv.value, '4h swing low', price);
+  }
+  for (const piv of findPivots(h4, PIVOT_WING_4H, 'high')) {
+    addCandidate(resistCands, piv.value, '4h swing high', price);
+  }
+
+  const flips = flipSupportResistanceCandidates(l4, h4, c4);
+  for (const s of flips.supports) addCandidate(supportCands, s.level, 'old resistance', price);
+  for (const r of flips.resistances) addCandidate(resistCands, r.level, 'old support', price);
+
+  addCandidate(supportCands, opts.sma200, '200 SMA', price);
+  addCandidate(resistCands, opts.sma200, '200 SMA', price);
+  addCandidate(supportCands, opts.ema50, '50 EMA', price);
+  addCandidate(resistCands, opts.ema50, '50 EMA', price);
+  addCandidate(supportCands, opts.ema100, '100 EMA', price);
+  addCandidate(resistCands, opts.ema100, '100 EMA', price);
+
+  const week52L = opts.week52L != null ? Number(opts.week52L) : null;
+  const week52H = opts.week52H != null ? Number(opts.week52H) : null;
+  if (Number.isFinite(week52L) && week52L < price) addCandidate(supportCands, week52L, '52-week low', price);
+  if (Number.isFinite(week52H) && week52H > price) addCandidate(resistCands, week52H, '52-week high', price);
+
+  const supZones = mergeCandidateList(supportCands);
+  const resZones = mergeCandidateList(resistCands);
+
+  const supBelow = pickNearestBelow(price, supZones);
+  const resAbove = pickNearestAbove(price, resZones);
+
+  const s1 = zoneToFields(supBelow[0]);
+  const s2 = zoneToFields(supBelow[1]);
+  const r1 = zoneToFields(resAbove[0]);
+  const r2 = zoneToFields(resAbove[1]);
+
+  return {
+    support: s1.level,
+    supportKind: s1.kind,
+    supportStrong: s1.strong,
+    support2: s2.level,
+    support2Kind: s2.kind,
+    support2Strong: s2.strong,
+    resistance: r1.level,
+    resistanceKind: r1.kind,
+    resistanceStrong: r1.strong,
+    resistance2: r2.level,
+    resistance2Kind: r2.kind,
+    resistance2Strong: r2.strong,
+    source: '4h-extended',
+  };
+}
+
+function resolveLauraLevels({
+  price,
+  fourHour,
+  sma200,
+  ema50,
+  ema100,
+  week52H,
+  week52L,
+  dailyHighs,
+  dailyLows,
+  swingLevelsFn,
+  ccFixedResistanceFn,
+}) {
+  if (fourHour && fourHour.h && fourHour.h.length) {
+    const laura = lauraSupportResistance({
+      price,
+      h4: fourHour.h,
+      l4: fourHour.l,
+      c4: fourHour.c,
+      sma200,
+      ema50,
+      ema100,
+      week52H,
+      week52L,
+      useFourHour: true,
+    });
+    if (laura.support != null || laura.resistance != null) {
+      return { ...laura, fourHourVia: fourHour.via || '4H' };
+    }
+  }
+  if (dailyHighs && dailyLows && swingLevelsFn && ccFixedResistanceFn) {
+    return applyDailySupportResistanceFallback({
+      price,
+      highs: dailyHighs,
+      lows: dailyLows,
+      sma200,
+      week52H,
+      week52L,
+      swingLevelsFn,
+      ccFixedResistanceFn,
+    });
+  }
+  return lauraSupportResistance({ price, useFourHour: false });
+}
+
+function applyDailySupportResistanceFallback({
+  price,
+  highs,
+  lows,
+  sma200,
+  week52H,
+  week52L,
+  swingLevelsFn,
+  ccFixedResistanceFn,
+}) {
+  const adj = swingLevelsFn(highs, lows, 60, { price, week52H, week52L });
+  const ccRes = ccFixedResistanceFn(highs, lows, sma200, price);
+  return {
+    support: adj.support,
+    supportKind: adj.supportKind,
+    support2: null,
+    support2Kind: null,
+    supportStrong: false,
+    support2Strong: false,
+    resistance: ccRes.resistance != null ? ccRes.resistance : adj.resistance,
+    resistanceKind: ccRes.resistanceKind || adj.resistanceKind,
+    resistance2: null,
+    resistance2Kind: null,
+    resistanceStrong: false,
+    resistance2Strong: false,
+    source: 'daily-fallback',
+  };
+}
+const FOUR_H_CANDLE_COUNTBACK = 300;
+async function loadFourHourExtendedCandlesFront(ticker) {
+  var sym = String(ticker || '').toUpperCase();
+  try {
+    var raw = await fetchMD('stocks/candles/4H/' + sym + '/', { extended: 'true', countback: String(FOUR_H_CANDLE_COUNTBACK) }, { soft: true });
+    var sorted = sortCandleArrays(raw);
+    if (sorted && sorted.c.length >= PIVOT_WING_4H * 2 + 5) {
+      return { h: sorted.h, l: sorted.l, c: sorted.c, t: sorted.t, via: '4H' };
+    }
+  } catch (e) { if (e && e.billing) throw e; }
+  try {
+    var raw1 = await fetchMD('stocks/candles/1H/' + sym + '/', { extended: 'true', countback: '1200' }, { soft: true });
+    var agg = aggregate1hTo4h(raw1);
+    if (agg && agg.c.length >= PIVOT_WING_4H * 2 + 5) {
+      return { h: agg.h, l: agg.l, c: agg.c, t: agg.t, via: '1H-agg' };
+    }
+  } catch (e2) { if (e2 && e2.billing) throw e2; }
+  return null;
+}
+function resolveLauraLevelsFront(opts) {
+  return resolveLauraLevels({
+    price: opts.price,
+    fourHour: opts.fourHour,
+    sma200: opts.sma200,
+    ema50: opts.ema50,
+    ema100: opts.ema100,
+    week52H: opts.week52H,
+    week52L: opts.week52L,
+    dailyHighs: opts.dailyHighs,
+    dailyLows: opts.dailyLows,
+    swingLevelsFn: swingLevels,
+    ccFixedResistanceFn: ccFixedResistance,
+  });
+}
+/* SUPPORT_RESISTANCE_SHARED_END */
 function ccUpDayPassFront(change) {
   if (change == null || change === '') return null;
   var c = Number(change);
@@ -6294,6 +6699,8 @@ async function fetchTickerData(ticker) {
     d.put_c1 = put_c1; d.put_c2 = put_c2; d.put_c3 = put_c3;
     d.put_c4 = put_c4; d.put_c5 = put_c5; d.put_c6 = put_c6; d.put_c7 = put_c7; d.put_c8 = put_c8;
     d.support = pd.support; d.resistance = pd.resistance; d.supportKind = pd.supportKind; d.resistanceKind = pd.resistanceKind;
+    d.support2 = pd.support2; d.resistance2 = pd.resistance2; d.support2Kind = pd.support2Kind; d.resistance2Kind = pd.resistance2Kind;
+    d.supportStrong = pd.supportStrong; d.resistanceStrong = pd.resistanceStrong; d.support2Strong = pd.support2Strong; d.resistance2Strong = pd.resistance2Strong;
     d.cc_c1  = cc_c1;  d.cc_c2  = cc_c2;  d.cc_c3  = cc_c3;
     d.cc_c4  = cc_c4;  d.cc_c5  = cc_c5;  d.cc_c6  = cc_c6;  d.cc_c7 = cc_c7;
     d.synth_c1 = synth_c1; d.synth_c2 = synth_c2; d.synth_c3 = synth_c3;
@@ -6650,6 +7057,14 @@ function applyServerScores(s) {
     resistance:  s.resistance != null ? s.resistance : null,
     supportKind: s.supportKind || null,
     resistanceKind: s.resistanceKind || null,
+    support2: s.support2 != null ? s.support2 : null,
+    resistance2: s.resistance2 != null ? s.resistance2 : null,
+    support2Kind: s.support2Kind || null,
+    resistance2Kind: s.resistance2Kind || null,
+    supportStrong: !!s.supportStrong,
+    resistanceStrong: !!s.resistanceStrong,
+    support2Strong: !!s.support2Strong,
+    resistance2Strong: !!s.resistance2Strong,
     ccPerfection: s.ccPerfection === true,
     ivRank:      s.ivRank,
     ivRankSource: (s.synth && s.synth.ivRankSource) || s.ivRankSource || 'proxy',
@@ -6812,6 +7227,18 @@ function refreshDashboard(forceRefresh) {
 // ═══════════════════════════════════════════════════════
 // ANALYZER SHARED HELPERS
 // ═══════════════════════════════════════════════════════
+function srStrongStar(strong, kind) {
+  if (!strong) return '';
+  var tip = 'Confluence zone: ' + (kind || 'multiple sources');
+  return '<span class="sr-strong" title="' + tip.replace(/"/g, '&quot;') + '">★</span>';
+}
+function srLevelValueHtml(level, kind, strong, level2, kind2, strong2) {
+  if (level == null) return '—';
+  var line1 = '<span' + (strong ? ' style="font-weight:600"' : '') + '>' + fmtDollar(level) + ' · ' + (kind || 'level') + srStrongStar(strong, kind) + '</span>';
+  if (level2 == null) return '<span class="sr-level-stack">' + line1 + '</span>';
+  var line2 = '<span class="sr-level-sub"' + (strong2 ? ' style="font-weight:600"' : '') + '>' + fmtDollar(level2) + ' · ' + (kind2 || 'level') + srStrongStar(strong2, kind2) + '</span>';
+  return '<span class="sr-level-stack">' + line1 + line2 + '</span>';
+}
 function priceBarHtml(ticker, pd, tfLabel) {
   var chgColor = pd.change >= 0 ? 'up' : 'down';
   var chgSign  = pd.change >= 0 ? '+' : '';
@@ -6824,9 +7251,9 @@ function priceBarHtml(ticker, pd, tfLabel) {
     '<div class="stat-group"><span class="stat-label">200 SMA</span>' +
       '<span class="stat-value">' + fmtDollar(pd.sma200) + '</span></div>' +
     '<div class="stat-group"><span class="stat-label">Support</span>' +
-      '<span class="stat-value">' + (pd.support != null ? fmtDollar(pd.support) : '—') + '</span></div>' +
+      '<span class="stat-value">' + srLevelValueHtml(pd.support, pd.supportKind, pd.supportStrong, pd.support2, pd.support2Kind, pd.support2Strong) + '</span></div>' +
     '<div class="stat-group"><span class="stat-label">Resistance</span>' +
-      '<span class="stat-value">' + (pd.resistance != null ? fmtDollar(pd.resistance) : '—') + '</span></div>' +
+      '<span class="stat-value">' + srLevelValueHtml(pd.resistance, pd.resistanceKind, pd.resistanceStrong, pd.resistance2, pd.resistance2Kind, pd.resistance2Strong) + '</span></div>' +
   '</div>';
 }
 

@@ -50,7 +50,7 @@ exports.handler = async function(event, context) {
   const MD_PARAM_ALLOW = new Set(['side', 'expiration', 'date', 'dte', 'strike', 'range', 'from', 'to', 'strikeLimit', '52week', 'extended', 'countback', 'mode', 'maxage']);
   const pathOk = /^options\/(chain|expirations)\/[A-Za-z0-9.\-]{1,15}\/?$/.test(mdPath)
     || /^stocks\/quotes\/[A-Za-z0-9.\-]{1,15}\/?$/.test(mdPath)
-    || /^stocks\/candles\/(D|W|M|H|1D|1W|1M)\/[A-Za-z0-9.\-]{1,15}\/?$/.test(mdPath)
+    || /^stocks\/candles\/(D|W|M|H|1D|1W|1M|1H|4H|\d+H)\/[A-Za-z0-9.\-]{1,15}\/?$/.test(mdPath)
     || /^stocks\/earnings\/[A-Za-z0-9.\-]{1,15}\/?$/.test(mdPath);
   if (/[\\:@?#]|:\/\/|\.\./.test(mdPath) || !pathOk) {
     return { statusCode: 400, headers: corsHeaders, body: JSON.stringify({ s: 'error', errmsg: 'Path not allowed' }) };

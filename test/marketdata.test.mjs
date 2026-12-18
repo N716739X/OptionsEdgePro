@@ -331,7 +331,7 @@ test('proxy allowlist admits quotes, candles, and earnings and drops unknown par
   assert.equal(candleUrl.searchParams.get('countback'), '260');
   assert.equal(candleUrl.searchParams.get('maxage'), '1h');
 
-  for (const resolution of ['W', 'M', 'H', '1D', '1W', '1M']) {
+  for (const resolution of ['W', 'M', 'H', '1D', '1W', '1M', '1H', '4H']) {
     const built = buildUpstreamUrl({
       mdPath: 'stocks/candles/' + resolution + '/msft',
       searchParams: new URLSearchParams(),
