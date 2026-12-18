@@ -1729,6 +1729,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 .quick-start ol { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.45; }
 .quick-start li { margin: 3px 0; }
 .quick-start .qs-legend { margin-top: 8px; font-size: 12px; color: var(--text-muted); line-height: 1.4; }
+.quick-start .qs-legend strong[data-gloss] { cursor: pointer; color: var(--accent); }
 .qs-x {
   position: absolute; top: 6px; right: 8px;
   background: transparent; border: none; color: var(--text-muted);
@@ -1934,7 +1935,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <li><strong>Analyzer setup.</strong> Strikes and expiry are filled in. Use Grade Mine or Roll / Adjust when you already hold the legs.</li>
     <li><strong>Live MR.</strong> A TradingView webhook or a manual reading scores the MR pill (2 points). <strong>ENTRY READY</strong> when the structure badge is Ideal and MR passes (−2 to buy, +2 to sell calls). <strong>WAIT FOR MR</strong> when the structure is Ideal but MR has not reached that line. With no reading the badge stays <strong>CONFIRM MR</strong>. The letter is capped at <strong>B</strong> until MR passes, so Ideal + B + WAIT FOR MR means the structure is ready and the entry is not. Ideal/Watch/Wait is the structure only. Cutoffs: A≥85, B≥70, C≥55, D≥40. Every pill is a Laura OG rule (2 points).</li>
   </ol>
-  <div class="qs-legend">Tap a label to read it: <strong>MR</strong> mean reversion · <strong>IVR</strong> IV rank · <strong>I/E</strong> intrinsic/extrinsic · <strong>DTE</strong> days to expiry · <strong>3×</strong> reward test (strike + 3× net debit).</div>
+  <div class="qs-legend">Tap a label to read it: <strong>MR</strong> mean reversion · <strong>IVR</strong> IV rank · <strong>I/E</strong> intrinsic/extrinsic · <strong>DTE</strong> days to expiry · <strong>3×</strong> reward test (strike + 3× net debit) · <strong>PERFECTION</strong> covered-call bonus.</div>
 </div>
 
 <!-- ═══ DASHBOARD PANEL ═══ -->
@@ -3320,6 +3321,10 @@ function fmt(n, dec) {
   if (n === null || n === undefined || isNaN(n)) return '—';
   return Number(n).toFixed(dec !== undefined ? dec : 2);
 }
+function fmtSignedPct(v, dec) {
+  if (v === null || v === undefined || isNaN(v)) return '—';
+  return (v >= 0 ? '+' : '') + fmt(v, dec !== undefined ? dec : 2) + '%';
+}
 function fmtDollar(n) {
   if (n === null || n === undefined || isNaN(n)) return '—';
   return '$' + Number(n).toFixed(2);
@@ -3817,11 +3822,15 @@ function wilderAtrSeries(highs, lows, closes, period) {
   }
   return series;
 }
-function swingLevels(highs, lows, window) {
+function swingLevels(highs, lows, window, opts) {
   window = window || 60;
+  opts = opts || {};
   var n = Math.min(highs && highs.length || 0, lows && lows.length || 0);
   var empty = { support: null, resistance: null, supportKind: null, resistanceKind: null };
   if (!n) return empty;
+  var price = opts.price != null ? Number(opts.price) : null;
+  var week52H = opts.week52H != null ? Number(opts.week52H) : null;
+  var week52L = opts.week52L != null ? Number(opts.week52L) : null;
   var start = Math.max(0, n - window);
   var h = [], l = [];
   for (var i = start; i < n; i++) {
@@ -3830,27 +3839,52 @@ function swingLevels(highs, lows, window) {
     h.push(hv); l.push(lv);
   }
   if (!h.length) return empty;
-  var wing = 2, swingLow = null, swingHigh = null;
+  var wing = 2, swingLows = [], swingHighs = [];
   for (var p = wing; p < l.length - wing; p++) {
     var isLow = true, isHigh = true;
     for (var k = 1; k <= wing; k++) {
       if (!(l[p] < l[p - k] && l[p] < l[p + k])) isLow = false;
       if (!(h[p] > h[p - k] && h[p] > h[p + k])) isHigh = false;
     }
-    if (isLow) swingLow = l[p];
-    if (isHigh) swingHigh = h[p];
+    if (isLow) swingLows.push(l[p]);
+    if (isHigh) swingHighs.push(h[p]);
   }
   var dayLow = Infinity, dayHigh = -Infinity;
   for (var j = 0; j < l.length; j++) {
     if (l[j] < dayLow) dayLow = l[j];
     if (h[j] > dayHigh) dayHigh = h[j];
   }
-  return {
-    support: swingLow != null ? swingLow : dayLow,
-    resistance: swingHigh != null ? swingHigh : dayHigh,
-    supportKind: swingLow != null ? 'swing' : '60-day low',
-    resistanceKind: swingHigh != null ? 'swing' : '60-day high'
-  };
+  if (!isFinite(price)) {
+    var swingLow = swingLows.length ? swingLows[swingLows.length - 1] : null;
+    var swingHigh = swingHighs.length ? swingHighs[swingHighs.length - 1] : null;
+    return {
+      support: swingLow != null ? swingLow : dayLow,
+      resistance: swingHigh != null ? swingHigh : dayHigh,
+      supportKind: swingLow != null ? 'swing' : '60-day low',
+      resistanceKind: swingHigh != null ? 'swing' : '60-day high'
+    };
+  }
+  var support = null, supportKind = null;
+  for (var si = swingLows.length - 1; si >= 0; si--) {
+    if (swingLows[si] < price) { support = swingLows[si]; supportKind = 'swing'; break; }
+  }
+  if (support == null) {
+    var bestSup = null;
+    for (var j2 = 0; j2 < l.length; j2++) if (l[j2] < price && (bestSup == null || l[j2] > bestSup)) bestSup = l[j2];
+    if (bestSup != null) { support = bestSup; supportKind = '60-day low'; }
+  }
+  if (support == null && isFinite(week52L) && week52L < price) { support = week52L; supportKind = '52-week low'; }
+  var resistance = null, resistanceKind = null;
+  for (var ri = swingHighs.length - 1; ri >= 0; ri--) {
+    if (swingHighs[ri] > price) { resistance = swingHighs[ri]; resistanceKind = 'swing'; break; }
+  }
+  if (resistance == null) {
+    var bestRes = null;
+    for (var j3 = 0; j3 < h.length; j3++) if (h[j3] > price && (bestRes == null || h[j3] < bestRes)) bestRes = h[j3];
+    if (bestRes != null) { resistance = bestRes; resistanceKind = '60-day high'; }
+  }
+  if (resistance == null && isFinite(week52H) && week52H > price) { resistance = week52H; resistanceKind = '52-week high'; }
+  return { support: support, resistance: resistance, supportKind: supportKind, resistanceKind: resistanceKind };
 }
 function indicatorsFromCandles(raw) {
   if (!raw || raw.s === 'error' || raw.s === 'no_data' || !Array.isArray(raw.c)) return null;
@@ -3880,7 +3914,9 @@ function indicatorsFromCandles(raw) {
   return {
     sma200: sma200, atrSeries: atrSeries,
     support: swings.support, resistance: swings.resistance,
-    supportKind: swings.supportKind, resistanceKind: swings.resistanceKind
+    supportKind: swings.supportKind, resistanceKind: swings.resistanceKind,
+    highs: (h.length === c.length && l.length === c.length) ? h : [],
+    lows: (h.length === c.length && l.length === c.length) ? l : []
   };
 }
 async function fetchMarketQuote(ticker) {
@@ -3919,6 +3955,11 @@ async function fetchPriceData(ticker, tf) {
   var resistance = (ind && ind.resistance != null) ? ind.resistance : null;
   var supportKind = (ind && ind.supportKind) || null;
   var resistanceKind = (ind && ind.resistanceKind) || null;
+  if (ind && ind.highs && ind.highs.length && ind.lows && ind.lows.length && isFinite(price)) {
+    var lvl = swingLevels(ind.highs, ind.lows, 60, { price: price, week52H: week52H, week52L: week52L });
+    support = lvl.support; resistance = lvl.resistance;
+    supportKind = lvl.supportKind; resistanceKind = lvl.resistanceKind;
+  }
   if (!ind) {
     try {
       var smaData = await fetchTD('sma', { symbol: ticker, interval: '1day', time_period: 200, outputsize: 1 });
@@ -4192,14 +4233,16 @@ function pickCcStrike(strikes, resistance, price) {
     if (isFinite(k)) list.push({ k: k, i: i });
   }
   if (!list.length) return { idx: -1, strike: null };
-  var target = finiteLevel(resistance);
-  if (target != null) {
-    list.sort(function(a, b) { return Math.abs(a.k - target) - Math.abs(b.k - target) || a.k - b.k; });
-    return { idx: list[0].i, strike: list[0].k };
-  }
   var px = Number(price);
-  var otm = isFinite(px) ? list.filter(function(x) { return x.k >= px; }) : [];
-  var pool = otm.length ? otm.slice() : list.slice();
+  var otm = list.filter(function(x) { return !isFinite(px) || x.k > px; });
+  if (isFinite(px) && !otm.length) return { idx: -1, strike: null };
+  var pool = otm.length ? otm : list.slice();
+  var target = finiteLevel(resistance);
+  if (target != null && isFinite(px) && target <= px) target = null;
+  if (target != null) {
+    pool.sort(function(a, b) { return Math.abs(a.k - target) - Math.abs(b.k - target) || a.k - b.k; });
+    return { idx: pool[0].i, strike: pool[0].k };
+  }
   pool.sort(function(a, b) {
     var da = isFinite(px) ? Math.abs(a.k - px) : a.k;
     var db = isFinite(px) ? Math.abs(b.k - px) : b.k;
@@ -4474,7 +4517,11 @@ var GLOSSARY = {
   'I/E':   'Laura OG rule (2 points): intrinsic vs extrinsic of the deep-ITM call — pass 40–60%, ideal ~50/50.',
   'RISK':  'Laura OG rule (2 points): max risk at most about 50% of the same-strike synthetic long AND the breakeven within 10% of that synthetic.',
   '3X':    'Laura OG rule (2 points): the stock must be able to reach the call strike + 3 × net debit (example: a 240 call with a $75 debit needs 465). Above the 52-week high fails the pill and caps the letter at B.',
-  'IVR':   'IV Rank — where today\'s implied volatility sits in its own 52-week high/low (Barchart seed, or the app\'s own history once that is long enough). Low IV is the better time to buy LEAPS. "est" means this ticker has no seed yet. Not a scored pill.'
+  'IVR':   'IV Rank — where today\'s implied volatility sits in its own 52-week high/low (Barchart seed, or the app\'s own history once that is long enough). Low IV is the better time to buy LEAPS. "est" means this ticker has no seed yet. Not a scored pill.',
+  'PERFECTION': 'Bonus: the daily 200-day average is at or above your strike. Laura calls this perfection. Does not change the score.',
+  'IDEAL': 'Structure badge (Ideal): scored criteria are at least 70% pass without counting MR. Watch is 40–69%; Wait is below 40%.',
+  'WAIT FOR MR': 'Structure is Ideal but live MR has not reached the entry line (+2 to sell calls, −2 to buy). The letter stays capped at B until MR passes.',
+  'ENTRY READY': 'Structure is Ideal and live MR has passed the entry line. The setup and the timing line up for Laura\'s entry rules.'
 };
 
 var _glossEl = null;
@@ -4511,6 +4558,19 @@ function glossAttr(text) {
   if (!text) return '';
   var esc = String(text).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
   return ' data-gloss="' + esc + '" title="' + esc + '" onclick="event.stopPropagation();showGloss(this)"';
+}
+function wireQsLegend() {
+  var leg = document.querySelector('.qs-legend');
+  if (!leg) return;
+  leg.querySelectorAll('strong').forEach(function(el) {
+    var key = (el.textContent || '').trim();
+    if (key === '3×') key = '3X';
+    var tip = GLOSSARY[key];
+    if (!tip) return;
+    el.setAttribute('data-gloss', tip);
+    el.setAttribute('title', tip);
+    el.onclick = function(e) { e.stopPropagation(); showGloss(el); };
+  });
 }
 
 // Build a full rich card for a dashboard column
@@ -4643,11 +4703,15 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
   if (d.phase < 2) {
     scoreHtml = '<span class="score-text">Loading <span class="loading-dot"></span></span>';
   } else {
-    var _pills = '<span class="card-badge ' + badgeCls + '">' + badgeTxt + '</span>';
-    if (badgeMr && mrTag) _pills += '<span class="card-badge ' + mrBadgeCls + '"' + glossAttr(GLOSSARY.MR) + '>' + mrTag + '</span>';
+    var structTip = badgeTxt === 'Ideal' ? GLOSSARY.IDEAL : '';
+    var _pills = '<span class="card-badge ' + badgeCls + '"' + glossAttr(structTip) + '>' + badgeTxt + '</span>';
+    if (badgeMr && mrTag) {
+      var mrBadgeTip = mrTag === 'WAIT FOR MR' ? GLOSSARY['WAIT FOR MR'] : (mrTag === 'ENTRY READY' ? GLOSSARY['ENTRY READY'] : GLOSSARY.MR);
+      _pills += '<span class="card-badge ' + mrBadgeCls + '"' + glossAttr(mrBadgeTip) + '>' + mrTag + '</span>';
+    }
     if (badgeScore) _pills += '<span class="card-badge badge-score">' + scoreLbl + '</span>';
     var perfect = strategy === 'cc' && ((d.ccPerfection === true) || (d.ccPerfection !== false && ccKSmaPass(d.ccStrike, d.sma200) === true));
-    if (perfect) _pills += '<span class="card-badge badge-ideal"' + glossAttr('Unscored perfection flag: the daily 200 SMA is at or above the strike. It does not change the grade.') + '>Perfection</span>';
+    if (perfect) _pills += '<span class="card-badge badge-ideal"' + glossAttr(GLOSSARY.PERFECTION) + '>Perfection</span>';
     if (badgeStale) _pills += '<span class="card-badge badge-stale">Stale</span>';
     scoreHtml = '<span class="card-badges">' + _pills + '</span>';
   }
@@ -6013,8 +6077,8 @@ async function runCC(forceTicker, overrideExpiry) {
       '<strong>Covered Call</strong> — sell 1 call per 100 shares you own, at <strong>+2 MR</strong>, at the strike nearest resistance, 30–45 DTE. If assigned, shares are called away at ' + (bestStrike ? fmtDollar(bestStrike) : 'the strike') + ' and you keep the premium (effective sale ' + (calledAway ? fmtDollar(calledAway) : '—') + '). Buy back at 80–90% profit to free the shares. Never sell naked — infinite risk.' +
     '</div>';
     html += '<div class="info-box">' +
-      '<div class="info-item"><div class="info-label">Upside if Assigned</div><div class="info-val">' + (upsidePct !== null ? '+'+fmt(upsidePct,2)+'%' : '—') + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Total Return</div><div class="info-val">' + (totalRet !== null ? '+'+fmt(totalRet,2)+'%' : '—') + '</div></div>' +
+      '<div class="info-item"><div class="info-label">Upside if Assigned</div><div class="info-val">' + (upsidePct !== null ? fmtSignedPct(upsidePct, 2) : '—') + '</div></div>' +
+      '<div class="info-item"><div class="info-label">Total Return</div><div class="info-val">' + (totalRet !== null ? fmtSignedPct(totalRet, 2) : '—') + '</div></div>' +
       '<div class="info-item"><div class="info-label">Effective Sale (if Called)</div><div class="info-val">' + (calledAway ? fmtDollar(calledAway) : '—') + '</div></div>' +
       '<div class="info-item"><div class="info-label">Expiry</div><div class="info-val">' + expirySelectHtml(expirations, bestExpiry, "runCC('" + ticker + "', this.value)") + '</div></div>' +
       '<div class="info-item"><div class="info-label">DTE</div><div class="info-val">' + dte + '</div></div>' +
@@ -6280,7 +6344,7 @@ async function runCollar(forceTicker) {
       _cChip('Cap (call)', fmtDollar(cap)) +
       _cChip('Locked-in', fmtDollar(lockedIn)) +
       (lockedGain != null ? _cChip('Locked gain', (lockedGain >= 0 ? '+' : '') + '$' + fmt(lockedGain * 100, 0), lockedGain >= 0 ? 'var(--green)' : 'var(--red)') : '') +
-      _cChip('Upside to cap', '+' + fmt(upsideToCapPct, 1) + '%') +
+      _cChip('Upside to cap', fmtSignedPct(upsideToCapPct, 1)) +
     '</div>';
 
     html += '<div class="trade-summary"><h4>The Collar — 1 per 100 shares</h4><div class="trade-summary-grid">' +
@@ -8016,7 +8080,7 @@ async function runMsl(forceTicker, overrideExpiry) {
         '<span class="rank-pip" style="background:transparent">⚠</span>' +
         '<div class="badge-fail" style="' + (threeXNearMiss ? 'background:var(--yellow)' : '') + '">' + _3xIcon + '</div>' +
         '<span class="crit-label"><strong>' + _3xLead + '</strong> a 3× needs ' + (target3x != null ? fmtDollar(target3x) : '—') + (move3xPct != null ? ' (+' + fmt(move3xPct,0) + '% from here)' : '') + ' — ' + gap3xLabel + '. ' + (threeXNearMiss ? 'Close; a slightly lower entry gets you there.' : 'Enter smaller, or wait for a deeper dip.') + '</span>' +
-        '<span class="crit-val down">3× ' + (target3x != null && pd.week52H != null ? '+' + fmt(gap3xPct,0) + '% vs high' : _3xIcon) + '</span>' +
+        '<span class="crit-val down">3× ' + (target3x != null && pd.week52H != null ? fmtSignedPct(gap3xPct, 0) + ' vs high' : _3xIcon) + '</span>' +
       '</div>';
     } else if (gap3xPct !== null) {
       html += '<div class="criterion" style="border-left:3px solid var(--green)" title="Laura\'s 3X rule: for a 3× PROFIT the stock must reach strike + 3× net debit (premium = net debit). This target sits below the 52-week high, so a 3× is reachable without breaking into new-high territory — a clean setup.">' +
@@ -8414,6 +8478,7 @@ refreshDashboard = function(forceRefresh) {
 
 renderTickerStrip();
 initQuickStart();
+wireQsLegend();
 (function() {
   var allBtn = document.getElementById('dash-view-all');
   var topBtn = document.getElementById('dash-view-compact');
@@ -9205,9 +9270,9 @@ async function runCompare(forceTicker) {
         (msl.netDebit != null ? '$' + fmt(msl.netDebit, 2) + '/sh' + (msl.netDebitPct != null ? ' · ' + fmt(msl.netDebitPct, 1) + '%' : '') : '')) +
       heroCmp('Breakeven',
         (sl.breakeven != null ? fmtDollar(sl.breakeven) : '—'),
-        (sl.beAboveCur != null ? '+' + fmt(sl.beAboveCur, 1) + '% vs price' : ''),
+        (sl.beAboveCur != null ? fmtSignedPct(sl.beAboveCur, 1) + ' vs price' : ''),
         (msl.breakeven != null ? fmtDollar(msl.breakeven) : '—'),
-        (msl.breakeven != null ? '+' + fmt((msl.breakeven / pd.price - 1) * 100, 1) + '% vs price' : '')) +
+        (msl.breakeven != null ? fmtSignedPct((msl.breakeven / pd.price - 1) * 100, 1) + ' vs price' : '')) +
       heroCmp('Risk',
         (slMaxLoss != null ? '<span style="color:var(--red)">$' + fmt(slMaxLoss, 0) + '</span>' : '—'),
         (slMaxLoss != null ? '$' + fmt(slMaxLoss / 100, 2) + '/sh · to $0' : ''),

@@ -16,6 +16,7 @@ import {
   mslWidthPass,
   mrPasses,
   pickCoveredCallStrike,
+  fmtSignedPct,
   scoreMslChains,
   scoreToGrade,
   swingLevels,
@@ -113,6 +114,16 @@ test('covered-call resistance is within 3% or above, and 200 SMA vs strike is un
   assert.equal(picked.strike, 110);
   const fallback = pickCoveredCallStrike([90, 105, 140], null, 100);
   assert.equal(fallback.strike, 105);
+  const otmNearRes = pickCoveredCallStrike([445, 500, 510], 505, 497.6);
+  assert.equal(otmNearRes.strike, 500);
+  assert.equal(pickCoveredCallStrike([440, 445], 500, 497.6).strike, null);
+  assert.equal(pickCoveredCallStrike([440, 500], 446, 497.6).strike, 500);
+});
+
+test('fmtSignedPct avoids +- on negative values', () => {
+  assert.equal(fmtSignedPct(10.57, 2), '+10.57%');
+  assert.equal(fmtSignedPct(-10.57, 2), '-10.57%');
+  assert.equal(fmtSignedPct(0, 1), '+0.0%');
 });
 
 test('MSL pills are the five Laura checks, and a 3x miss caps the letter at B', () => {
@@ -183,6 +194,18 @@ test('swing levels use the latest 2-bar pivot, then the 60-day extreme', () => {
   assert.equal(flat.supportKind, '60-day low');
   assert.equal(flat.resistance, 5);
   assert.equal(flat.resistanceKind, '60-day high');
+
+  const runUpH = [430, 440, 460, 480, 500, 510, 505];
+  const runUpL = [420, 430, 450, 470, 490, 495, 490];
+  const below = swingLevels(runUpH, runUpL, 60, { price: 497.6 });
+  assert.equal(below.resistance != null && below.resistance > 497.6, true);
+  assert.equal(below.support != null && below.support < 497.6, true);
+  const cappedH = [480, 485, 490, 492, 494, 495, 493];
+  const cappedL = [470, 475, 478, 480, 482, 483, 481];
+  assert.equal(swingLevels(cappedH, cappedL, 60, { price: 497.6, week52H: 520 }).resistance, 520);
+  const ath = swingLevels([500, 505, 510], [490, 495, 498], 60, { price: 515, week52H: 530, week52L: 300 });
+  assert.equal(ath.resistance, 530);
+  assert.equal(ath.resistanceKind, '52-week high');
 });
 
 test('LEAPS selection keeps the furthest expiry whose ATM open interest clears 100', () => {

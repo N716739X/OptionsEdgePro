@@ -1182,8 +1182,8 @@ export function ccNearResistance(strike, resistance) {
   return k >= r * (1 - CC_RESIST_BAND);
 }
 
-// Nearest listed strike to resistance. With no resistance, the nearest strike at or
-// above the price (else the nearest strike). Not the old 5–12% OTM band.
+// Nearest out-of-the-money call strike to resistance (strike must be above spot).
+// With no resistance above price, the nearest OTM strike above spot.
 export function pickCoveredCallStrike(strikes, resistance, price) {
   const list = [];
   const arr = strikes || [];
@@ -1192,20 +1192,31 @@ export function pickCoveredCallStrike(strikes, resistance, price) {
     if (Number.isFinite(k)) list.push({ k, i });
   }
   if (!list.length) return { idx: -1, strike: null };
-  const target = finiteLevel(resistance);
-  if (target != null) {
-    list.sort((a, b) => Math.abs(a.k - target) - Math.abs(b.k - target) || a.k - b.k);
-    return { idx: list[0].i, strike: list[0].k };
-  }
   const px = Number(price);
-  const otm = Number.isFinite(px) ? list.filter(x => x.k >= px) : [];
-  const pool = otm.length ? otm.slice() : list.slice();
+  const otmOnly = (x) => !Number.isFinite(px) || x.k > px;
+  const otm = list.filter(otmOnly);
+  if (Number.isFinite(px) && !otm.length) return { idx: -1, strike: null };
+  const pool = otm.length ? otm : list.slice();
+  let target = finiteLevel(resistance);
+  if (target != null && Number.isFinite(px) && target <= px) target = null;
+  if (target != null) {
+    pool.sort((a, b) => Math.abs(a.k - target) - Math.abs(b.k - target) || a.k - b.k);
+    return { idx: pool[0].i, strike: pool[0].k };
+  }
   pool.sort((a, b) => {
     const da = Number.isFinite(px) ? Math.abs(a.k - px) : a.k;
     const db = Number.isFinite(px) ? Math.abs(b.k - px) : b.k;
     return da - db || a.k - b.k;
   });
   return { idx: pool[0].i, strike: pool[0].k };
+}
+
+export function fmtSignedPct(v, dec = 2) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  const d = dec !== undefined ? dec : 2;
+  const body = (Math.round(n * 10 ** d) / 10 ** d).toFixed(d);
+  return (n >= 0 ? '+' : '') + body + '%';
 }
 
 // Both sides known and true → pass. Either side false → fail. Otherwise unknown.
@@ -1803,12 +1814,15 @@ export function wilderAtrSeries(highs, lows, closes, period = 14) {
 }
 
 // Support and resistance from the last 60 daily bars. A swing is a 2-bar pivot
-// (strictly beyond both neighbors). The most recent pivot wins; if none has
-// confirmed, the 60-day low / high is the level.
-export function swingLevels(highs, lows, window = 60) {
+// (strictly beyond both neighbors). Without a spot price, the most recent pivot wins,
+// else the 60-day extreme. With spot price, support is below price and resistance above.
+export function swingLevels(highs, lows, window = 60, opts) {
   const n = Math.min(highs && highs.length || 0, lows && lows.length || 0);
   const empty = { support: null, resistance: null, supportKind: null, resistanceKind: null };
   if (!n) return empty;
+  const price = opts && opts.price != null ? Number(opts.price) : null;
+  const week52H = opts && opts.week52H != null ? Number(opts.week52H) : null;
+  const week52L = opts && opts.week52L != null ? Number(opts.week52L) : null;
   const start = Math.max(0, n - window);
   const h = [], l = [];
   for (let i = start; i < n; i++) {
@@ -1819,27 +1833,56 @@ export function swingLevels(highs, lows, window = 60) {
   }
   if (!h.length) return empty;
   const wing = 2;
-  let swingLow = null, swingHigh = null;
+  const swingLows = [], swingHighs = [];
   for (let i = wing; i < l.length - wing; i++) {
     let isLow = true, isHigh = true;
     for (let k = 1; k <= wing; k++) {
       if (!(l[i] < l[i - k] && l[i] < l[i + k])) isLow = false;
       if (!(h[i] > h[i - k] && h[i] > h[i + k])) isHigh = false;
     }
-    if (isLow) swingLow = l[i];
-    if (isHigh) swingHigh = h[i];
+    if (isLow) swingLows.push(l[i]);
+    if (isHigh) swingHighs.push(h[i]);
   }
   let dayLow = Infinity, dayHigh = -Infinity;
   for (let i = 0; i < l.length; i++) {
     if (l[i] < dayLow) dayLow = l[i];
     if (h[i] > dayHigh) dayHigh = h[i];
   }
-  return {
-    support: swingLow != null ? swingLow : dayLow,
-    resistance: swingHigh != null ? swingHigh : dayHigh,
-    supportKind: swingLow != null ? 'swing' : '60-day low',
-    resistanceKind: swingHigh != null ? 'swing' : '60-day high',
-  };
+  if (!Number.isFinite(price)) {
+    const swingLow = swingLows.length ? swingLows[swingLows.length - 1] : null;
+    const swingHigh = swingHighs.length ? swingHighs[swingHighs.length - 1] : null;
+    return {
+      support: swingLow != null ? swingLow : dayLow,
+      resistance: swingHigh != null ? swingHigh : dayHigh,
+      supportKind: swingLow != null ? 'swing' : '60-day low',
+      resistanceKind: swingHigh != null ? 'swing' : '60-day high',
+    };
+  }
+  let support = null, supportKind = null;
+  for (let i = swingLows.length - 1; i >= 0; i--) {
+    if (swingLows[i] < price) { support = swingLows[i]; supportKind = 'swing'; break; }
+  }
+  if (support == null) {
+    let best = null;
+    for (let i = 0; i < l.length; i++) if (l[i] < price && (best == null || l[i] > best)) best = l[i];
+    if (best != null) { support = best; supportKind = '60-day low'; }
+  }
+  if (support == null && Number.isFinite(week52L) && week52L < price) {
+    support = week52L; supportKind = '52-week low';
+  }
+  let resistance = null, resistanceKind = null;
+  for (let i = swingHighs.length - 1; i >= 0; i--) {
+    if (swingHighs[i] > price) { resistance = swingHighs[i]; resistanceKind = 'swing'; break; }
+  }
+  if (resistance == null) {
+    let best = null;
+    for (let i = 0; i < h.length; i++) if (h[i] > price && (best == null || h[i] < best)) best = h[i];
+    if (best != null) { resistance = best; resistanceKind = '60-day high'; }
+  }
+  if (resistance == null && Number.isFinite(week52H) && week52H > price) {
+    resistance = week52H; resistanceKind = '52-week high';
+  }
+  return { support, resistance, supportKind, resistanceKind };
 }
 
 // Both legs known: OI at least 100 and bid-ask no wider than 15% of mid.
@@ -1888,6 +1931,8 @@ export function indicatorsFromCandles(raw) {
     sma200, atrSeries,
     support: swings.support, resistance: swings.resistance,
     supportKind: swings.supportKind, resistanceKind: swings.resistanceKind,
+    highs: h.length === c.length && l.length === c.length ? h : [],
+    lows: h.length === c.length && l.length === c.length ? l : [],
   };
 }
 
@@ -1902,6 +1947,7 @@ export async function loadCandleIndicators(ticker, env, opts = {}) {
         sma200: ind.sma200, atrSeries: ind.atrSeries, source: 'marketdata',
         support: ind.support, resistance: ind.resistance,
         supportKind: ind.supportKind, resistanceKind: ind.resistanceKind,
+        highs: ind.highs, lows: ind.lows,
       };
     } catch { /* TwelveData SMA + ATR below */ }
   }
@@ -2508,10 +2554,17 @@ export async function scoreTicker(ticker, env, mrRecord) {
   const week52L = quote.week52L;
   const sma200 = candles.sma200;
   const atrSeries = candles.atrSeries || [];
-  const support = candles.support != null ? candles.support : null;
-  const resistance = candles.resistance != null ? candles.resistance : null;
-  const supportKind = candles.supportKind || null;
-  const resistanceKind = candles.resistanceKind || null;
+  let support = candles.support != null ? candles.support : null;
+  let resistance = candles.resistance != null ? candles.resistance : null;
+  let supportKind = candles.supportKind || null;
+  let resistanceKind = candles.resistanceKind || null;
+  if (candles.highs && candles.highs.length && candles.lows && candles.lows.length && Number.isFinite(price)) {
+    const adj = swingLevels(candles.highs, candles.lows, 60, { price, week52H, week52L });
+    support = adj.support;
+    resistance = adj.resistance;
+    supportKind = adj.supportKind;
+    resistanceKind = adj.resistanceKind;
+  }
 
   // Phase 2: expirations. ATR already came off the daily candles.
   const expData = await cachedFetch('https://api.marketdata.app/v1/options/expirations/' + ticker + '/?token=' + env.MD_TOKEN).catch(() => ({ expirations: [] }));
