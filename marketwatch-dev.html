@@ -7455,7 +7455,23 @@ function scoreSummaryHtml(score, total, grade) {
   '</div>';
 }
 
-function buildChainTable(chain, targetDeltaOrStrike, price, isPut, matchByStrike, showIntrinsic) {
+// Row index in a sorted chain row list for the YOUR TRADE ticket strike (exact, then nearest).
+function chainRowIdxByStrike(rows, strike) {
+  if (strike == null || isNaN(strike) || !rows || !rows.length) return -1;
+  var k = Number(strike);
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].strike != null && Math.abs(rows[i].strike - k) < 0.001) return i;
+  }
+  var bestIdx = -1, bestDiff = Infinity;
+  for (var j = 0; j < rows.length; j++) {
+    if (rows[j].strike == null) continue;
+    var diff = Math.abs(rows[j].strike - k);
+    if (diff < bestDiff) { bestDiff = diff; bestIdx = j; }
+  }
+  return bestIdx;
+}
+
+function buildChainTable(chain, targetDeltaOrStrike, price, isPut, matchByStrike, showIntrinsic, highlightStrike) {
   if (!chain || !chain.optionSymbol) return '<p style="color:var(--text-muted);font-size:12px">No chain data.</p>';
   var rows = [];
   for (var i = 0; i < chain.optionSymbol.length; i++) {
@@ -7472,19 +7488,22 @@ function buildChainTable(chain, targetDeltaOrStrike, price, isPut, matchByStrike
   }
   rows.sort(function(a, b) { return a.strike - b.strike; });
 
-  var bestIdx  = -1;
-  var bestDiff = Infinity;
-  rows.forEach(function(r, i) {
-    var d = Math.abs(r.delta || 0);
-    // When matching by strike, skip delta filter — find closest strike directly
-    if (matchByStrike) {
-      var diff = Math.abs(r.strike - targetDeltaOrStrike);
-      if (diff < bestDiff) { bestDiff = diff; bestIdx = i; }
-    } else if (d >= 0.10 && d <= 0.35) {
-      var diff = Math.abs(d - Math.abs(targetDeltaOrStrike));
-      if (diff < bestDiff) { bestDiff = diff; bestIdx = i; }
-    }
-  });
+  var ticketStrike = highlightStrike != null ? highlightStrike : (matchByStrike ? targetDeltaOrStrike : null);
+  var bestIdx = -1;
+  if (ticketStrike != null && !isNaN(ticketStrike)) {
+    bestIdx = chainRowIdxByStrike(rows, ticketStrike);
+  } else {
+    var targetDelta = Math.abs(targetDeltaOrStrike != null ? targetDeltaOrStrike : (isPut ? 0.20 : 0.20));
+    var bestDiff = Infinity;
+    rows.forEach(function(r, i) {
+      var d = Math.abs(r.delta || 0);
+      if (d >= 0.10 && d <= 0.35) {
+        var diff = Math.abs(d - targetDelta);
+        if (diff < bestDiff) { bestDiff = diff; bestIdx = i; }
+      }
+    });
+  }
+  if (bestIdx < 0 && rows.length) bestIdx = 0;
 
   var startIdx    = Math.max(0, bestIdx - 4);
   var endIdx      = Math.min(rows.length - 1, bestIdx + 4);
@@ -7820,7 +7839,7 @@ async function runPut(forceTicker, overrideExpiry) {
     html += renderGroupedSuggestions(suggWarnP, suggGoodP);
 
     html += renderChainCollapse('Put chain', bestExpiry, dte,
-      buildChainTable(chain, (bestStrike != null ? bestStrike : targetDelta), pd.price, true, bestStrike != null));
+      buildChainTable(chain, targetDelta, pd.price, true, false, false, bestStrike));
 
     // ── Position Scenarios at Expiry (CSP) ──
     if (bestStrike !== null && bestPremium !== null) {
@@ -8053,7 +8072,7 @@ async function runCC(forceTicker, overrideExpiry) {
     html += renderGroupedSuggestions(suggWarnC, suggGoodC);
 
     html += renderChainCollapse('Call chain', bestExpiry, dte,
-      buildChainTable(chain, ticketStrike, pd.price, false, true));
+      buildChainTable(chain, 0.20, pd.price, false, false, false, ticketStrike));
 
     // ── Position Scenarios at Expiry (CC) — ticket strike/premium (same as YOUR TRADE) ──
     if (ticketStrike !== null && ticketPremium !== null) {
@@ -9076,20 +9095,35 @@ function ivRankLabel(rank, source) {
 // and, when given, the user's chosen strike (◆ + highlighted row). Shared by SL Find Best & Grade Mine.
 function synthLegChainHtml(title, sub, chain, price, highlightStrike) {
   if (!chain || !chain.strike || !chain.strike.length) return '';
-  var atmIdx = -1, atmBest = Infinity, hiIdx = -1, hiBest = Infinity;
-  for (var i = 0; i < chain.strike.length; i++) {
-    var s = chain.strike[i]; if (s == null) continue;
-    var da = Math.abs(s - price); if (da < atmBest) { atmBest = da; atmIdx = i; }
-    if (highlightStrike != null) { var dh = Math.abs(s - highlightStrike); if (dh < hiBest) { hiBest = dh; hiIdx = i; } }
+  var hiIdx = -1;
+  if (highlightStrike != null && !isNaN(highlightStrike)) {
+    hiIdx = chainLegIdx(chain, highlightStrike);
+    if (hiIdx < 0) {
+      var hiBest = Infinity;
+      for (var hx = 0; hx < chain.strike.length; hx++) {
+        var hs = chain.strike[hx]; if (hs == null) continue;
+        var dh = Math.abs(hs - highlightStrike);
+        if (dh < hiBest) { hiBest = dh; hiIdx = hx; }
+      }
+    }
   }
-  var center = hiIdx >= 0 ? hiIdx : atmIdx;
+  var center = hiIdx;
+  if (center < 0) {
+    var atmBest = Infinity;
+    for (var ai = 0; ai < chain.strike.length; ai++) {
+      var as = chain.strike[ai]; if (as == null) continue;
+      var da = Math.abs(as - price);
+      if (da < atmBest) { atmBest = da; center = ai; }
+    }
+    if (center < 0) center = 0;
+  }
   var start = Math.max(0, center - 5), end = Math.min(chain.strike.length, center + 6);
   var body = '';
   for (var j = start; j < end; j++) {
-    var isHi = (j === hiIdx), isAtm = (j === atmIdx);
+    var isTicket = (hiIdx >= 0 && j === hiIdx);
     var dist = price ? (chain.strike[j] - price) / price * 100 : null;
-    body += '<tr' + (isHi ? ' class="recommended"' : '') + '>' +
-      '<td class="strike-cell">' + (isHi ? '<span class="star">◆</span>' : (isAtm ? '<span class="star">★</span>' : '')) + fmtDollar(chain.strike[j]) + '</td>' +
+    body += '<tr' + (isTicket ? ' class="recommended"' : '') + '>' +
+      '<td class="strike-cell">' + (isTicket ? '<span class="star">★</span>' : '') + fmtDollar(chain.strike[j]) + '</td>' +
       '<td>' + fmtDollar(chain.bid ? chain.bid[j] : null) + '</td>' +
       '<td>' + fmtDollar(chain.ask ? chain.ask[j] : null) + '</td>' +
       '<td><strong>' + fmtDollar(chain.mid ? chain.mid[j] : null) + '</strong></td>' +
