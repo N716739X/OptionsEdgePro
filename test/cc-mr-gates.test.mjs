@@ -112,9 +112,9 @@ test('index.html stays byte-identical to marketwatch-dev.html after CC/MR edits'
 
 test('opening the CC analyzer from a card forces the card expiry (not a fresh liquidity pick)', () => {
   const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
-  const nav = dev.slice(dev.indexOf('function navigateToAnalyzer'), dev.indexOf('// Update mini rankings'));
+  const nav = dev.slice(dev.indexOf('function runStrategyAnalyzerForTab'), dev.indexOf('function maybeAutoOpenAnalyzerTab'));
   assert.match(nav, /cardExpiryValue\(cd,\s*stratKey\)/);
-  assert.match(nav, /runCC\(ticker\)/);
+  assert.match(nav, /runCC\(tk\)/);
 });
 
 function chicagoLocalToUtcMs(y, m, d, h, mi, timeZone = 'America/Chicago') {

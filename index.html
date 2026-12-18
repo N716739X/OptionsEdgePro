@@ -2198,7 +2198,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <button type="button" class="qs-x" onclick="dismissQuickStart()" aria-label="Dismiss quick start">×</button>
   <h2>Quick start</h2>
   <ol>
-    <li><strong>Dashboard signal.</strong> Scan the four columns. All tickers shows every watchlist ticker; Top 4 shows the best four. Strategy tabs show the top 6. Tap a card, or a ticker chip — it opens the strongest setup. Tickers, TV MR setup, theme, billing, and log out are in the settings menu at the top right. Refresh and A-grade alerts stay next to it. The clock and the open/closed pill on the left are status only.</li>
+    <li><strong>Dashboard signal.</strong> Scan the four columns. All tickers shows every watchlist ticker; Top 4 shows the best four. Strategy tabs show the top 6. Opening a strategy tab loads the top-rated setup automatically; tap another card or chip to switch. Tickers, TV MR setup, theme, billing, and log out are in the settings menu at the top right. Refresh and A-grade alerts stay next to it. The clock and the open/closed pill on the left are status only.</li>
     <li><strong>Analyzer setup.</strong> Strikes and expiry are filled in — covered calls use nearby resistance (within ~10% of price) or a 5–8% OTM strike when resistance is far; YOUR TRADE stays on Wait if premium is skinny or the spread is wide. Use Grade Mine or Roll / Adjust when you already hold the legs.</li>
     <li><strong>Live MR.</strong> A TradingView webhook or a manual reading scores the MR pill (2 points). <strong>ENTRY READY</strong> when structure is strong, MR is fresh and passes (−2 for puts and long setups, +2 for covered calls), and covered-call entry gates (up day, strike OTM band) are clear. <strong>WAIT FOR MR</strong> when structure is strong but timing or freshness is not there yet. With no reading the badge stays <strong>CONFIRM MR</strong>. The <strong>Ideal</strong> structure badge matches that: grade <strong>A</strong> and <strong>ENTRY READY</strong> together — never Ideal beside WAIT FOR MR. Watch/Wait use structure pass rate when entry is not fully ready. Cutoffs: A≥85, B≥70, C≥55, D≥40. Scored pills are Laura OG core rules (2 points each); PERFECTION and Extras (not scored) are bonuses.</li>
   </ol>
@@ -3115,7 +3115,10 @@ document.querySelectorAll('.tab').forEach(function(tab) {
     // Render mini rankings when switching to an analyzer tab
     var tid = tab.dataset.tab;
     if (tid === 'put' || tid === 'cc' || tid === 'synth' || tid === 'msl') {
+      _tabAutoOpenDone[tid] = false;
+      syncStripForAnalyzerTab(tid);
       scheduleMiniRankingsRefresh();
+      maybeAutoOpenAnalyzerTab(tid);
     }
     if (tid === 'msl-adjust') { renderMslPositions(); checkMslRollStatus(false); } // show saved MSLs + refresh flags if stale
     if (tid === 'collar') { renderCollarPositions(); checkCollarStatus(false); } // show tracked collars + refresh flags if stale
@@ -10831,18 +10834,10 @@ function bestDashboardStrategy(ticker) {
 
 function stripSelect(ticker) {
   if (_stripBlockClick || _stripDidDrag) { _stripDidDrag = false; return; }
-  activeStripTicker = ticker;
-  renderTickerStrip();
-
   // Determine which analyzer tab is currently active (skip dashboard)
   var activeTab = document.querySelector('.tab.active');
   var tabId     = activeTab ? activeTab.dataset.tab : 'put';
   if (tabId === 'dashboard') tabId = bestDashboardStrategy(ticker);
-
-  // Set ticker value and run
-  var inputId = tabId + '-ticker';
-  var input   = document.getElementById(inputId);
-  if (input) input.value = ticker;
 
   // Switch to that tab if on dashboard
   if (activeTab && activeTab.dataset.tab === 'dashboard') {
@@ -10850,13 +10845,18 @@ function stripSelect(ticker) {
     return;
   }
 
-  // Run the correct analyzer — pass ticker directly
-  if (tabId === 'put')   runPut(ticker);
-  else if (tabId === 'cc')    runCC(ticker);
-  else if (tabId === 'synth') { if (typeof _synthMode !== 'undefined' && _synthMode === 'grade') synthGradePrep(ticker); else runSynth(ticker); }
-  else if (tabId === 'msl')   { if (typeof _mslMode !== 'undefined' && _mslMode === 'grade') mslGradePrep(ticker); else runMsl(ticker); }
-  else if (tabId === 'collar') runCollar(ticker);
-  else if (tabId === 'compare') runCompare(ticker);
+  if (tabId === 'collar' || tabId === 'compare') {
+    activeStripTicker = ticker;
+    var inpLegacy = document.getElementById(tabId + '-ticker');
+    if (inpLegacy) inpLegacy.value = ticker;
+    renderTickerStrip();
+    if (tabId === 'collar') runCollar(ticker);
+    else runCompare(ticker);
+    return;
+  }
+
+  _tabAutoOpenDone[tabId] = true;
+  runStrategyAnalyzerForTab(tabId, ticker, { explicit: true });
 }
 
 (function wireWatchlistStrip() {
@@ -10975,6 +10975,95 @@ function miniRankingPending(t) {
   return !d || !!d.loading || (d.phase != null && d.phase < 1);
 }
 
+function miniRankingAutoEligible(t, strategy) {
+  var d = cardData[t];
+  if (!d || d.loading) return false;
+  if (d.phase == null || d.phase < 1) return false;
+  if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale && d.phase3Failed) return false;
+  if (strategy === 'synth' && d.synthChainIncomplete && !d.synthChainStale) return false;
+  var g = gradeSnapshot(d, strategy);
+  return g.total > 0;
+}
+
+function pickTopMiniRankingTicker(strategy) {
+  var loaded = tickers.filter(function(t) { return miniRankingAutoEligible(t, strategy); });
+  loaded.sort(byGradeSort(strategy));
+  return loaded[0] || null;
+}
+
+function resolveAutoOpenTicker(opts) {
+  var explicit = opts.explicitSessionTicker || null;
+  var autoDone = !!opts.autoDoneThisVisit;
+  var top = opts.topRatedTicker || null;
+  var showing = opts.currentAnalyzerTicker || null;
+  if (explicit) {
+    if (showing === explicit) return { action: 'none', markAutoDone: true };
+    return { action: 'load', ticker: explicit, markAutoDone: true };
+  }
+  if (autoDone) return { action: 'none' };
+  if (top) return { action: 'load', ticker: top, markAutoDone: true };
+  return { action: 'wait' };
+}
+
+var _explicitAnalyzerTabTicker = {};
+var _tabAutoOpenDone = {};
+var _tabAnalyzerShowing = {};
+
+function syncStripForAnalyzerTab(tabId) {
+  if (_explicitAnalyzerTabTicker[tabId]) {
+    activeStripTicker = _explicitAnalyzerTabTicker[tabId];
+  } else if (_tabAnalyzerShowing[tabId]) {
+    activeStripTicker = _tabAnalyzerShowing[tabId];
+  } else {
+    activeStripTicker = null;
+    var inp = document.getElementById(tabId + '-ticker');
+    if (inp) inp.value = '';
+  }
+  renderTickerStrip();
+}
+
+function runStrategyAnalyzerForTab(tabId, ticker, opts) {
+  opts = opts || {};
+  var tk = (ticker || '').toUpperCase();
+  if (!tk) return;
+  var input = document.getElementById(tabId + '-ticker');
+  if (input) input.value = tk;
+  activeStripTicker = tk;
+  _tabAnalyzerShowing[tabId] = tk;
+  if (opts.explicit) _explicitAnalyzerTabTicker[tabId] = tk;
+
+  var cd = cardData[tk] || cardData[ticker];
+  if (cd) {
+    var stratKey = tabId === 'put' ? 'put' : tabId;
+    var cardExp = cardExpiryValue(cd, stratKey);
+    if (cardExp) _forcedExpiry = { ticker: tk, strategy: stratKey, expiry: cardExp };
+  }
+
+  if (tabId === 'put') runPut(tk);
+  else if (tabId === 'cc') runCC(tk);
+  else if (tabId === 'synth') { if (typeof _synthMode !== 'undefined' && _synthMode === 'grade') synthGradePrep(tk); else runSynth(tk); }
+  else if (tabId === 'msl') { if (typeof _mslMode !== 'undefined' && _mslMode === 'grade') mslGradePrep(tk); else runMsl(tk); }
+
+  renderMiniRankings(tabId, tk);
+  renderTickerStrip();
+}
+
+function maybeAutoOpenAnalyzerTab(strategy) {
+  var activeTab = document.querySelector('.tab.active');
+  if (!activeTab || activeTab.dataset.tab !== strategy) return;
+  var top = pickTopMiniRankingTicker(strategy);
+  var decision = resolveAutoOpenTicker({
+    explicitSessionTicker: _explicitAnalyzerTabTicker[strategy] || null,
+    autoDoneThisVisit: !!_tabAutoOpenDone[strategy],
+    topRatedTicker: top,
+    currentAnalyzerTicker: _tabAnalyzerShowing[strategy] || null
+  });
+  if (decision.markAutoDone) _tabAutoOpenDone[strategy] = true;
+  if (decision.action === 'load' && decision.ticker) {
+    runStrategyAnalyzerForTab(strategy, decision.ticker, { explicit: false });
+  }
+}
+
 function buildMiniLoadingCard(ticker) {
   return '<div class="col-card col-card-compact col-loading mini-rank-loading" role="status" aria-busy="true">' +
     '<div class="card-header">' +
@@ -11030,6 +11119,7 @@ function scheduleMiniRankingsRefresh() {
     _miniRankingsTimer = null;
     ['put', 'cc', 'synth', 'msl'].forEach(function(tid) {
       renderMiniRankings(tid);
+      maybeAutoOpenAnalyzerTab(tid);
     });
   }, 32);
 }
@@ -11842,45 +11932,20 @@ function navigateToAnalyzer(ticker, strategy) {
   // strategy: 'put' | 'cc' | 'leaps' | 'synth' (lowercase from col cards)
   //           or legacy 'PUT' | 'CC' from other callers
   var s = strategy.toLowerCase();
-  var tabId, inputId;
-  if (s === 'cc') {
-    tabId   = 'cc';
-    inputId = 'cc-ticker';
-  } else if (s === 'synth') {
-    tabId   = 'synth';
-    inputId = 'synth-ticker';
-  } else if (s === 'msl') {
-    tabId   = 'msl';
-    inputId = 'msl-ticker';
-  } else {
-    tabId   = 'put';
-    inputId = 'put-ticker';
-  }
+  var tabId;
+  if (s === 'cc') tabId = 'cc';
+  else if (s === 'synth') tabId = 'synth';
+  else if (s === 'msl') tabId = 'msl';
+  else tabId = 'put';
 
   // Switch tab
   document.querySelectorAll('.tab').forEach(function(t) { t.classList.remove('active'); });
   document.querySelectorAll('.panel').forEach(function(p) { p.classList.remove('active'); });
   document.querySelector('.tab[data-tab="' + tabId + '"]').classList.add('active');
   document.getElementById('panel-' + tabId).classList.add('active');
-
-  // Pre-fill ticker
-  document.getElementById(inputId).value = ticker;
-
-  var cd = cardData[(ticker || '').toUpperCase()] || cardData[ticker];
-  if (cd) {
-    var stratKey = tabId === 'put' ? 'put' : tabId;
-    var cardExp = cardExpiryValue(cd, stratKey);
-    if (cardExp) _forcedExpiry = { ticker: ticker, strategy: stratKey, expiry: cardExp };
-  }
-
-  // Auto-run analysis
-  if (tabId === 'put')   runPut(ticker);
-  else if (tabId === 'cc')    runCC(ticker);
-  else if (tabId === 'synth') runSynth(ticker);
-  else if (tabId === 'msl')   runMsl(ticker);
-
-  // Update mini rankings with this ticker highlighted
-  renderMiniRankings(tabId, ticker);
+  try { localStorage.setItem('owp-tab', tabId); } catch (e) {}
+  _tabAutoOpenDone[tabId] = true;
+  runStrategyAnalyzerForTab(tabId, ticker, { explicit: true });
 
   // Scroll to top
   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -11918,9 +11983,18 @@ function navigateToAnalyzer(ticker, strategy) {
     // fallback to dashboard
     document.querySelector('.tab[data-tab="dashboard"]').classList.add('active');
     document.getElementById('panel-dashboard').classList.add('active');
+    tab = 'dashboard';
   }
-  renderTickerStrip();
+  if (tab === 'put' || tab === 'cc' || tab === 'synth' || tab === 'msl') {
+    _tabAutoOpenDone[tab] = false;
+    syncStripForAnalyzerTab(tab);
+  } else {
+    renderTickerStrip();
+  }
   scheduleMiniRankingsRefresh();
+  if (tab === 'put' || tab === 'cc' || tab === 'synth' || tab === 'msl') {
+    maybeAutoOpenAnalyzerTab(tab);
+  }
 })();
 
 </script>
