@@ -364,22 +364,19 @@ test('proxy allowlist admits quotes, candles, and earnings and drops unknown par
   }
 });
 
-test('findBestExpiry prefers a 29-DTE 3rd-Friday monthly over a 36-DTE weekly', () => {
+test('findBestExpiry stays inside 30–45 and does not pull in a 29-DTE monthly', () => {
   const now = new Date(Date.UTC(2026, 11, 17, 15));
   // 2027-01-15 is the 3rd Friday, 29 DTE. 2027-01-22 is the 4th Friday, 36 DTE.
   const picked = findBestExpiry(['2027-01-22', '2027-01-15'], 30, 45, { now });
-  assert.equal(picked, '2027-01-15');
+  assert.equal(picked, '2027-01-22');
 
-  // Thursday settlement (28 DTE) is the same monthly and still beats the weekly.
-  assert.equal(findBestExpiry(['2027-01-22', '2027-01-14'], 30, 45, { now }), '2027-01-14');
+  // Thursday settlement (28 DTE) is outside the window too.
+  assert.equal(findBestExpiry(['2027-01-22', '2027-01-14'], 30, 45, { now }), '2027-01-22');
 
-  // The grace window is only for the standard 30–45 scan, so a 29-DTE monthly
-  // stays outside a 30–50 window and the 36-DTE weekly remains the pick.
-  assert.equal(findBestExpiry(['2027-01-22', '2027-01-15'], 30, 50, { now }), '2027-01-22');
+  // A monthly that is already inside the window still beats a weekly.
+  const later = new Date(Date.UTC(2026, 11, 16, 15));
+  // 2027-01-15 is 30 DTE on Dec 16, and 2027-01-22 is 37 DTE.
+  assert.equal(findBestExpiry(['2027-01-22', '2027-01-15'], 30, 45, { now: later }), '2027-01-15');
 
-  // Outside the 27-DTE floor, the monthly loses to the weekly inside 30–45.
-  const later = new Date(Date.UTC(2026, 11, 20, 15));
-  assert.equal(findBestExpiry(['2027-01-15', '2027-01-25'], 30, 45, { now: later }), '2027-01-25');
-
-  assert.equal(findBestExpiry(['2027-01-15'], 30, 45, { now, preferMonthly: true }), '2027-01-15');
+  assert.equal(findBestExpiry(['2027-01-15'], 30, 45, { now }), null);
 });

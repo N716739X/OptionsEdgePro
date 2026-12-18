@@ -1,18 +1,24 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
   GRADE_PTS,
   applyMrGate,
+  ccNearResistance,
   ccStrikeSmaPass,
+  chooseLeapsScan,
   cspBreakevenPass,
+  cspParts,
   gradeFromParts,
-  incomeParts,
-  mrPasses,
   mslLetterCaps,
   mslParts,
+  mslTarget3x,
   mslWidthPass,
+  mrPasses,
+  pickCoveredCallStrike,
   scoreMslChains,
   scoreToGrade,
+  swingLevels,
 } from '../worker.js';
 
 test('letter cutoffs match the dashboard: A 85, B 70, C 55, D 40', () => {
@@ -24,37 +30,48 @@ test('letter cutoffs match the dashboard: A 85, B 70, C 55, D 40', () => {
   assert.equal(scoreToGrade(39, 100), 'F');
 });
 
-test('an A is blocked when MR is unset or failing, and allowed when it passes', () => {
-  const structure = incomeParts({
-    mrPass: null, sma: true, breakeven: true, earn: true, dte: true, prem: true, delta: true, deltaQuality: true,
-  });
-  const unset = gradeFromParts(structure, null, []);
+test('four equal CSP pills map to A, B, then D, and MR still gates an A', () => {
+  assert.equal(GRADE_PTS.og, 2);
+  const full = gradeFromParts(cspParts({
+    mrPass: true, breakeven: true, earn: true, dte: true,
+  }), true, []);
+  assert.equal(full.grade, 'A');
+  assert.equal(full.score, 8);
+  assert.equal(full.total, 8);
+
+  const oneMiss = gradeFromParts(cspParts({
+    mrPass: true, breakeven: false, earn: true, dte: true,
+  }), true, []);
+  assert.equal(oneMiss.grade, 'B');
+  assert.equal(oneMiss.score / oneMiss.total, 0.75);
+
+  const twoMiss = gradeFromParts(cspParts({
+    mrPass: true, breakeven: false, earn: false, dte: true,
+  }), true, []);
+  assert.equal(twoMiss.grade, 'D');
+
+  const unset = gradeFromParts(cspParts({
+    mrPass: null, breakeven: true, earn: true, dte: true,
+  }), null, []);
   assert.equal(unset.grade, 'B');
   assert.equal(applyMrGate('A', null), 'B');
   assert.equal(applyMrGate('A', false), 'B');
 
-  const failing = gradeFromParts(incomeParts({
-    mrPass: false, sma: true, breakeven: true, earn: true, dte: true, prem: true, delta: true, deltaQuality: true,
+  const failing = gradeFromParts(cspParts({
+    mrPass: false, breakeven: true, earn: true, dte: true,
   }), false, []);
   assert.equal(failing.grade, 'B');
-  assert.notEqual(failing.grade, 'A');
-
-  const passing = gradeFromParts(incomeParts({
-    mrPass: true, sma: true, breakeven: true, earn: true, dte: true, prem: true, delta: true, deltaQuality: true,
-  }), true, []);
-  assert.equal(passing.grade, 'A');
   assert.equal(mrPasses(-2, 'bull'), true);
   assert.equal(mrPasses(-1.99, 'bull'), false);
   assert.equal(mrPasses(2, 'call'), true);
   assert.equal(mrPasses(1.99, 'call'), false);
-  assert.equal(mrPasses(-1, 'bull', -1), true);
 });
 
 test('a manual MR save moves a perfect structure from a capped B to an A, and a clear puts it back', () => {
   function putGrade(mr) {
     const mrPass = mrPasses(mr, 'bull');
-    return gradeFromParts(incomeParts({
-      mrPass, sma: true, breakeven: true, earn: true, dte: true, prem: true, delta: true, deltaQuality: true,
+    return gradeFromParts(cspParts({
+      mrPass, breakeven: true, earn: true, dte: true,
     }), mrPass, []);
   }
   const before = putGrade(null);
@@ -67,38 +84,59 @@ test('a manual MR save moves a perfect structure from a capped B to an A, and a 
   assert.equal(cleared.score, before.score);
 });
 
-test('covered-call 200 SMA passes only when the SMA is at or above the strike', () => {
-  assert.equal(ccStrikeSmaPass(100, 105), true);
-  assert.equal(ccStrikeSmaPass(100, 100), true);
-  assert.equal(ccStrikeSmaPass(110, 105), false);
-  assert.equal(ccStrikeSmaPass(null, 105), null);
-});
-
-test('CSP breakeven passes when strike minus premium is at or below the 200 SMA', () => {
+test('CSP breakeven passes against support or the 200 SMA, and price above the SMA is not a check', () => {
   assert.equal(cspBreakevenPass(100, 3, 98), true);
   assert.equal(cspBreakevenPass(100, 3, 97), true);
   assert.equal(cspBreakevenPass(100, 2, 97), false);
   assert.equal(cspBreakevenPass(100, null, 98), null);
+  // Breakeven 98 is above the SMA (90) but at support (99).
+  assert.equal(cspBreakevenPass(100, 2, 90, 99), true);
+  assert.equal(cspBreakevenPass(100, 2, 90, 97), false);
+  assert.equal(cspBreakevenPass(100, 2, null, null), null);
+
+  const src = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+  assert.equal(src.includes('price > sma200'), false);
+  assert.equal(/n >= 27 && n <= 50/.test(src), false);
 });
 
-test('quality checks weigh half an OG rule', () => {
-  assert.equal(GRADE_PTS.quality * 2, GRADE_PTS.og);
-  assert.equal(GRADE_PTS.gate, GRADE_PTS.og * 2);
-  const full = gradeFromParts(incomeParts({
-    mrPass: true, sma: true, breakeven: true, earn: true, dte: true, prem: true, delta: true, deltaQuality: true,
-  }), true, []);
-  const premMiss = gradeFromParts(incomeParts({
-    mrPass: true, sma: true, breakeven: true, earn: true, dte: true, prem: false, delta: true, deltaQuality: true,
-  }), true, []);
-  assert.equal(full.score - premMiss.score, GRADE_PTS.quality);
-  assert.equal(full.total, premMiss.total);
-  assert.equal(premMiss.grade, 'A');
+test('covered-call resistance is within 3% or above, and 200 SMA vs strike is unscored', () => {
+  assert.equal(ccNearResistance(100, 100), true);
+  assert.equal(ccNearResistance(103, 100), true);
+  assert.equal(ccNearResistance(97, 100), true);
+  assert.equal(ccNearResistance(96.9, 100), false);
+  assert.equal(ccNearResistance(null, 100), null);
+  assert.equal(ccStrikeSmaPass(100, 105), true);
+  assert.equal(ccStrikeSmaPass(100, 100), true);
+  assert.equal(ccStrikeSmaPass(110, 105), false);
+
+  const picked = pickCoveredCallStrike([90, 100, 110, 130], 108, 100);
+  assert.equal(picked.strike, 110);
+  const fallback = pickCoveredCallStrike([90, 105, 140], null, 100);
+  assert.equal(fallback.strike, 105);
 });
 
-test('MSL width scores only at 20% or less, and breakeven-within-10 is a scored OG point', () => {
+test('MSL pills are the five Laura checks, and a 3x miss caps the letter at B', () => {
   assert.equal(mslWidthPass(20, 100), true);
   assert.equal(mslWidthPass(20.01, 100), false);
-  assert.equal(mslWidthPass(30, 100), false);
+  assert.equal(mslTarget3x(240, 75), 465);
+
+  const all = gradeFromParts(mslParts({
+    mrPass: true, creditWidth: true, ie: true, riskBe: true, threeX: true,
+  }), true, []);
+  assert.equal(all.grade, 'A');
+  assert.equal(all.score, 10);
+
+  const three = gradeFromParts(mslParts({
+    mrPass: true, creditWidth: true, ie: true, riskBe: false, threeX: false,
+  }), true, []);
+  assert.equal(three.score / three.total, 0.6);
+  assert.equal(three.grade, 'C');
+
+  const capped = gradeFromParts(mslParts({
+    mrPass: true, creditWidth: true, ie: true, riskBe: true, threeX: false,
+  }), true, mslLetterCaps({ threeXFail: true }));
+  assert.equal(capped.grade, 'B');
+  assert.equal(mslLetterCaps({ threeXFail: false }).length, 0);
 
   const price = 100;
   const callChain = {
@@ -112,8 +150,9 @@ test('MSL width scores only at 20% or less, and breakeven-within-10 is a scored 
     openInterest: [400, 900],
   };
   const tight = scoreMslChains(price, -2.5, '2028-01-21', 700, callChain, putTight, 200);
+  assert.equal(tight.c2, true);
   assert.equal(tight.c10, true);
-  assert.equal(tight.c11 === true || tight.c11 === false, true);
+  assert.equal(tight.chainScored, true);
 
   const putWide = {
     strike: [70, 100],
@@ -122,16 +161,40 @@ test('MSL width scores only at 20% or less, and breakeven-within-10 is a scored 
   };
   const wide = scoreMslChains(price, -2.5, '2028-01-21', 700, callChain, putWide, 200);
   assert.equal(wide.c10, false);
-  const withWidth = gradeFromParts(mslParts({
-    mrPass: true, credit: true, risk: true, ie: true, dte: true, debit: true, prem: true, width: true, be10: true,
-  }), true, []);
-  const widthMiss = gradeFromParts(mslParts({
-    mrPass: true, credit: true, risk: true, ie: true, dte: true, debit: true, prem: true, width: false, be10: true,
-  }), true, []);
-  assert.equal(withWidth.score - widthMiss.score, GRADE_PTS.og);
+  assert.equal(wide.c2, false);
 
-  const gateFail = gradeFromParts(mslParts({
-    mrPass: true, credit: false, risk: true, ie: true, dte: true, debit: true, prem: true, width: true, be10: true,
-  }), true, mslLetterCaps({ creditPass: false, riskPass: true, riskVsStock: 40, threeXFail: false }));
-  assert.equal(gateFail.grade, 'D');
+  const short = scoreMslChains(price, -2.5, '2026-06-01', 200, callChain, putTight, 200);
+  assert.equal(short.chainScored, false);
+});
+
+test('swing levels use the latest 2-bar pivot, then the 60-day extreme', () => {
+  const highs = [10, 11, 14, 12, 11, 13, 12];
+  const lows = [8, 7, 9, 6, 8, 9, 8];
+  const levels = swingLevels(highs, lows, 60);
+  assert.equal(levels.resistance, 14);
+  assert.equal(levels.resistanceKind, 'swing');
+  assert.equal(levels.support, 6);
+  assert.equal(levels.supportKind, 'swing');
+
+  const flatH = Array(10).fill(5);
+  const flatL = Array(10).fill(3);
+  const flat = swingLevels(flatH, flatL, 60);
+  assert.equal(flat.support, 3);
+  assert.equal(flat.supportKind, '60-day low');
+  assert.equal(flat.resistance, 5);
+  assert.equal(flat.resistanceKind, '60-day high');
+});
+
+test('LEAPS selection keeps the furthest expiry whose ATM open interest clears 100', () => {
+  const scans = [
+    { expiry: '2028-01-21', dte: 700, atmOi: 40 },
+    { expiry: '2027-06-18', dte: 500, atmOi: 120 },
+    { expiry: '2027-03-19', dte: 400, atmOi: 800 },
+  ];
+  const picked = chooseLeapsScan(scans);
+  assert.equal(picked.expiry, '2027-06-18');
+  assert.equal(picked.oiPick, true);
+  const fallback = chooseLeapsScan([{ expiry: '2028-01-21', dte: 700, atmOi: 10 }]);
+  assert.equal(fallback.expiry, '2028-01-21');
+  assert.equal(fallback.oiPick, false);
 });
