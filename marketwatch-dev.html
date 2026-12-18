@@ -900,18 +900,60 @@ header {
 }
 .criteria-list { display: flex; flex-direction: column; gap: 6px; }
 .criterion {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: 28px 20px 1fr auto;
   gap: 8px;
+  align-items: center;
   padding: 7px 10px;
   background: var(--surface2);
   border-radius: 6px;
   border: 1px solid var(--border);
 }
+.crit-rank {
+  width: 28px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.crit-icon {
+  width: 20px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
 .badge-pass { width:20px;height:20px;border-radius:50%;background:var(--pass);color:#000;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:900;flex-shrink:0; }
 .badge-fail { width:20px;height:20px;border-radius:50%;background:var(--fail);color:#fff;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:900;flex-shrink:0; }
 .badge-na   { width:20px;height:20px;border-radius:50%;background:var(--surface);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:10px;color:var(--text-muted);flex-shrink:0; }
-.rank-pip { font-size:9px;background:var(--surface);border:1px solid var(--border);border-radius:3px;padding:1px 4px;color:var(--text-muted);flex-shrink:0; }
+.badge-empty {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: transparent;
+  font-size: 0;
+  line-height: 0;
+}
+.rank-pip {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 18px;
+  padding: 0 4px;
+  font-size: 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.rank-pip-info {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.1);
+  color: var(--text-muted);
+  opacity: 0.55;
+  font-size: 10px;
+  font-weight: 600;
+}
 .wt-pill { display:inline-block;font-size:12px;font-weight:700;padding:2px 6px;border-radius:4px;margin-left:6px;vertical-align:middle;letter-spacing:0.2px;cursor:pointer; }
 .wt-pill.wt-t1 { background:rgba(155,89,182,0.18);color:#bd8ddd;border:1px solid rgba(155,89,182,0.4); }
 .wt-pill.wt-t2 { background:rgba(120,120,140,0.15);color:#a0a0b0;border:1px solid rgba(120,120,140,0.3); }
@@ -946,6 +988,45 @@ header {
 .info-item .info-label { font-size:9px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:2px; }
 .info-item .info-val   { font-size:14px;font-weight:700;color:var(--accent); }
 .info-item .info-sub   { font-size:10px;color:var(--text-muted);font-weight:500;margin-top:2px;letter-spacing:0.3px; }
+
+/* Compact numbers row (YOUR TRADE ticket metrics) */
+.compact-numbers-row {
+  display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px 14px;
+  padding: 10px 12px; margin-bottom: 14px;
+  background: var(--surface2); border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.cn-cell { flex: 1 1 72px; min-width: 64px; }
+.cn-label { font-size: 9px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.45px; margin-bottom: 2px; }
+.cn-val { font-size: 13px; font-weight: 800; color: var(--accent); line-height: 1.2; }
+.cn-val.up { color: var(--green); }
+.cn-val.down { color: var(--red); }
+.cn-sub { font-size: 9px; color: var(--text-muted); margin-top: 2px; line-height: 1.3; }
+.cn-expiry { flex: 1 1 140px; margin-left: auto; display: flex; flex-direction: column; justify-content: center; align-items: flex-end; gap: 2px; }
+.cn-expiry .cn-label { text-align: right; }
+.scorecard.scorecard-tight .criteria-list { gap: 4px; }
+.scorecard.scorecard-tight .criterion { padding: 5px 10px; }
+.score-extras-divider {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  opacity: 0.72;
+}
+.score-extras-list { display: flex; flex-direction: column; gap: 4px; }
+.yt-why-extra { font-size: 12px; line-height: 1.45; margin: 0 0 8px 0; }
+.yt-why-xlbl { font-weight: 700; color: var(--text-muted); }
+details.chain-collapse { margin-bottom: 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface2); }
+details.chain-collapse summary.chain-collapse-sum {
+  cursor: pointer; padding: 10px 14px; font-size: 12px; font-weight: 700;
+  color: var(--accent); list-style: none; user-select: none;
+}
+details.chain-collapse summary.chain-collapse-sum::-webkit-details-marker { display: none; }
+details.chain-collapse .chain-collapse-body { padding: 0 8px 10px; }
 
 /* ============================================================
    Trade Summary — Premium Redesign
@@ -3655,6 +3736,39 @@ function chainTableHeading(label, expiry, dte, chain) {
   var asOf = (chain && chain._chainAsOf) ? (' <span style="font-size:11px;font-weight:500;color:var(--text-muted)">' + formatChainAsOfLabel(chain._chainAsOf) + '</span>') : '';
   return label + ' — ' + expiry + ' (' + dte + ' DTE)' + asOf;
 }
+function chainLegIdx(chain, strike) {
+  if (!chain || !chain.strike || strike == null) return -1;
+  for (var ci = 0; ci < chain.strike.length; ci++) {
+    if (chain.strike[ci] != null && Math.abs(chain.strike[ci] - strike) < 0.001) return ci;
+  }
+  return -1;
+}
+function compactNumCell(label, value, sub, cls) {
+  return '<div class="cn-cell"><div class="cn-label">' + label + '</div>' +
+    '<div class="cn-val' + (cls ? ' ' + cls : '') + '">' + value + '</div>' +
+    (sub ? '<div class="cn-sub">' + sub + '</div>' : '') + '</div>';
+}
+function renderCompactNumbersRow(cellsHtml, expirySelectHtml) {
+  return '<div class="compact-numbers-row">' + cellsHtml +
+    (expirySelectHtml ? '<div class="cn-expiry"><div class="cn-label">Expiry</div>' + expirySelectHtml + '</div>' : '') +
+  '</div>';
+}
+function renderChainCollapse(barLabel, expiry, dte, innerHtml) {
+  return '<details class="chain-collapse"><summary class="chain-collapse-sum">' +
+    barLabel + ' — ' + expiryDisplay(expiry) + ' (' + dte + ' DTE) ▸</summary>' +
+    '<div class="chain-collapse-body">' + innerHtml + '</div></details>';
+}
+function filterWatchSuggestions(lines, skip) {
+  skip = skip || {};
+  return (lines || []).filter(function(s) {
+    if (skip.mrApproaching && (s.indexOf('MR approaching') >= 0 || s.indexOf('Not oversold:') >= 0)) return false;
+    if (skip.waitUpDay && s.indexOf('Wait for an up day') >= 0) return false;
+    if (skip.strikeTooClose && s.indexOf('Strike too close') >= 0) return false;
+    if (skip.perfection && s.indexOf('Perfection flag') >= 0) return false;
+    if (skip.pushMrStale && (s.indexOf('fresh 4H') >= 0 || s.indexOf('MR pending') >= 0 || s.indexOf('stale MR') >= 0)) return false;
+    return true;
+  });
+}
 function setStatus(id, msg, type) {
   var el = document.getElementById(id);
   if (!el) return;
@@ -5823,6 +5937,13 @@ function renderYourTradeBoxHtml(trade) {
   var pillLabel = vk === 'READY' ? 'Ready' : (vk === 'SKIP' ? 'Skip' : 'Wait');
   var headline = trade.headline || 'place the trade';
   var whyBody = '';
+  if (trade.whyExtra && trade.whyExtra.length) {
+    for (var wi = 0; wi < trade.whyExtra.length; wi++) {
+      var we = trade.whyExtra[wi];
+      whyBody += '<p class="yt-why-extra"><span class="yt-why-xlbl">' + yourTradeEscHtml(we.label) + ':</span> ' +
+        (we.html || yourTradeEscHtml(we.text || '')) + '</p>';
+    }
+  }
   if (trade.wait) whyBody += '<p>' + trade.wait + '</p>';
   whyBody += '<p><strong>Order:</strong> ' + trade.order + '</p>';
   if (trade.substitutionNote) whyBody += '<p class="yt-muted">' + trade.substitutionNote + '</p>';
@@ -6061,30 +6182,30 @@ function mrConfirmRow(ticker, dir) {
     var ageStr = _mrAgo(em.updatedAt);
     var valStr = (em.value != null) ? ' (' + fmt(em.value, 1) + ')' : '';
     if (matches) {
-      return '<div class="criterion" style="border-left:3px solid var(--green)" title="Live ETH Mean-BT signal received from your TradingView alert. This replaces the manual chart check.">' +
-        '<span class="rank-pip" style="background:transparent">📡</span>' +
-        '<div class="badge-pass">✓</div>' +
-        '<span class="crit-label"><strong>Timing — ETH Mean-BT:</strong> ' + (want === 'buy' ? 'BUY' : 'SELL') + ' signal' + valStr + ' from TradingView <span style="color:var(--text-muted)">· ' + ageStr + ' · not scored</span></span>' +
-        '<span class="crit-val up">📡 ' + (want === 'buy' ? 'BUY' : 'SELL') + '</span>' +
-      '</div>';
+      return critInfoRowBadge(
+        '<strong>Timing — ETH Mean-BT:</strong> ' + (want === 'buy' ? 'BUY' : 'SELL') + ' signal' + valStr + ' from TradingView <span style="color:var(--text-muted)">· ' + ageStr + ' · not scored</span>',
+        critBadgeHtml(true),
+        '📡 ' + (want === 'buy' ? 'BUY' : 'SELL'),
+        ' style="border-left:3px solid var(--green)" title="Live ETH Mean-BT signal received from your TradingView alert. This replaces the manual chart check."'
+      );
     }
     // A signal exists but it's the opposite side or stale — show it as context, still let the user confirm manually.
     var oppLabel = em.signal === 'buy' ? 'BUY' : em.signal === 'sell' ? 'SELL' : 'NEUTRAL';
-    return '<div class="criterion" data-mrc="' + tk + '|' + dir + '" onclick="toggleMrConfirm(\'' + tk + '\',\'' + dir + '\')" style="cursor:pointer;border-left:3px solid ' + (manualOn ? 'var(--green)' : 'var(--yellow)') + '" title="Latest ETH Mean-BT from TradingView shown for context. Tap to confirm your ' + trig + ' manually.">' +
-      '<span class="rank-pip" style="background:transparent">⏱</span>' +
-      '<div class="' + (manualOn ? 'badge-pass' : 'badge-na') + '">' + (manualOn ? '✓' : '☐') + '</div>' +
-      '<span class="crit-label"><strong>Timing — your call:</strong> MR · 4H ' + trig + '. <span style="color:var(--text-muted)">Last ETH signal: ' + oppLabel + valStr + ' ' + ageStr + (fresh ? '' : ' · stale') + ' — ' + (manualOn ? '<span style="color:var(--green)">confirmed</span>' : 'tap to confirm (not scored)') + '</span></span>' +
-      '<span class="crit-val ' + (manualOn ? 'up' : '') + '">' + (manualOn ? '✓ SET' : 'tap') + '</span>' +
-    '</div>';
+    return critInfoRowBadge(
+      '<strong>Timing — your call:</strong> MR · 4H ' + trig + '. <span style="color:var(--text-muted)">Last ETH signal: ' + oppLabel + valStr + ' ' + ageStr + (fresh ? '' : ' · stale') + ' — ' + (manualOn ? '<span style="color:var(--green)">confirmed</span>' : 'tap to confirm (not scored)') + '</span>',
+      '<div class="' + (manualOn ? 'badge-pass' : 'badge-na') + '">' + (manualOn ? '✓' : '☐') + '</div>',
+      (manualOn ? '✓ SET' : 'tap'),
+      ' data-mrc="' + tk + '|' + dir + '" onclick="toggleMrConfirm(\'' + tk + '\',\'' + dir + '\')" style="cursor:pointer;border-left:3px solid ' + (manualOn ? 'var(--green)' : 'var(--yellow)') + '" title="Latest ETH Mean-BT from TradingView shown for context. Tap to confirm your ' + trig + ' manually."'
+    );
   }
   // No signal received yet — original manual confirm.
-  return '<div class="criterion" data-mrc="' + tk + '|' + dir + '" onclick="toggleMrConfirm(\'' + tk + '\',\'' + dir + '\')" style="cursor:pointer;border-left:3px solid ' + (manualOn ? 'var(--green)' : 'var(--yellow)') + '" title="Tick this when your TradingView ETH chart shows MR ' + trig + '. Set up a TradingView alert webhook (Collars/MR guide) to have this fill in automatically.">' +
-    '<span class="rank-pip" style="background:transparent">⏱</span>' +
-    '<div class="' + (manualOn ? 'badge-pass' : 'badge-na') + '">' + (manualOn ? '✓' : '☐') + '</div>' +
-    '<span class="crit-label"><strong>Timing — your call:</strong> MR · 4H ' + trig + ' confirmed on my <strong>ETH</strong> chart ' +
-      (manualOn ? '<span style="color:var(--green)">— confirmed</span>' : '<span style="color:var(--text-muted)">— tap to confirm (not scored)</span>') + '</span>' +
-    '<span class="crit-val ' + (manualOn ? 'up' : '') + '">' + (manualOn ? '✓ SET' : 'tap') + '</span>' +
-  '</div>';
+  return critInfoRowBadge(
+    '<strong>Timing — your call:</strong> MR · 4H ' + trig + ' confirmed on my <strong>ETH</strong> chart ' +
+      (manualOn ? '<span style="color:var(--green)">— confirmed</span>' : '<span style="color:var(--text-muted)">— tap to confirm (not scored)</span>'),
+    '<div class="' + (manualOn ? 'badge-pass' : 'badge-na') + '">' + (manualOn ? '✓' : '☐') + '</div>',
+    (manualOn ? '✓ SET' : 'tap'),
+    ' data-mrc="' + tk + '|' + dir + '" onclick="toggleMrConfirm(\'' + tk + '\',\'' + dir + '\')" style="cursor:pointer;border-left:3px solid ' + (manualOn ? 'var(--green)' : 'var(--yellow)') + '" title="Tick this when your TradingView ETH chart shows MR ' + trig + '. Set up a TradingView alert webhook (Collars/MR guide) to have this fill in automatically."'
+  );
 }
 function _mrAgo(ts) {
   var m = (Date.now() - ts) / 60000;
@@ -7257,29 +7378,70 @@ function priceBarHtml(ticker, pd, tfLabel) {
   '</div>';
 }
 
+function critBadgeHtml(pass, opts) {
+  opts = opts || {};
+  if (opts.emptyCircle) return '<div class="badge-na badge-empty"></div>';
+  if (opts.infoLetter) return '<div class="badge-na">i</div>';
+  if (pass === true) return '<div class="badge-pass">✓</div>';
+  if (pass === false) return '<div class="badge-fail">✗</div>';
+  return '<div class="badge-na">—</div>';
+}
+function critRankSlot(rank) {
+  if (rank != null && rank !== '') {
+    return '<span class="crit-rank"><span class="rank-pip">#' + rank + '</span></span>';
+  }
+  return '<span class="crit-rank"><span class="rank-pip rank-pip-info">—</span></span>';
+}
+function critIconSlot(badgeHtml) {
+  return '<span class="crit-icon">' + badgeHtml + '</span>';
+}
 function critRow(rank, label, pass, valStr) {
-  var badge = pass === true
-    ? '<div class="badge-pass">✓</div>'
-    : pass === false
-      ? '<div class="badge-fail">✗</div>'
-      : '<div class="badge-na">—</div>';
   return '<div class="criterion">' +
-    '<span class="rank-pip">#' + rank + '</span>' +
-    badge +
+    critRankSlot(rank) +
+    critIconSlot(critBadgeHtml(pass)) +
     '<span class="crit-label">' + label + '</span>' +
     '<span class="crit-val">' + (valStr || '') + '</span>' +
   '</div>';
+}
+function critInfoRow(labelHtml, pass, valStr, rowAttrs) {
+  rowAttrs = rowAttrs || '';
+  var badge = pass;
+  var badgeOpts = {};
+  if (pass === 'empty') { badge = null; badgeOpts.emptyCircle = true; }
+  else if (pass === 'info') { badge = null; badgeOpts.infoLetter = true; }
+  return '<div class="criterion criterion-info"' + rowAttrs + '>' +
+    critRankSlot(null) +
+    critIconSlot(critBadgeHtml(badge, badgeOpts)) +
+    '<span class="crit-label">' + labelHtml + '</span>' +
+    '<span class="crit-val">' + (valStr || '') + '</span>' +
+  '</div>';
+}
+function critInfoRowBadge(labelHtml, badgeHtml, valStr, rowAttrs) {
+  rowAttrs = rowAttrs || '';
+  return '<div class="criterion criterion-info"' + rowAttrs + '>' +
+    critRankSlot(null) +
+    critIconSlot(badgeHtml) +
+    '<span class="crit-label">' + labelHtml + '</span>' +
+    '<span class="crit-val">' + (valStr || '') + '</span>' +
+  '</div>';
+}
+function scorecardExtrasBlock(extrasHtml) {
+  if (!extrasHtml) return '';
+  return '<div class="score-extras-divider">Extras (not scored)</div><div class="score-extras-list">' + extrasHtml + '</div>';
+}
+function scorecardListClose(extrasHtml, summaryHtml) {
+  return scorecardExtrasBlock(extrasHtml) + '</div>' + summaryHtml;
 }
 // Informational IV row for the Synthetic Long — NOT scored. IV is ~neutral for a same-strike synthetic
 // (the expensive put you sell funds the expensive call you buy — put-call parity), so per Laura it "isn't
 // as important" for an SL and high IV isn't a disqualifier. Shown for context only.
 function ivInfoRow(rank, source) {
-  return '<div class="criterion"' + glossAttr(GLOSSARY.IVR + ' For a synthetic long, IV is largely neutral: the put you sell funds the call you buy. Shown for context, not scored.') + ' style="border-left:3px solid var(--border2)">' +
-    '<span class="rank-pip" style="background:transparent">ℹ️</span>' +
-    '<div class="badge-na">i</div>' +
-    '<span class="crit-label"><strong>IV Rank</strong> <span style="color:var(--text-muted);font-weight:400">— informational, not scored. IV is ~neutral for a synthetic long (sold put offsets bought call); high IV isn\'t a knock here — it matters for straight LEAPs / MSLs.</span></span>' +
-    '<span class="crit-val">' + (rank != null ? ivRankLabel(rank, source) : 'N/A') + '</span>' +
-  '</div>';
+  return critInfoRow(
+    '<strong>IV Rank</strong> <span style="color:var(--text-muted);font-weight:400">— informational, not scored. IV is ~neutral for a synthetic long (sold put offsets bought call); high IV isn\'t a knock here — it matters for straight LEAPs / MSLs.</span>',
+    'info',
+    rank != null ? ivRankLabel(rank, source) : 'N/A',
+    glossAttr(GLOSSARY.IVR + ' For a synthetic long, IV is largely neutral: the put you sell funds the call you buy. Shown for context, not scored.') + ' style="border-left:3px solid var(--border2)"'
+  );
 }
 
 function scoreSummaryHtml(score, total, grade) {
@@ -7562,60 +7724,41 @@ async function runPut(forceTicker, overrideExpiry) {
 
     setStatus('put-status', 'Done', 'ok');
 
-    var html = priceBarHtml(ticker, pd, '4H');
-    html += renderYourTradeBoxHtml(buildCspYourTradeText({
-      ticker: ticker, expiry: bestExpiry, dte: dte, strike: bestStrike, premium: bestPremium,
-      cashSecured: (bestStrike != null ? bestStrike * 100 : null),
-      snap: analyzerTradeSnapFront(_putFold, mrCtxPut, 'put', { entryBlocked: false }),
-      acq: acq, buybackLo: buybackLo, buybackHi: buybackHi
-    }));
-    html += '<div class="btc-note" style="border-color:var(--accent);color:var(--text);margin-bottom:12px">' +
-      '<strong>Mode: ' + (acq ? 'Accumulation' : 'Income') + '</strong> — ' +
-      (acq ? '<strong>want the shares.</strong> Sell the at-the-money strike <strong>nearest the current price</strong> (~0.50Δ in normal conditions), 60–90+ DTE for a bigger credit and a lower effective buy price. Looser entry OK. Effective cost = strike − credit; if assigned you own at a discount, if not you keep the credit — then sell covered calls (the wheel).'
-           : '<strong>want the premium.</strong> OTM strike with a buffer (~0.20Δ), 30–45 DTE, precision entry at −2 MR near the 200 SMA. Goal: expire worthless or buy back at 80–90% profit.') +
-    '</div>';
-    // Strip holds only what's unique to the setup — 200 SMA & MR are in the header above, and
-    // Assignment Capital = Margin Req. in the Trade Summary below, so they're not repeated here.
-    html += '<div class="info-box">' +
-      '<div class="info-item"><div class="info-label">Expiry</div><div class="info-val">' + expirySelectHtml(expirations, bestExpiry, "runPut('" + ticker + "', this.value)") + '</div></div>' +
-      '<div class="info-item"><div class="info-label">DTE</div><div class="info-val">' + dte + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Target Strike</div><div class="info-val">' + (bestStrike ? fmtDollar(bestStrike) : '—') + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Premium (Mid)</div><div class="info-val">' + (bestPremium ? fmtDollar(bestPremium) : '—') + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Bid / Ask</div><div class="info-val ' + (wideSpread ? 'down' : '') + '">' + ((bestBid != null && bestAsk != null) ? fmtDollar(bestBid) + ' / ' + fmtDollar(bestAsk) + (spreadPct !== null ? ' · ' + fmt(spreadPct,0) + '%' : '') : '—') + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Prem %</div><div class="info-val">' + (premPct !== null ? fmt(premPct,2) + '%' : '—') + '</div></div>' +
-      (acq ?
-        '<div class="info-item"><div class="info-label">Cost Basis if Assigned</div><div class="info-val">' + (costBasis ? fmtDollar(costBasis) : '—') + '</div></div>' +
-        '<div class="info-item"><div class="info-label">Discount vs Price</div><div class="info-val ' + (discountPct > 0 ? 'up' : '') + '">' + (discountPct !== null ? fmt(discountPct,1) + '%' : '—') + '</div></div>' +
-        '<div class="info-item"><div class="info-label">Assignment Prob (~Δ)</div><div class="info-val">' + (assignProb !== null ? fmt(assignProb,0) + '%' : '—') + '</div></div>'
-        :
-        '<div class="info-item"><div class="info-label">Buffer (OTM)</div><div class="info-val ' + (otmPct > 0 ? 'up' : 'down') + '">' + (otmPct !== null ? fmt(otmPct,1) + '%' : '—') + '</div></div>' +
-        '<div class="info-item" title="Breakeven vs the 200 SMA — informational (not scored). Below the SMA = the SMA is support above your loss point."><div class="info-label">BE vs 200 SMA</div><div class="info-val ' + (beAboveSma ? 'up' : 'down') + '">' + (beVsSmaPct !== null ? (beVsSmaPct >= 0 ? '+' : '') + fmt(beVsSmaPct,1) + '%' : '—') + '</div></div>' +
-        '<div class="info-item"><div class="info-label">Assignment Risk (~Δ)</div><div class="info-val">' + (assignProb !== null ? fmt(assignProb,0) + '%' : '—') + '</div></div>'
-      ) +
-    '</div>';
-    // Trade Summary calculations
     var maxGain    = bestPremium ? bestPremium * 100 : null;
     var maxLoss    = (bestStrike && bestPremium) ? (bestStrike - bestPremium) * 100 : null;
     var breakeven  = (bestStrike && bestPremium) ? bestStrike - bestPremium : null;
     var roc        = (maxGain && assignCap) ? (maxGain / assignCap * 100) : null;
     var annReturn  = (roc && dte) ? (roc * (365 / dte)) : null;
 
-    function tsItem(label, val, cls, note) {
-      return '<div class="ts-item"><div class="ts-label">' + label + '</div>' +
-        '<div class="ts-val ' + cls + '">' + val + '</div>' +
-        (note ? '<div class="ts-note">' + note + '</div>' : '') + '</div>';
-    }
-    // CSP margin = full strike × 100 (cash secured)
-    var cspMargin = (bestStrike != null) ? bestStrike * 100 : null;
-    html += '<div class="trade-summary"><h4>Trade Summary — 1 Contract (100 shares)</h4><div class="trade-summary-grid">' +
-      tsItem('Max Gain',        maxGain  ? '$' + fmt(maxGain,2)  : '—', 'ts-gain',    'Premium collected') +
-      tsItem('Max Loss',        maxLoss  ? '$' + fmt(maxLoss,2)  : '—', 'ts-loss',    'If stock goes to $0') +
-      tsItem('Breakeven',       breakeven ? fmtDollar(breakeven) : '—', 'ts-neutral', 'Price at expiry') +
-      tsItem('Margin Req.',     cspMargin ? '$' + fmt(cspMargin,0) : '—', 'ts-neutral', 'Cash secured: strike × 100') +
-      tsItem('Return on Capital', roc    ? fmt(roc,2) + '%'      : '—', 'ts-neutral', 'Per contract') +
-      tsItem('Annualized Return', annReturn ? fmt(annReturn,1) + '%' : '—', 'ts-neutral', 'Projected annual') +
-      (acq ? '' : tsItem('Buy-Back Target', (buybackLo != null ? '$' + fmt(buybackLo,2) + '–$' + fmt(buybackHi,2) : '—'), 'ts-gain', 'Close at 80–90% profit')) +
-    '</div></div>';
+    var html = priceBarHtml(ticker, pd, '4H');
+    var cspTradeObj = buildCspYourTradeText({
+      ticker: ticker, expiry: bestExpiry, dte: dte, strike: bestStrike, premium: bestPremium,
+      cashSecured: (bestStrike != null ? bestStrike * 100 : null),
+      snap: analyzerTradeSnapFront(_putFold, mrCtxPut, 'put', { entryBlocked: false }),
+      acq: acq, buybackLo: buybackLo, buybackHi: buybackHi
+    });
+    cspTradeObj.whyExtra = [
+      { label: 'Strategy', text: acq
+        ? 'Accumulation — sell ATM/nearest strike (~0.50Δ), 60–90+ DTE; want shares at strike − credit (the wheel).'
+        : 'Income — OTM buffer (~0.20Δ), 30–45 DTE, −2 MR entry; expire worthless or buy back at 80–90% profit.' },
+      { label: 'How it\'s built', text: 'One cash-secured short put at the ticket strike — margin is strike × 100 in cash.' },
+      { label: 'Buy-back rule', text: (!acq && buybackLo != null) ? ('Pin buy-to-close at $' + fmt(buybackLo, 2) + '–$' + fmt(buybackHi, 2) + ' (80–90% profit).') : (acq ? 'Hold through assignment or roll — no income buy-back target in accumulation mode.' : 'Buy to close at 80–90% profit.') }
+    ];
+    html += renderYourTradeBoxHtml(cspTradeObj);
+    var cspNums = acq
+      ? (compactNumCell('Discount if assigned', discountPct !== null ? fmt(discountPct, 1) + '%' : '—', costBasis ? 'cost ' + fmtDollar(costBasis) : '') +
+         compactNumCell('Max gain', maxGain ? '$' + fmt(maxGain, 2) : '—', maxLoss ? 'max loss $' + fmt(maxLoss, 0) : '', 'up') +
+         compactNumCell('Breakeven', breakeven ? fmtDollar(breakeven) : '—', assignProb != null ? '~' + fmt(assignProb, 0) + '% assign Δ' : '') +
+         compactNumCell('Return on capital', roc != null ? fmt(roc, 2) + '%' : '—', '') +
+         compactNumCell('Annualized', annReturn != null ? fmt(annReturn, 1) + '%' : '—', '') +
+         compactNumCell('Bid / Ask', (bestBid != null && bestAsk != null) ? fmtDollar(bestBid) + ' / ' + fmtDollar(bestAsk) : '—', spreadPct != null ? fmt(spreadPct, 0) + '% spread' : '', wideSpread ? 'down' : ''))
+      : (compactNumCell('Downside cushion', otmPct !== null ? fmt(otmPct, 1) + '% OTM' : '—', '') +
+         compactNumCell('Max gain', maxGain ? '$' + fmt(maxGain, 2) : '—', maxLoss ? 'max loss $' + fmt(maxLoss, 0) : '', 'up') +
+         compactNumCell('Breakeven', breakeven ? fmtDollar(breakeven) : '—', '') +
+         compactNumCell('Return on capital', roc != null ? fmt(roc, 2) + '%' : '—', '') +
+         compactNumCell('Annualized', annReturn != null ? fmt(annReturn, 1) + '%' : '—', '') +
+         compactNumCell('Bid / Ask', (bestBid != null && bestAsk != null) ? fmtDollar(bestBid) + ' / ' + fmtDollar(bestAsk) : '—', spreadPct != null ? fmt(spreadPct, 0) + '% spread' : '', wideSpread ? 'down' : ''));
+    html += renderCompactNumbersRow(cspNums, expirySelectHtml(expirations, bestExpiry, "runPut('" + ticker + "', this.value)"));
 
     // ── Compare Your Own Strike — price any strike side-by-side with the app's pick ──
     if (chain && chain.strike && chain.strike.length) {
@@ -7633,7 +7776,7 @@ async function runPut(forceTicker, overrideExpiry) {
     }
 
     var beLabel = 'Breakeven ≤ support' + (pd.support != null ? ' ' + fmtDollar(pd.support) : '') + ' or ≤ 200 SMA' + (pd.sma200 && !isNaN(pd.sma200) ? ' ' + fmtDollar(pd.sma200) : '');
-    html += '<div class="scorecard"><h3>Cash-Secured Put — Score</h3><div class="criteria-list">';
+    html += '<div class="scorecard scorecard-tight"><h3>Cash-Secured Put — Score</h3><div class="criteria-list">';
     html += critRow(1, (acq ? 'MR ≤ −1 (accumulation entry, still scored). Buy divergence is a chart note, not scored.' : 'MR ≤ −2 (Deeply Oversold) — required for an A. Buy divergence and confluence are chart notes, not scored.') + ' ' + wtPill('og'), c2, mrCtxPut.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxPut);
     html += critRow(2, beLabel + ' ' + wtPill('og'), c8,
@@ -7642,7 +7785,7 @@ async function runPut(forceTicker, overrideExpiry) {
       earningsRisk === true ? ('Earnings: ' + formatEarningsDateLabel(nextEarnings, earningsEst))
         : earningsRisk === null ? '⚠ Verify — no date' : 'Clear');
     html += critRow(4, (acq ? 'Duration ≥ 60 DTE' : 'Duration 30–45 DTE') + ' ' + wtPill('og'), c7, dte+' days');
-    html += '</div>' + scoreSummaryHtml(score, _putTotal, _putGrade) + '</div>';
+    html += scorecardListClose('', scoreSummaryHtml(score, _putTotal, _putGrade)) + '</div>';
     if (c4 === null) html += '<div class="btc-note" style="border-color:var(--yellow);color:var(--text-muted);margin:8px 0;font-size:11.5px">⚠ <strong>Earnings date unavailable</strong> — the app can\'t confirm whether ' + ticker + ' reports before ' + expiryDisplay(bestExpiry) + '. Check your broker / earnings calendar; earnings inside your expiry adds gap &amp; IV-crush risk. <span style="opacity:.7">(Not scored until a date is available.)</span></div>';
 
     // ── Contextual suggestions (warnings first, positives last) ──
@@ -7656,31 +7799,28 @@ async function runPut(forceTicker, overrideExpiry) {
       var outsideP = noteLiquidExpiryOutsideWindow({ currentTotalOi: expiryTotalOi, expirations: expirations, oiByExpiry: putOiByExpiry, minDTE: 30, maxDTE: 45 });
       if (outsideP) suggWarnP.push('ℹ️ <strong>Note:</strong> ' + expiryDisplay(outsideP.expiry) + ' (' + outsideP.dte + ' DTE) is outside 30–45 DTE but has much higher open interest (~' + outsideP.totalOi + '). Laura\'s income rule still requires 30–45 DTE.');
     }
-    if (earningsRisk && c2) {
-      var eDate = nextEarnings;
-      suggWarnP.push('💡 <strong>Earnings workaround:</strong> ' + ticker + ' has earnings on ' + eDate + ' inside your expiry window. Consider a shorter DTE expiring <strong>before ' + eDate + '</strong> to avoid earnings risk while still capturing the oversold setup.');
+    if (earningsRisk) {
+      var eDateP = nextEarnings;
+      suggWarnP.push('💡 <strong>Earnings risk:</strong> ' + ticker + ' has earnings on ' + eDateP + ' inside your expiry window — consider expiring <strong>before ' + eDateP + '</strong>.');
     }
     pushMrStaleAnalyzerNeed(suggWarnP, mrCtxPut, structStrongPut);
-    if (!c2 && !mrCtxPut.stale && !isNaN(pd.meanRev) && pd.meanRev <= -1 && pd.meanRev > -2 && !ethMrActive(ticker, 'bottom')) {
-      suggWarnP.push('💡 <strong>MR approaching:</strong> Mean Reversion is ' + mrZone(pd.meanRev).label + ' — not yet at the −2 (Deeply Oversold) trigger. Wait for a continued dip before selling the put.');
-    }
     if (!c8 && costBasis != null) {
       suggWarnP.push('💡 <strong>Breakeven is above support and the 200 SMA.</strong> A lower strike would put one of those levels above your loss point.');
     }
     if (_putGrade === 'A') {
       if (liquidityBlocksIdealEntry({ strikeOi: bestOI, expiryTotalOi: expiryTotalOi, wideSpread: wideSpread })) {
-        suggGoodP.push('✅ <strong>Structure criteria met</strong> — MR, DTE, breakeven, and earnings look good, but open interest is thin' + (wideSpread ? ' and the spread is wide' : '') + '. Size down, use patient limits, or pick a more liquid expiry before treating this as an ideal fill.');
+        suggGoodP.push('✅ <strong>Structure criteria met</strong> — timing and structure look good, but liquidity is thin. Size down or pick a more liquid expiry.');
       } else {
-        suggGoodP.push('✅ <strong>All criteria met</strong> — this is an ideal setup. Consider entering today with the recommended strike above.');
+        suggGoodP.push('✅ <strong>All criteria met</strong> — strong CSP setup on the ticket strike.');
       }
     }
+    var putSuggSkip = { mrApproaching: true, pushMrStale: cspTradeObj.verdict.key !== 'READY' };
+    suggWarnP = filterWatchSuggestions(suggWarnP, putSuggSkip);
+    suggGoodP = filterWatchSuggestions(suggGoodP, putSuggSkip);
     html += renderGroupedSuggestions(suggWarnP, suggGoodP);
 
-    html += '<div class="chain-section"><h3>' + chainTableHeading('Put Chain', bestExpiry, dte, chain) + '</h3>';
-    // Star the analyzer's ACTUAL recommended strike (bestStrike) via match-by-strike, so the
-    // chain-table ★ always equals the Target Strike / Compare "App" strike. (The delta-band
-    // star logic couldn't reach the accumulation −0.50Δ pick and diverged from the summary.)
-    html += buildChainTable(chain, (bestStrike != null ? bestStrike : targetDelta), pd.price, true, bestStrike != null) + '</div>';
+    html += renderChainCollapse('Put chain', bestExpiry, dte,
+      buildChainTable(chain, (bestStrike != null ? bestStrike : targetDelta), pd.price, true, bestStrike != null));
 
     // ── Position Scenarios at Expiry (CSP) ──
     if (bestStrike !== null && bestPremium !== null) {
@@ -7802,8 +7942,35 @@ async function runCC(forceTicker, overrideExpiry) {
 
     setStatus('cc-status', 'Done', 'ok');
 
+    var ccTicketRes = resolveCcTicketStrike({
+      scoredStrike: bestStrike, spot: pd.price, resistance: pd.resistance,
+      strikes: chain && chain.strike ? chain.strike : []
+    });
+    var ticketStrike = ccTicketRes.strike;
+    var ticketIdx = chainLegIdx(chain, ticketStrike);
+    var ticketPremium = (ticketIdx >= 0 && chain && chain.mid) ? chain.mid[ticketIdx] : bestPremium;
+    var ticketBid = (ticketIdx >= 0 && chain && chain.bid) ? chain.bid[ticketIdx] : bestBid;
+    var ticketAsk = (ticketIdx >= 0 && chain && chain.ask) ? chain.ask[ticketIdx] : bestAsk;
+    var ticketOI = (ticketIdx >= 0 && chain && chain.openInterest) ? chain.openInterest[ticketIdx] : bestOI;
+    var ticketSpreadAbs = (ticketBid != null && ticketAsk != null) ? (ticketAsk - ticketBid) : spreadAbs;
+    var ticketSpreadPct = (ticketSpreadAbs != null && ticketPremium) ? (ticketSpreadAbs / ticketPremium * 100) : spreadPct;
+    var ticketWideSpread = ticketSpreadPct !== null && ticketSpreadPct > 15;
+    var ticketThinOI = ticketOI !== null && ticketOI < LIQ_THIN_OI;
+    var ticketBuybackLo = ticketPremium != null ? ticketPremium * 0.10 : ccBuybackLo;
+    var ticketBuybackHi = ticketPremium != null ? ticketPremium * 0.20 : ccBuybackHi;
+    var ticketUpside = (ticketStrike && pd.price) ? ((ticketStrike - pd.price) / pd.price * 100) : null;
+    var ticketCalledAway = (ticketStrike && ticketPremium) ? ticketStrike + ticketPremium : null;
+    var perfectionTicket = ccKSmaPass(ticketStrike, pd.sma200);
+    var c3Ticket = ccNearResist(ticketStrike, pd.resistance);
+    var ccMaxGainT = (ticketStrike && ticketPremium && pd.price) ? ((ticketStrike - pd.price) + ticketPremium) * 100 : null;
+    var ccMaxLossT = (ticketPremium && pd.price) ? (pd.price - ticketPremium) * 100 : null;
+    var ccBreakevenT = (pd.price && ticketPremium) ? pd.price - ticketPremium : null;
+    var ccCapitalT = pd.price ? pd.price * 100 : null;
+    var ccROCT = (ccMaxGainT && ccCapitalT) ? (ccMaxGainT / ccCapitalT * 100) : null;
+    var ccAnnReturnT = (ccROCT && dte) ? (ccROCT * (365 / dte)) : null;
+
     var html = priceBarHtml(ticker, pd, '4H');
-    html += renderYourTradeBoxHtml(buildCcYourTradeText({
+    var ccTradeObj = buildCcYourTradeText({
       ticker: ticker, expiry: bestExpiry, dte: dte, scoredStrike: bestStrike, spot: pd.price,
       resistance: pd.resistance, strikes: (chain && chain.strike) ? chain.strike : [],
       mids: (chain && chain.mid) ? chain.mid : [],
@@ -7812,61 +7979,49 @@ async function runCC(forceTicker, overrideExpiry) {
         upDayFail: upDayCc === false,
         strikeTooClose: tooCloseCc === true
       }),
-      buybackLo: ccBuybackLo, buybackHi: ccBuybackHi
-    }));
-    html += '<div class="btc-note" style="border-color:var(--accent);color:var(--text);margin-bottom:12px">' +
-      '<strong>Covered Call</strong> — sell 1 call per 100 shares you own, at <strong>+2 MR</strong>, at the strike nearest resistance, 30–45 DTE. If assigned, shares are called away at ' + (bestStrike ? fmtDollar(bestStrike) : 'the strike') + ' and you keep the premium (effective sale ' + (calledAway ? fmtDollar(calledAway) : '—') + '). Buy back at 80–90% profit to free the shares. Never sell naked — infinite risk.' +
-    '</div>';
-    html += '<div class="info-box">' +
-      '<div class="info-item"><div class="info-label">Upside if Assigned</div><div class="info-val">' + (upsidePct !== null ? fmtSignedPct(upsidePct, 2) : '—') + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Total Return</div><div class="info-val">' + (totalRet !== null ? fmtSignedPct(totalRet, 2) : '—') + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Effective Sale (if Called)</div><div class="info-val">' + (calledAway ? fmtDollar(calledAway) : '—') + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Expiry</div><div class="info-val">' + expirySelectHtml(expirations, bestExpiry, "runCC('" + ticker + "', this.value)") + '</div></div>' +
-      '<div class="info-item"><div class="info-label">DTE</div><div class="info-val">' + dte + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Target Strike</div><div class="info-val">' + (bestStrike ? fmtDollar(bestStrike) : '—') + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Premium (Mid)</div><div class="info-val">' + (bestPremium ? fmtDollar(bestPremium) : '—') + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Bid / Ask</div><div class="info-val ' + (wideSpread ? 'down' : '') + '">' + ((bestBid != null && bestAsk != null) ? fmtDollar(bestBid) + ' / ' + fmtDollar(bestAsk) + (spreadPct !== null ? ' · ' + fmt(spreadPct,0) + '%' : '') : '—') + '</div></div>' +
-    '</div>'; // 200 SMA & MR are shown in the header above — not repeated here
-    // Trade Summary calculations for CC
-    var ccMaxGain  = (bestStrike && bestPremium && pd.price) ? ((bestStrike - pd.price) + bestPremium) * 100 : null;
-    var ccMaxLoss  = (bestPremium && pd.price) ? (pd.price - bestPremium) * 100 : null;
-    var ccBreakeven = (pd.price && bestPremium) ? pd.price - bestPremium : null;
-    var ccCapital   = pd.price ? pd.price * 100 : null;
-    var ccROC       = (ccMaxGain && ccCapital) ? (ccMaxGain / ccCapital * 100) : null;
-    var ccAnnReturn = (ccROC && dte) ? (ccROC * (365 / dte)) : null;
+      buybackLo: ticketBuybackLo, buybackHi: ticketBuybackHi
+    });
+    ccTradeObj.whyExtra = [
+      { label: 'Strategy', text: 'Sell one call per 100 shares you own at +2 MR, strike near resistance, 30–45 DTE. Never sell naked.' },
+      { label: 'Perfection', text: perfectionTicket === true ? 'Daily 200 SMA is at or above the ticket strike (unscored bonus).' : (perfectionTicket === false && pd.sma200 && ticketStrike ? 'Daily 200 SMA ' + fmtDollar(pd.sma200) + ' is below ticket strike ' + fmtDollar(ticketStrike) + ' (unscored).' : '—') },
+      { label: 'Buy-back rule', text: ticketBuybackLo != null ? ('Pin buy-to-close at $' + fmt(ticketBuybackLo, 2) + '–$' + fmt(ticketBuybackHi, 2) + ' — keep 80–90% of the credit.') : 'Buy to close at 80–90% profit when you want shares free.' }
+    ];
+    html += renderYourTradeBoxHtml(ccTradeObj);
+    html += renderCompactNumbersRow(
+      compactNumCell('Upside if called', ticketUpside !== null ? fmtSignedPct(ticketUpside, 2) : '—', '', 'up') +
+      compactNumCell('Max gain', ccMaxGainT ? '$' + fmt(ccMaxGainT, 2) : '—', ccMaxLossT ? 'max loss $' + fmt(ccMaxLossT, 0) : '', 'up') +
+      compactNumCell('Breakeven', ccBreakevenT ? fmtDollar(ccBreakevenT) : '—', ticketCalledAway ? 'if called ' + fmtDollar(ticketCalledAway) : '') +
+      compactNumCell('Return %', ccROCT !== null ? fmt(ccROCT, 2) + '%' : '—', '') +
+      compactNumCell('Annualized', ccAnnReturnT !== null ? fmt(ccAnnReturnT, 1) + '%' : '—', '') +
+      compactNumCell('Bid / Ask', (ticketBid != null && ticketAsk != null) ? fmtDollar(ticketBid) + ' / ' + fmtDollar(ticketAsk) : '—', ticketSpreadPct !== null ? fmt(ticketSpreadPct, 0) + '% spread' : '', ticketWideSpread ? 'down' : ''),
+      expirySelectHtml(expirations, bestExpiry, "runCC('" + ticker + "', this.value)")
+    );
 
-    function tsItem(label, val, cls, note) {
-      return '<div class="ts-item"><div class="ts-label">' + label + '</div>' +
-        '<div class="ts-val ' + cls + '">' + val + '</div>' +
-        (note ? '<div class="ts-note">' + note + '</div>' : '') + '</div>';
-    }
-    // CC margin = 100 shares cost basis (you must already own them)
-    var ccMargin = (pd.price) ? pd.price * 100 : null;
-    html += '<div class="trade-summary"><h4>Trade Summary — 1 Contract (100 shares)</h4><div class="trade-summary-grid">' +
-      tsItem('Max Gain',        ccMaxGain  ? '$' + fmt(ccMaxGain,2)  : '—', 'ts-gain',    'If assigned at strike + premium') +
-      tsItem('Max Loss',        ccMaxLoss  ? '$' + fmt(ccMaxLoss,2)  : '—', 'ts-loss',    'If stock goes to $0') +
-      tsItem('Breakeven',       ccBreakeven ? fmtDollar(ccBreakeven) : '—', 'ts-neutral', 'Stock price at expiry') +
-      tsItem('Margin Req.',     ccMargin ? '$' + fmt(ccMargin,0) : '—', 'ts-neutral', '100 shares already owned') +
-      tsItem('Return on Capital', ccROC    ? fmt(ccROC,2) + '%'      : '—', 'ts-neutral', 'Per contract') +
-      tsItem('Annualized Return', ccAnnReturn ? fmt(ccAnnReturn,1) + '%' : '—', 'ts-neutral', 'Projected annual') +
-      tsItem('Buy-Back Target', (ccBuybackLo != null ? '$' + fmt(ccBuybackLo,2) + '–$' + fmt(ccBuybackHi,2) : '—'), 'ts-gain', 'Close at 80–90% profit') +
-    '</div></div>';
-
-    html += '<div class="scorecard"><h3>Covered Call — Score</h3><div class="criteria-list">';
+    html += '<div class="scorecard scorecard-tight"><h3>Covered Call — Score</h3><div class="criteria-list">';
     html += critRow(1, 'MR ≥ +2 (Deeply Overbought) — required for an A ' + wtPill('og'), c2, mrCtxCc.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxCc);
-    html += critRow(2, 'Strike at or near resistance' + (pd.resistance != null ? ' (' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ', ' + pd.resistanceKind : '') + ')' : '') + ' ' + wtPill('og'), c3, bestStrike ? fmtDollar(bestStrike) : 'N/A');
-    html += '<div class="criterion" style="border-left:3px solid var(--border2)"><span class="rank-pip" style="background:transparent">↑</span><div class="' + (upDayCc === true ? 'badge-pass' : upDayCc === false ? 'badge-fail' : 'badge-na') + '">' + (upDayCc === true ? '✓' : upDayCc === false ? '✗' : '—') + '</div><span class="crit-label"><strong>Up day</strong> <span style="color:var(--text-muted);font-weight:400">— unscored. Laura sells calls on up days when premiums are rich.</span></span><span class="crit-val">' + (pd.change != null && isFinite(pd.change) ? (pd.change >= 0 ? '+' : '') + fmt(pd.change, 2) : '—') + '</span></div>';
+    html += critRow(2, 'Strike at or near resistance' + (pd.resistance != null ? ' (' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ', ' + pd.resistanceKind : '') + ')' : '') + ' ' + wtPill('og'), c3Ticket, ticketStrike ? fmtDollar(ticketStrike) : 'N/A');
     html += critRow(3,'Expires before earnings ' + wtPill('og'), c4, earningsRisk === true ? ('Earnings: ' + formatEarningsDateLabel(nextEarnings, earningsEst)) : earningsRisk === null ? '⚠ Verify — no date' : 'Clear');
     html += critRow(4, 'Duration 30–45 DTE ' + wtPill('og'), c7, dte+' days');
-    html += '<div class="criterion" style="border-left:3px solid var(--border2)"><span class="rank-pip" style="background:transparent">★</span><div class="badge-na">i</div><span class="crit-label"><strong>Perfection</strong> <span style="color:var(--text-muted);font-weight:400">— unscored. Daily 200 SMA at or above the strike.</span></span><span class="crit-val">' + (perfection === true ? 'Yes' : perfection === false ? 'No' : '—') + '</span></div>';
-    html += '</div>' + scoreSummaryHtml(score, _ccTotal, _ccGrade) + '</div>';
+    var ccExtras = '';
+    ccExtras += critInfoRow(
+      '<strong>Up day</strong> <span style="color:var(--text-muted);font-weight:400">— unscored. Laura sells calls on up days when premiums are rich.</span>',
+      upDayCc === true ? true : (upDayCc === false ? false : null),
+      (pd.change != null && isFinite(pd.change) ? (pd.change >= 0 ? '+' : '') + fmt(pd.change, 2) : '—'),
+      ' style="border-left:3px solid var(--border2)"'
+    );
+    ccExtras += critInfoRow(
+      '<strong>Perfection</strong> <span style="color:var(--text-muted);font-weight:400">— unscored. Daily 200 SMA at or above the strike.</span>',
+      perfectionTicket === true ? true : (perfectionTicket === false ? 'empty' : null),
+      perfectionTicket === true ? 'Yes' : (perfectionTicket === false && pd.sma200 && ticketStrike ? 'SMA ' + fmtDollar(pd.sma200) : '—'),
+      ' style="border-left:3px solid var(--border2)"'
+    );
+    html += scorecardListClose(ccExtras, scoreSummaryHtml(score, _ccTotal, _ccGrade)) + '</div>';
     if (c4 === null) html += '<div class="btc-note" style="border-color:var(--yellow);color:var(--text-muted);margin:8px 0;font-size:11.5px">⚠ <strong>Earnings date unavailable</strong> — can\'t confirm whether ' + ticker + ' reports before ' + expiryDisplay(bestExpiry) + '. Check your broker; earnings inside your expiry adds gap &amp; IV-crush risk. <span style="opacity:.7">(Not scored until a date is available.)</span></div>';
 
-    // ── Contextual suggestions (warnings first, positives last) ──
-    var suggWarnC = [], suggGoodC = [];
-    if (wideSpread) suggWarnC.push('⚠ <strong>Wide bid-ask:</strong> the ' + fmtDollar(bestStrike) + ' call is ' + fmt(spreadPct,0) + '% wide (bid ' + fmtDollar(bestBid) + ' / ask ' + fmtDollar(bestAsk) + '). The $' + fmt(bestPremium,2) + ' mid likely won\'t fill — the returns above use the mid, so treat them as optimistic and work your limit toward the bid.');
-    if (thinOI) suggWarnC.push('⚠ <strong>Thin open interest:</strong> only ' + bestOI + ' contracts at the ' + fmtDollar(bestStrike) + ' strike — may be hard to fill at a fair price.');
+      var suggWarnC = [], suggGoodC = [];
+    if (ticketWideSpread) suggWarnC.push('⚠ <strong>Wide bid-ask:</strong> the ' + fmtDollar(ticketStrike) + ' call is ' + fmt(ticketSpreadPct,0) + '% wide (bid ' + fmtDollar(ticketBid) + ' / ask ' + fmtDollar(ticketAsk) + '). The $' + fmt(ticketPremium,2) + ' mid likely won\'t fill — treat returns as optimistic and work your limit toward the bid.');
+    if (ticketThinOI) suggWarnC.push('⚠ <strong>Thin open interest:</strong> only ' + ticketOI + ' contracts at the ticket ' + fmtDollar(ticketStrike) + ' strike — may be hard to fill at a fair price.');
     if (thinExpiryOiC) suggWarnC.push('⚠ <strong>Thin expiry liquidity:</strong> only ~' + expiryTotalOiC + ' contracts of total open interest on this expiration — expect wider spreads and harder fills.');
     if (ccOiByExpiry) {
       var liqAltC = suggestMoreLiquidExpiry({ currentExpiry: bestExpiry, currentTotalOi: expiryTotalOiC, expirations: expirations, oiByExpiry: ccOiByExpiry, minDTE: 30, maxDTE: 45 });
@@ -7874,44 +8029,31 @@ async function runCC(forceTicker, overrideExpiry) {
       var outsideC = noteLiquidExpiryOutsideWindow({ currentTotalOi: expiryTotalOiC, expirations: expirations, oiByExpiry: ccOiByExpiry, minDTE: 30, maxDTE: 45 });
       if (outsideC) suggWarnC.push('ℹ️ <strong>Note:</strong> ' + expiryDisplay(outsideC.expiry) + ' (' + outsideC.dte + ' DTE) is outside 30–45 DTE but has much higher open interest (~' + outsideC.totalOi + '). Laura\'s income rule still requires 30–45 DTE.');
     }
-    if (earningsRisk && c2) {
+    if (earningsRisk) {
       var eDate = nextEarnings;
-      suggWarnC.push('💡 <strong>Earnings workaround:</strong> ' + ticker + ' has earnings on ' + eDate + ' inside your expiry window. Consider a shorter DTE expiring <strong>before ' + eDate + '</strong> to avoid the IV crush and gap risk.');
+      suggWarnC.push('💡 <strong>Earnings risk:</strong> ' + ticker + ' has earnings on ' + eDate + ' inside your expiry window — gap and IV-crush risk. Consider expiring <strong>before ' + eDate + '</strong>.');
     }
     pushMrStaleAnalyzerNeed(suggWarnC, mrCtxCc, structStrongCc);
-    if (!c2 && !mrStaleCc && !isNaN(pd.meanRev) && pd.meanRev >= 1 && pd.meanRev < 2 && !ethMrActive(ticker, 'top')) {
-      suggWarnC.push('💡 <strong>MR approaching:</strong> Mean Reversion is ' + mrZone(pd.meanRev).label + ' — not yet at the +2 (Deeply Overbought) trigger. Wait for a continued rally before selling the call.');
+    if (!c3Ticket && pd.resistance != null && ticketStrike) {
+      suggWarnC.push('💡 <strong>Strike vs resistance:</strong> ticket ' + fmtDollar(ticketStrike) + ' is more than 3% under resistance ' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ' (' + pd.resistanceKind + ')' : '') + '.');
     }
-    if (perfection === false && pd.sma200 && bestStrike) {
-      suggWarnC.push('ℹ️ <strong>Perfection flag is off</strong> (not scored): the daily 200 SMA ' + fmtDollar(pd.sma200) + ' is below the ' + fmtDollar(bestStrike) + ' strike.');
-    }
-    if (!c3 && pd.resistance != null && bestStrike) {
-      suggWarnC.push('💡 <strong>Strike vs resistance:</strong> ' + fmtDollar(bestStrike) + ' is more than 3% under resistance ' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ' (' + pd.resistanceKind + ')' : '') + '.');
-    }
-    if (tooCloseCc === true) {
-      var ccAltSugg = ccStrikeTooCloseSuggestionFront({
-        strike: bestStrike,
-        price: pd.price,
-        resistance: pd.resistance,
-        strikes: chain && chain.strike ? chain.strike : []
-      });
-      var altStr = ccStrikeTooClosePreferStrFront(ccAltSugg, pd.resistance);
-      suggWarnC.push('⚠ <strong>Strike too close:</strong> $' + fmt(bestStrike, 2) + ' is under ' + (CC_MIN_OTM_PCT * 100) + '% OTM — prefer ' + altStr + ' for a safer covered call.');
-    }
-    if (upDayCc === false) suggWarnC.push('⏳ <strong>Wait for an up day:</strong> the stock is not above the prior close — Laura sells calls on up days when premiums are richer.');
     if (_ccGrade === 'A') {
-      if (liquidityBlocksIdealEntry({ strikeOi: bestOI, expiryTotalOi: expiryTotalOiC, wideSpread: wideSpread })) {
-        suggGoodC.push('✅ <strong>Structure criteria met</strong> — MR, DTE, resistance, and earnings look good, but open interest is thin' + (wideSpread ? ' and the spread is wide' : '') + '. Size down, use patient limits, or pick a more liquid expiry before treating this as an ideal fill.');
+      if (liquidityBlocksIdealEntry({ strikeOi: ticketOI, expiryTotalOi: expiryTotalOiC, wideSpread: ticketWideSpread })) {
+        suggGoodC.push('✅ <strong>Structure criteria met</strong> — MR, DTE, resistance, and earnings look good, but open interest is thin' + (ticketWideSpread ? ' and the spread is wide' : '') + '. Size down or pick a more liquid expiry before treating this as an ideal fill.');
       } else {
-        suggGoodC.push('✅ <strong>All criteria met</strong> — this is an ideal setup. Consider entering today with the recommended strike above.');
+        suggGoodC.push('✅ <strong>All criteria met</strong> — strong covered call setup on the ticket strike.');
       }
     }
+    var ccSuggSkip = {
+      mrApproaching: true, waitUpDay: upDayCc === false, strikeTooClose: tooCloseCc === true,
+      perfection: true, pushMrStale: ccTradeObj.verdict.key !== 'READY'
+    };
+    suggWarnC = filterWatchSuggestions(suggWarnC, ccSuggSkip);
+    suggGoodC = filterWatchSuggestions(suggGoodC, ccSuggSkip);
     html += renderGroupedSuggestions(suggWarnC, suggGoodC);
 
-    html += '<div class="btc-note">📌 Buy back at 80–90% profit to free the shares.</div>';
-
-    html += '<div class="chain-section" style="margin-top:14px"><h3>' + chainTableHeading('Call Chain', bestExpiry, dte, chain) + '</h3>';
-    html += buildChainTable(chain, bestStrike, pd.price, false, true) + '</div>'; // true = match by strike not delta
+    html += renderChainCollapse('Call chain', bestExpiry, dte,
+      buildChainTable(chain, ticketStrike, pd.price, false, true));
 
     // ── Position Scenarios at Expiry (CC) ──
     if (bestStrike !== null && bestPremium !== null) {
@@ -8564,78 +8706,64 @@ async function runSynth(forceTicker, overrideExpiry) {
 
     setStatus('synth-status', 'Done', 'ok');
 
+    var synthDebit100  = netCost !== null ? netCost * 100 : null;
+    var synthMaxLoss   = atmStrike ? atmStrike * 100 + (netCost !== null ? netCost * 100 : 0) : null;
+    var synthMargin = (atmStrike && netCost !== null) ? (atmStrike * 0.50 + netCost) * 100 : null;
+
     var html = priceBarHtml(ticker, pd, '4H');
-    html += renderYourTradeBoxHtml(buildSynthYourTradeText({
+    var slTradeObj = buildSynthYourTradeText({
       ticker: ticker, expiry: bestExpiry, dte: dte, strike: atmStrike,
       callMid: slCall.mid, putMid: slPut.mid, netCost: netCost,
       snap: analyzerTradeSnapFront(_syFold, mrCtxSy, 'bull', { entryBlocked: false })
-    }));
-    html += '<div class="btc-note" style="border-color:var(--accent);color:var(--text);margin-bottom:12px">' +
-      '<strong>Synthetic Long</strong> — buy an at-the-money call and sell an at-the-money put at the <em>same strike and expiry</em>. Acts like owning stock with less upfront cash; margin-call risk applies (see warning below).' +
-    '</div>';
-    html += '<div class="info-box">' +
-      '<div class="info-item"><div class="info-label">Expiry</div><div class="info-val">' + expirySelectHtml(expirations, bestExpiry, "runSynth('" + ticker + "', this.value)") + '</div></div>' +
-      '<div class="info-item"><div class="info-label">DTE</div><div class="info-val">' + dte + '</div></div>' +
-      '<div class="info-item"><div class="info-label">Strike</div><div class="info-val">' + fmtDollar(atmStrike) + ' (same for both legs)</div></div>' +
-      '<div class="info-item"><div class="info-label">Net Cost</div><div class="info-val">' + (netCost !== null ? (netCost >= 0 ? fmtDollar(netCost) + ' debit' : fmtDollar(Math.abs(netCost)) + ' credit') : '—') + ' (' + (netCostPct !== null ? fmt(Math.abs(netCostPct),2)+'%' : '—') + ')</div></div>' +
-      '<div class="info-item"><div class="info-label">Breakeven</div><div class="info-val">' + (breakeven !== null ? fmtDollar(breakeven) : '—') + (beAboveCur !== null ? ' ('+fmt(beAboveCur,1)+'% away)' : '') + '</div></div>' +
-    '</div>'; // MR is shown in the header above — not repeated here
+    });
+    slTradeObj.whyExtra = [
+      { label: 'Strategy', text: 'Buy ATM call + sell ATM put at the same strike and expiry — stock-like exposure with less upfront cash.' },
+      { label: 'How it\'s built', text: 'Same-strike synthetic combo. Initial margin ~' + (synthMargin ? '$' + fmt(synthMargin, 0) : '50% strike + debit') + '; margin-call risk if the stock drops.' },
+      { label: 'Margin note', text: 'Worst case to $0: ' + (synthMaxLoss ? '$' + fmt(synthMaxLoss, 0) : 'strike + net debit') + '. Plan for maintenance margin before entry.' }
+    ];
+    html += renderYourTradeBoxHtml(slTradeObj);
+    var slNetDisp = netCost !== null ? (netCost >= 0 ? fmtDollar(netCost) + ' db' : fmtDollar(Math.abs(netCost)) + ' cr') : '—';
+    html += renderCompactNumbersRow(
+      compactNumCell('Net debit', slNetDisp, netCostPct != null ? fmt(Math.abs(netCostPct), 2) + '% of price' : '') +
+      compactNumCell('Breakeven', breakeven != null ? fmtDollar(breakeven) : '—', beAboveCur != null ? fmt(beAboveCur, 1) + '% vs price' : '') +
+      compactNumCell('Max loss', synthMaxLoss ? '$' + fmt(synthMaxLoss, 0) : '—', 'if stock → $0', 'down') +
+      compactNumCell('Call bid/ask', (slCall.bid != null && slCall.ask != null) ? fmtDollar(slCall.bid) + ' / ' + fmtDollar(slCall.ask) : '—', callSpreadPct != null ? fmt(callSpreadPct, 1) + '%' : '') +
+      compactNumCell('Put bid/ask', (slPut.bid != null && slPut.ask != null) ? fmtDollar(slPut.bid) + ' / ' + fmtDollar(slPut.ask) : '—', putSpreadPct != null ? fmt(putSpreadPct, 1) + '%' : ''),
+      expirySelectHtml(expirations, bestExpiry, "runSynth('" + ticker + "', this.value)")
+    );
+    html += '<div class="scorecard scorecard-tight"><h3>Synthetic Long — Score</h3><div class="criteria-list">';
+    html += critRow(1, 'MR ≤ −2 (Deeply Oversold) — required for an A ' + wtPill('og'), c1, mrCtxSy.valStr);
+    html += mrStaleScorecardNoteHtml(mrCtxSy);
+    html += critRow(2,'Furthest LEAPS beyond 1 year ' + wtPill('og'), c3, dte + ' days');
+    html += critRow(3,'Same-strike ATM call and put ' + wtPill('og'), cSame, slCall.strike ? fmtDollar(slCall.strike) : 'N/A');
+    html += critRow(4,'Liquidity (OI and bid-ask) ' + wtPill('og'), cLiq, (slCall.oi != null ? 'Call OI ' + slCall.oi : 'OI —'));
+    html += scorecardListClose(ivInfoRow(synthIVRank, synthIVSource), scoreSummaryHtml(score, _syTotal, _syGrade)) + '</div>';
 
-    // ── Trade Summary ──
-    var synthDebit100  = netCost !== null ? netCost * 100 : null;
-    var synthMaxLoss   = atmStrike ? atmStrike * 100 + (netCost !== null ? netCost * 100 : 0) : null;
-    var callCost100    = slCall.mid ? slCall.mid * 100 : null;
-    var putCredit100   = slPut.mid ? slPut.mid * 100 : null;
-    function tsItem(label, val, cls, note) {
-      return '<div class="ts-item"><div class="ts-label">' + label + '</div>' +
-        '<div class="ts-val ' + cls + '">' + val + '</div>' +
-        (note ? '<div class="ts-note">' + note + '</div>' : '') + '</div>';
+    var suggWarn = [], suggGood = [];
+    pushMrStaleAnalyzerNeed(suggWarn, mrCtxSy, structStrongSy);
+    if (!c3) {
+      suggWarn.push('💡 <strong>Short duration:</strong> ' + dte + ' DTE is below the 540-day target. Longer expirations give the thesis time to play out and reduce time decay pressure.');
     }
-    // Synthetic Long margin (Reg T): 50% of put strike + net debit (treated as stock-equivalent)
-    var synthMargin = (atmStrike && netCost !== null) ? (atmStrike * 0.50 + netCost) * 100 : null;
-    html += '<div class="trade-summary"><h4>Trade Summary — 1 Contract per Leg</h4><div class="trade-summary-grid">' +
-      tsItem('Net Cost',        synthDebit100 !== null ? (synthDebit100 >= 0 ? '$' + fmt(synthDebit100,2) + ' debit' : '$' + fmt(Math.abs(synthDebit100),2) + ' credit') : '—', 'ts-neutral', 'Call cost minus put credit') +
-      tsItem('Buy Call',        callCost100   ? '$' + fmt(callCost100,2)   : '—', 'ts-loss',    'ATM call premium paid') +
-      tsItem('Sell Put',        putCredit100  ? '$' + fmt(putCredit100,2)  : '—', 'ts-gain',    'ATM put premium received') +
-      tsItem('Max Gain',        '∞', 'ts-gain', 'Unlimited above breakeven') +
-      tsItem('Max Loss',        synthMaxLoss  ? '$' + fmt(synthMaxLoss,2)  : '—', 'ts-loss', 'Strike + net debit (if stock → $0)') +
-      tsItem('Breakeven',       breakeven     ? fmtDollar(breakeven) : '—', 'ts-neutral', (beAboveCur !== null ? fmt(beAboveCur,1) + '% away · ' : '') + 'strike + net debit') +
-      tsItem('Margin Req.',     synthMargin ? '$' + fmt(synthMargin,0) : '—', 'ts-loss', '50% strike + net debit') +
-      tsItem('Assignment Risk', atmStrike ? '$' + fmt(atmStrike * 100,2) : '—', 'ts-neutral', 'Cash if put assigned at strike') +
-    '</div></div>';
+    if (slCall && slCall.oi !== null && slCall.oi < 500) {
+      suggWarn.push('⚠️ <strong>Low call liquidity:</strong> Ticket ' + fmtDollar(atmStrike) + ' call OI ' + oiSpan(slCall.oi) + ' — use limits at the mid.');
+    }
+    if (slPut && slPut.oi !== null && slPut.oi < 500) {
+      suggWarn.push('⚠️ <strong>Low put liquidity:</strong> Ticket ' + fmtDollar(atmStrike) + ' put OI ' + oiSpan(slPut.oi) + ' — use limits at the mid.');
+    }
+    if (score >= 4) {
+      suggGood.push('✅ <strong>' + (score === 5 ? 'All criteria met' : score + '/5 criteria met') + '</strong> — enter as a combo order to avoid leg risk.');
+    }
+    var slSuggSkip = { mrApproaching: true, pushMrStale: slTradeObj.verdict.key !== 'READY' };
+    suggWarn = filterWatchSuggestions(suggWarn, slSuggSkip);
+    suggGood = filterWatchSuggestions(suggGood, slSuggSkip);
+    html += renderGroupedSuggestions(suggWarn, suggGood);
 
-    // Margin-call caution — the course stresses this hard: the SL is a leveraged margin play, not a
-    // capped-risk trade. You post ~50% margin up front, but a drop forces additional maintenance
-    // margin (margin-call risk) and the short put carries loss all the way to zero.
-    html += '<div class="btc-note" style="border-color:var(--red);color:var(--text);margin:0 0 16px">' +
-      '⚠ <strong>Margin & margin-call risk — read before entering.</strong> The SL is <strong>maximum leverage</strong>, not a defined-risk trade. You put up only <strong>' + (synthMargin ? '$' + fmt(synthMargin,0) : '~50% of the strike + debit') + '</strong> initially (½ × strike × 100 + debit), but the short put carries loss <strong>all the way to $0</strong> (max loss ' + (synthMaxLoss ? '$' + fmt(synthMaxLoss,0) : 'strike + debit') + '). If the stock falls you must post <strong>additional maintenance margin or face a margin call</strong>. Laura: <em>"You MUST understand how margin works before ever placing a Synthetic Long — plan for worst-case margin calls before entry."</em> Only for accounts with a large margin buffer.' +
-    '</div>';
-
-    html += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px">';
-    html += '<div class="scenario-card"><h4>BUY — Call (ATM)</h4>' +
-      '<div class="sc-row"><span class="sc-key">Strike</span><span class="sc-val">' + fmtDollar(slCall.strike) + '</span></div>' +
-      '<div class="sc-row"><span class="sc-key">Bid/Ask</span><span class="sc-val">' + fmtDollar(slCall.bid) + ' / ' + fmtDollar(slCall.ask) + '</span></div>' +
-      '<div class="sc-row"><span class="sc-key">Mid</span><span class="sc-val">' + fmtDollar(slCall.mid) + '</span></div>' +
-      '<div class="sc-row"><span class="sc-key">Delta</span><span class="sc-val">' + fmt(slCall.delta,2) + '</span></div>' +
-      '<div class="sc-row"><span class="sc-key">OI</span><span class="sc-val">' + oiSpan(slCall.oi) + '</span></div>' +
-      '<div class="sc-row"><span class="sc-key">Spread</span><span class="sc-val ' + (callSpreadPct && callSpreadPct > 10 ? 'down' : 'up') + '">' + (callSpread !== null ? fmtDollar(callSpread) + (callSpreadPct !== null ? ' (' + fmt(callSpreadPct,1) + '%)' : '') : '—') + '</span></div>' +
-    '</div>';
-    html += '<div class="scenario-card"><h4>SELL — Put (ATM)</h4>' +
-      '<div class="sc-row"><span class="sc-key">Strike</span><span class="sc-val">' + fmtDollar(slPut.strike) + '</span></div>' +
-      '<div class="sc-row"><span class="sc-key">Bid/Ask</span><span class="sc-val">' + fmtDollar(slPut.bid) + ' / ' + fmtDollar(slPut.ask) + '</span></div>' +
-      '<div class="sc-row"><span class="sc-key">Mid</span><span class="sc-val">' + fmtDollar(slPut.mid) + '</span></div>' +
-      '<div class="sc-row"><span class="sc-key">Delta</span><span class="sc-val">' + fmt(Math.abs(slPut.delta),2) + '</span></div>' +
-      '<div class="sc-row"><span class="sc-key">OI</span><span class="sc-val">' + oiSpan(slPut.oi) + '</span></div>' +
-      '<div class="sc-row"><span class="sc-key">Spread</span><span class="sc-val ' + (putSpreadPct && putSpreadPct > 10 ? 'down' : 'up') + '">' + (putSpread !== null ? fmtDollar(putSpread) + (putSpreadPct !== null ? ' (' + fmt(putSpreadPct,1) + '%)' : '') : '—') + '</span></div>' +
-    '</div></div>';
-
-    // ── Chain table ±4 strikes around ATM, single ★ on recommended ──
+    var slComboTable = '';
     if (callChain && callChain.strike && putChain && putChain.strike) {
       var atmIdx = bestCallIdx;
       var cStart = Math.max(0, atmIdx - 4);
       var cEnd   = Math.min(callChain.strike.length, atmIdx + 5);
-      html += '<div class="chain-section"><h3>Synthetic Long Strikes <span style="color:var(--text-muted);font-weight:400;font-size:11px">— same-strike call+put, ★ = ATM</span></h3>' +
-        '<div class="leaps-table-wrap"><table><thead><tr>' +
+      slComboTable += '<div class="leaps-table-wrap"><table><thead><tr>' +
         '<th>Strike</th><th>C Bid</th><th>C Ask</th><th>C Mid</th><th>C Δ</th><th>C OI</th>' +
         '<th>P Bid</th><th>P Ask</th><th>P Mid</th><th>P Δ</th><th>P OI</th><th>Net</th>' +
         '</tr></thead><tbody>';
@@ -8654,7 +8782,7 @@ async function runSynth(forceTicker, overrideExpiry) {
         var pDlt = pIdx !== undefined && putChain.delta ? putChain.delta[pIdx] : null;
         var pOi  = pIdx !== undefined && putChain.openInterest ? putChain.openInterest[pIdx] : null;
         var rowNet = (cMid !== null && pMid !== null) ? cMid - pMid : null;
-        html += '<tr' + (isRec ? ' class="recommended"' : '') + '>' +
+        slComboTable += '<tr' + (isRec ? ' class="recommended"' : '') + '>' +
           '<td class="strike-cell">' + (isRec ? '<span class="star">★</span>' : '') + fmtDollar(callChain.strike[cx]) + '</td>' +
           '<td>' + fmtDollar(cBid) + '</td><td>' + fmtDollar(cAsk) + '</td>' +
           '<td><strong>' + fmtDollar(cMid) + '</strong></td>' +
@@ -8666,61 +8794,12 @@ async function runSynth(forceTicker, overrideExpiry) {
           '<td>' + oiSpan(pOi) + '</td>' +
           '<td' + (rowNet !== null && rowNet <= 0 ? ' style="color:var(--green)"' : '') + '>' + (rowNet !== null ? (rowNet >= 0 ? fmtDollar(rowNet) : '-' + fmtDollar(Math.abs(rowNet))) : '—') + '</td></tr>';
       }
-      html += '</tbody></table></div></div>';
+      slComboTable += '</tbody></table></div>';
     }
-
-    // Browsable per-leg chains (◆ = the ATM synthetic strike)
-    html += synthLegChainHtml('Call Chain', '— ◆ = ATM synthetic strike, ' + expiryDisplay(bestExpiry) + ' (' + dte + ' DTE)' + ((callChain && callChain._chainAsOf) ? (' · ' + formatChainAsOfLabel(callChain._chainAsOf)) : ''), callChain, pd.price, atmStrike);
-    html += synthLegChainHtml('Put Chain', '— ◆ = ATM synthetic strike, ' + expiryDisplay(bestExpiry) + ' (' + dte + ' DTE)' + ((putChain && putChain._chainAsOf) ? (' · ' + formatChainAsOfLabel(putChain._chainAsOf)) : ''), putChain, pd.price, atmStrike);
-
-    html += '<div class="scorecard"><h3>Synthetic Long — Score</h3><div class="criteria-list">';
-    html += critRow(1, 'MR ≤ −2 (Deeply Oversold) — required for an A ' + wtPill('og'), c1, mrCtxSy.valStr);
-    html += mrStaleScorecardNoteHtml(mrCtxSy);
-    html += critRow(2,'Furthest LEAPS beyond 1 year ' + wtPill('og'), c3, dte + ' days');
-    html += critRow(3,'Same-strike ATM call and put ' + wtPill('og'), cSame, slCall.strike ? fmtDollar(slCall.strike) : 'N/A');
-    html += critRow(4,'Liquidity (OI and bid-ask) ' + wtPill('og'), cLiq, (slCall.oi != null ? 'Call OI ' + slCall.oi : 'OI —'));
-    html += '</div>' + scoreSummaryHtml(score, _syTotal, _syGrade) + '</div>';
-
-    // ── Contextual suggestions ──
-    var suggWarn = [], suggGood = [];
-    pushMrStaleAnalyzerNeed(suggWarn, mrCtxSy, structStrongSy);
-    if (!c1 && !mrCtxSy.stale && !ethMrActive(ticker, 'bottom')) {
-      if (!isNaN(pd.meanRev) && pd.meanRev <= -1 && pd.meanRev > -2) {
-        suggWarn.push('💡 <strong>MR approaching:</strong> 4H Mean Reversion is ' + mrZone(pd.meanRev).label + ' — not yet at the −2 (Deeply Oversold) entry. Wait for a continued dip before entering.');
-      } else {
-        suggWarn.push('💡 <strong>Not oversold:</strong> 4H Mean Reversion is ' + mrZone(pd.meanRev).label + ' — synthetics work best entered at market lows when put premiums are fattest.');
-      }
-    }
-    if (!c3) {
-      suggWarn.push('💡 <strong>Short duration:</strong> ' + dte + ' DTE is below the 540-day target. Longer expirations give the thesis time to play out and reduce time decay pressure.');
-    }
-    if (!c4 && netCostPct !== null) {
-      suggWarn.push('💡 <strong>Net debit elevated:</strong> ' + fmt(Math.abs(netCostPct),2) + '% — above 8% (course SLs run ~5.5–7.5%). At ATM same-strike, high net debit means the call is much pricier than the put. This often improves during vol spikes when put premiums expand.');
-    }
-    if (!c7) {
-      suggWarn.push('💡 <strong>Wide spreads:</strong> One or both legs have spreads above 10%. Trade during high-liquidity hours (9:45–11am ET) and use limit orders.');
-    }
-    // Liquidity warning — chosen strike's OI is below the 500 threshold (informational, not scored)
-    if (slCall && slCall.oi !== null && slCall.oi < 500) {
-      suggWarn.push('⚠️ <strong>Low call liquidity:</strong> Selected $' + fmt(atmStrike,2) + ' call has OI of ' + oiSpan(slCall.oi) + ' — below the 500 threshold. Wider bid/ask and slippage are likely. Use a limit order at the mid, and consider checking the next nearest strike if fills are poor.');
-    }
-    if (slPut && slPut.oi !== null && slPut.oi < 500) {
-      suggWarn.push('⚠️ <strong>Low put liquidity:</strong> Selected $' + fmt(atmStrike,2) + ' put has OI of ' + oiSpan(slPut.oi) + ' — below the 500 threshold. Wider bid/ask and slippage are likely. Use a limit order at the mid.');
-    }
-    if (c4 || (netCostPct !== null && netCostPct <= 1)) {
-      if (netCostPct !== null && netCostPct < 0) {
-        suggGood.push('✅ <strong>Net credit entry:</strong> You collect a net credit of ' + fmt(Math.abs(netCostPct),2) + '% — the sold put fully funds the call. Ideal structure.');
-      } else if (netCostPct !== null && netCostPct <= 1) {
-        suggGood.push('✅ <strong>Near-zero cost:</strong> Net debit under 1% — the put credit almost fully funds the call.');
-      }
-    }
-    if (beAboveCur !== null && Math.abs(beAboveCur) <= 3) {
-      suggGood.push('✅ <strong>Tight breakeven:</strong> Only ' + fmt(Math.abs(beAboveCur),1) + '% from current price — very efficient entry.');
-    }
-    if (score >= 4) {
-      suggGood.push('✅ <strong>' + (score === 5 ? 'All criteria met' : score + '/5 criteria met') + '</strong> — strong synthetic long setup. Enter as a combo order to avoid leg risk. Hedge later by selling OTM calls after vol spikes.');
-    }
-    html += renderGroupedSuggestions(suggWarn, suggGood);
+    var slChainBody = slComboTable +
+      synthLegChainHtml('Call Chain', '— ★ = ticket strike ' + expiryDisplay(bestExpiry) + ' (' + dte + ' DTE)', callChain, pd.price, atmStrike) +
+      synthLegChainHtml('Put Chain', '— ★ = ticket strike', putChain, pd.price, atmStrike);
+    html += renderChainCollapse('Call chain', bestExpiry, dte, slChainBody);
 
     // Same-strike P&L scenarios
     // P&L = Max(0, F - strike) - Max(0, strike - F) - netCost  =  F - strike - netCost
@@ -9695,73 +9774,29 @@ async function runMsl(forceTicker, overrideExpiry) {
     var _mslTotal = _mslFold.total;
     var _mslGrade = _mslFold.grade;
     html = priceBarHtml(ticker, pd, '4H');
-    html += renderYourTradeBoxHtml(buildMslYourTradeText({
+    var mslTradeObj = buildMslYourTradeText({
       ticker: ticker, expiry: bestExpiry, dte: dte, callStrike: callStrike, callMid: callMid,
       soldPutStrike: soldPutStrike, soldPutMid: soldPutMid, boughtPutStrike: boughtPutStrike, boughtPutMid: boughtPutMid,
       putSpreadCredit: putSpreadCredit, netDebit: netDebit,
       snap: analyzerTradeSnapFront(_mslFold, mrCtxMsl, 'bull', { entryBlocked: false })
-    }));
-    html += '<div class="btc-note" style="border-color:var(--accent);color:var(--text);margin-bottom:12px">' +
-      '<strong>Modified Synthetic Long (MSL)</strong> — buy a deep in-the-money call, sell an at-the-money put, and buy a lower put for protection. Lower risk than a plain synthetic; sized as a long-term thesis trade.' +
-    '</div>';
-    html += '<div style="display:flex;gap:14px;align-items:center;padding:8px 14px;margin-bottom:10px;background:var(--surface2);border-radius:8px;border:1px solid var(--border);font-size:11px">' +
-      '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700">Expiry</span>' + expirySelectHtml(expirations, bestExpiry, "runMsl('" + ticker + "', this.value)") +
-      '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700;margin-left:8px">DTE</span><span style="color:var(--accent);font-weight:800">' + dte + ' days</span>' +
-      '<span style="color:var(--text-muted);text-transform:uppercase;letter-spacing:0.8px;font-weight:700;margin-left:8px">Net Debit % of Price</span><span style="color:' + (netDebitPct !== null && netDebitPct <= 33 ? 'var(--green)' : 'var(--accent)') + ';font-weight:800">' + (netDebitPct !== null ? fmt(netDebitPct,1) + '%' : '—') + '</span>' +
-      '<span style="margin-left:8px">' + mrFooterHtml(ticker, pd.meanRev) + '</span>' +
-    '</div>';
-    // ===== Premium Trade Summary: Hero strip + 4 sectioned panels =====
-    var heroCell = function(label, val, cls, note) {
-      return '<div class="ts-hero-cell hero-' + cls + '">' +
-        '<div class="ts-hero-label">' + label + '</div>' +
-        '<div class="ts-hero-val hero-' + cls + '">' + val + '</div>' +
-        (note ? '<div class="ts-hero-note">' + note + '</div>' : '') +
-      '</div>';
-    };
-    var sectionOpen = function(title, modCls) {
-      return '<div class="ts-section ' + (modCls || '') + '">' +
-        '<div class="ts-section-title"><span class="ts-section-title-dot"></span>' + title + '</div>' +
-        '<div class="ts-section-grid">';
-    };
-    var sectionClose = function() { return '</div></div>'; };
-    html += '<div class="trade-summary"><h4>Trade Summary · 1 Contract per Leg</h4>' +
-      // HERO: 3 numbers that matter most
-      '<div class="ts-hero">' +
-        heroCell('Net Debit',  netDebit100 !== null ? '$' + fmt(netDebit100,2) : '—', 'neutral', 'You pay (call − put credit)') +
-        heroCell('Breakeven',  breakeven ? fmtDollar(breakeven) : '—', 'neutral', beAboveCur !== null ? fmt(beAboveCur,1) + '% above price' : 'Call strike + net debit') +
-        heroCell('Max Risk',   mslMaxRisk ? '$' + fmt(mslMaxRisk,0) : '—', 'loss', 'Worst-case loss') +
-      '</div>' +
+    });
+    mslTradeObj.whyExtra = [
+      { label: 'Strategy', text: 'Deep ITM call + short ATM put + long lower put — MSL lowers risk versus a plain synthetic for a long-term thesis.' },
+      { label: 'How it\'s built', text: 'Three-leg combo at the ticket strikes; put spread credit offsets part of the call cost.' },
+      { label: '3× rule', text: target3x != null ? ('Profit target = strike + 3× net debit → ' + fmtDollar(target3x) + (move3xPct != null ? ' (+' + fmt(move3xPct, 0) + '% from here)' : '') + '.') : 'Laura’s 3× test uses strike + 3× net debit.' }
+    ];
+    html += renderYourTradeBoxHtml(mslTradeObj);
+    html += renderCompactNumbersRow(
+      compactNumCell('Net debit', netDebit100 != null ? '$' + fmt(netDebit100, 2) : '—', netDebitPct != null ? fmt(netDebitPct, 1) + '% of price' : '') +
+      compactNumCell('3× target', target3x != null ? fmtDollar(target3x) : '—', move3xPct != null ? '+' + fmt(move3xPct, 0) + '% from here' : '') +
+      compactNumCell('Breakeven', breakeven ? fmtDollar(breakeven) : '—', beAboveCur != null ? fmt(beAboveCur, 1) + '% above price' : '') +
+      compactNumCell('Max loss', mslMaxRisk ? '$' + fmt(mslMaxRisk, 0) : '—', 'worst case', 'down') +
+      compactNumCell('Put spread credit', putCredit100 != null ? '+$' + fmt(putCredit100, 2) : '—', putCreditPct != null ? fmt(putCreditPct, 1) + '% of width' : '') +
+      compactNumCell('Call I/E', callRatio != null ? fmt(callRatio * 100, 0) + '/' + fmt((1 - callRatio) * 100, 0) : '—', 'intrinsic / extrinsic'),
+      expirySelectHtml(expirations, bestExpiry, "runMsl('" + ticker + "', this.value)")
+  );
 
-      // SECTION 1: The 3 legs
-      sectionOpen('The Trade · 3 Legs') +
-        tsItem('Buy Call (Deep ITM)', callCost100 ? '$' + fmt(callCost100,2) : '—', 'ts-loss', fmtDollar(callStrike) + ' · ' + fmt(callRatio*100,0) + '/' + fmt((1-callRatio)*100,0) + ' I/E') +
-        tsItem('Sell Put (ATM)', soldPutMid ? '$' + fmt(soldPutMid*100,2) : '—', 'ts-gain', fmtDollar(soldPutStrike) + (soldPutOtmPct != null ? ' · ' + fmt(soldPutOtmPct,0) + '% vs price' : '')) +
-        tsItem('Buy Put (Lower)',     boughtPutMid ? '$' + fmt(boughtPutMid*100,2) : '—', 'ts-loss', fmtDollar(boughtPutStrike) + ' protection') +
-        tsItem('Put Spread Credit',   putCredit100 !== null ? '+$' + fmt(putCredit100,2) : '—', 'ts-gain', fmt(putCreditPct,1) + '% of width') +
-      sectionClose() +
-
-      // Capital Required section removed — Margin Req., Total Outlay, Max Risk all shown in the MSL vs SL comparison table below
-    '</div>';
-
-    // (MSL vs Synthetic Long comparison table removed — the SL reference drifts once the short
-    //  put is anchored OTM. Risk vs a comparable SL still lives in the scorecard criterion.)
-
-    // Compact 3-leg detail strip — just the essentials (full bid/ask available in chain tables below)
-    html += '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:16px">' +
-      '<div class="scenario-card" style="padding:10px 12px"><h4 style="margin-bottom:6px">BUY — Call (Deep ITM)</h4>' +
-        '<div class="sc-row"><span class="sc-key">Strike / Mid</span><span class="sc-val">' + fmtDollar(callStrike) + ' / ' + fmtDollar(callMid) + '</span></div>' +
-        '<div class="sc-row"><span class="sc-key">Δ / OI</span><span class="sc-val">' + (callDelta !== null ? fmt(Math.abs(callDelta),2) : '—') + ' / ' + oiSpan(callOI) + '</span></div>' +
-        '<div class="sc-row"><span class="sc-key">I/E</span><span class="sc-val">' + fmt(callRatio*100,0) + '% / ' + fmt((1-callRatio)*100,0) + '%</span></div>' +
-      '</div>' +
-      '<div class="scenario-card" style="padding:10px 12px"><h4 style="margin-bottom:6px">SELL — Put (ATM)</h4>' +
-        '<div class="sc-row"><span class="sc-key">Strike / Mid</span><span class="sc-val">' + fmtDollar(soldPutStrike) + ' / ' + fmtDollar(soldPutMid) + '</span></div>' +
-        '<div class="sc-row"><span class="sc-key">vs Price / OI</span><span class="sc-val">' + (soldPutOtmPct != null ? fmt(soldPutOtmPct,1) + '%' : '—') + ' / ' + oiSpan(soldPutOI) + '</span></div>' +
-      '</div>' +
-      '<div class="scenario-card" style="padding:10px 12px"><h4 style="margin-bottom:6px">BUY — Put (Lower)</h4>' +
-        '<div class="sc-row"><span class="sc-key">Strike / Mid</span><span class="sc-val">' + fmtDollar(boughtPutStrike) + ' / ' + fmtDollar(boughtPutMid) + '</span></div>' +
-        '<div class="sc-row"><span class="sc-key">Δ / OI</span><span class="sc-val">' + (boughtPutDelta !== null ? fmt(Math.abs(boughtPutDelta),2) : '—') + ' / ' + oiSpan(boughtPutOI) + '</span></div>' +
-      '</div>' +
-    '</div>';
+    var mslChainsHtml = '';
 
     // Chain table: show ITM calls with intrinsic/extrinsic ratio
     if (callChain && callChain.strike) {
@@ -9773,7 +9808,7 @@ async function runMsl(forceTicker, overrideExpiry) {
       var cStart = Math.max(0, recCallPos - 4);
       var cEnd   = Math.min(itmCalls.length, recCallPos + 5);
 
-      html += '<div class="chain-section"><h3>Deep ITM Calls <span style="color:var(--text-muted);font-weight:400;font-size:11px">— targeting ~50/50 intrinsic/extrinsic, ★ = recommended</span></h3>' +
+      mslChainsHtml += '<div class="chain-section"><h3>Deep ITM Calls <span style="color:var(--text-muted);font-weight:400;font-size:11px">— targeting ~50/50 intrinsic/extrinsic, ★ = recommended</span></h3>' +
         '<div class="leaps-table-wrap"><table><thead><tr>' +
         '<th>Strike</th><th>Bid</th><th>Ask</th><th>Mid</th><th>Δ</th><th>OI</th>' +
         '<th>Intrinsic</th><th>Extrinsic</th><th>I/E Ratio</th>' +
@@ -9790,7 +9825,7 @@ async function runMsl(forceTicker, overrideExpiry) {
         var cIntr = pd.price - cStr;
         var cExtr = cMd !== null ? cMd - cIntr : null;
         var cRat  = (cMd !== null && cMd > 0) ? (cIntr / cMd * 100) : null;
-        html += '<tr' + (isRec ? ' class="recommended"' : '') + '>' +
+        mslChainsHtml += '<tr' + (isRec ? ' class="recommended"' : '') + '>' +
           '<td class="strike-cell">' + (isRec ? '<span class="star">★</span>' : '') + fmtDollar(cStr) + '</td>' +
           '<td>' + fmtDollar(cBid) + '</td><td>' + fmtDollar(cAsk) + '</td>' +
           '<td><strong>' + fmtDollar(cMd) + '</strong></td>' +
@@ -9800,14 +9835,14 @@ async function runMsl(forceTicker, overrideExpiry) {
           '<td>' + (cExtr !== null ? fmtDollar(cExtr) : '—') + '</td>' +
           '<td' + (cRat !== null && cRat >= 40 && cRat <= 60 ? ' style="color:var(--green)"' : '') + '>' + (cRat !== null ? fmt(cRat,1) + '% / ' + fmt(100-cRat,1) + '%' : '—') + '</td></tr>';
       }
-      html += '</tbody></table></div></div>';
+      mslChainsHtml += '</tbody></table></div></div>';
     }
 
     // Chain table: the SOLD ATM put (the anchor leg) — shown for parity with the other two legs
     if (putChain && putChain.strike) {
       var spStart = Math.max(0, soldPutIdx - 4);
       var spEnd   = Math.min(putChain.strike.length, soldPutIdx + 5);
-      html += '<div class="chain-section"><h3>Short Put (ATM Anchor) <span style="color:var(--text-muted);font-weight:400;font-size:11px">— nearest to price (Course 301 sells the ATM put spread), ★ = recommended</span></h3>' +
+      mslChainsHtml += '<div class="chain-section"><h3>Short Put (ATM Anchor) <span style="color:var(--text-muted);font-weight:400;font-size:11px">— nearest to price (Course 301 sells the ATM put spread), ★ = recommended</span></h3>' +
         '<div class="leaps-table-wrap"><table><thead><tr>' +
         '<th>Strike</th><th>Bid</th><th>Ask</th><th>Mid</th><th>Δ</th><th>OI</th><th>Dist from Price</th>' +
         '</tr></thead><tbody>';
@@ -9820,7 +9855,7 @@ async function runMsl(forceTicker, overrideExpiry) {
         var sDlt  = putChain.delta ? putChain.delta[sx] : null;
         var sOi   = putChain.openInterest ? putChain.openInterest[sx] : null;
         var sDist = pd.price ? ((sStr - pd.price) / pd.price * 100) : null;
-        html += '<tr' + (spRec ? ' class="recommended"' : '') + '>' +
+        mslChainsHtml += '<tr' + (spRec ? ' class="recommended"' : '') + '>' +
           '<td class="strike-cell">' + (spRec ? '<span class="star">★</span>' : '') + fmtDollar(sStr) + '</td>' +
           '<td>' + fmtDollar(sBid) + '</td><td>' + fmtDollar(sAsk) + '</td>' +
           '<td><strong>' + fmtDollar(sMd) + '</strong></td>' +
@@ -9828,7 +9863,7 @@ async function runMsl(forceTicker, overrideExpiry) {
           '<td>' + oiSpan(sOi) + '</td>' +
           '<td>' + (sDist !== null ? (sDist >= 0 ? '+' : '') + fmt(sDist,1) + '%' : '—') + '</td></tr>';
       }
-      html += '</tbody></table></div></div>';
+      mslChainsHtml += '</tbody></table></div></div>';
     }
 
     // Chain table: put spread strikes
@@ -9841,7 +9876,7 @@ async function runMsl(forceTicker, overrideExpiry) {
       var pStart = Math.max(0, recPutPos - 4);
       var pEnd   = Math.min(lowerPuts.length, recPutPos + 5);
 
-      html += '<div class="chain-section"><h3>Bull Put Spread Strikes <span style="color:var(--text-muted);font-weight:400;font-size:11px">— sold ' + fmtDollar(soldPutStrike) + (soldPutOtmPct != null ? ' (' + fmt(soldPutOtmPct,0) + '% vs price)' : '') + ', ★ = recommended lower</span></h3>' +
+      mslChainsHtml += '<div class="chain-section"><h3>Bull Put Spread Strikes <span style="color:var(--text-muted);font-weight:400;font-size:11px">— sold ' + fmtDollar(soldPutStrike) + (soldPutOtmPct != null ? ' (' + fmt(soldPutOtmPct,0) + '% vs price)' : '') + ', ★ = recommended lower</span></h3>' +
         '<div class="leaps-table-wrap"><table><thead><tr>' +
         '<th>Lower Strike</th><th>Bid</th><th>Ask</th><th>Mid</th><th>Δ</th><th>OI</th>' +
         '<th>Width</th><th>Credit</th><th>Credit %</th>' +
@@ -9858,7 +9893,7 @@ async function runMsl(forceTicker, overrideExpiry) {
         var rowWidth = soldPutStrike - pStr;
         var rowCredit = (soldPutMid !== null && pMd !== null) ? soldPutMid - pMd : null;
         var rowCreditPct = (rowCredit !== null && rowWidth > 0) ? (rowCredit / rowWidth * 100) : null;
-        html += '<tr' + (isRec ? ' class="recommended"' : '') + '>' +
+        mslChainsHtml += '<tr' + (isRec ? ' class="recommended"' : '') + '>' +
           '<td class="strike-cell">' + (isRec ? '<span class="star">★</span>' : '') + fmtDollar(pStr) + '</td>' +
           '<td>' + fmtDollar(pBid) + '</td><td>' + fmtDollar(pAsk) + '</td>' +
           '<td><strong>' + fmtDollar(pMd) + '</strong></td>' +
@@ -9868,38 +9903,38 @@ async function runMsl(forceTicker, overrideExpiry) {
           '<td>' + (rowCredit !== null ? fmtDollar(rowCredit) : '—') + '</td>' +
           '<td' + (rowCreditPct !== null && rowCreditPct >= 50 ? ' style="color:var(--green);font-weight:600"' : (rowCreditPct !== null && rowCreditPct >= 42 ? ' style="color:var(--green)"' : '')) + '>' + (rowCreditPct !== null ? fmt(rowCreditPct,1) + '%' : '—') + '</td></tr>';
       }
-      html += '</tbody></table></div></div>';
+      mslChainsHtml += '</tbody></table></div></div>';
     }
 
     // Scorecard — ordered by weight: Tier-1 gates (2pt) first, then Tier-2 quality (1pt), then Tier-3 formality (1pt)
     var pPill2 = '<span class="wt-pill wt-t1"' + glossAttr('Tier-1 thesis gate — 2 points. Credit and risk have to pass before the other criteria matter.') + '>+2</span>';
     var pPill1 = '<span class="wt-pill wt-t2"' + glossAttr('Quality criterion — 1 point. I/E, net debit, DTE, and premium.') + '>+1</span>';
-    html += '<div class="scorecard"><h3>MSL — Modified Synthetic Long — Score</h3><div class="criteria-list">';
+    html += '<div class="scorecard scorecard-tight"><h3>MSL — Modified Synthetic Long — Score</h3><div class="criteria-list">';
     html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), c1, mrCtxMsl.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxMsl);
     html += critRow(2, 'Put credit ≥ 42% of width and width ≤ 20% of price ' + wtPill('og'), c2, (putCreditPct !== null ? fmt(putCreditPct,1) + '% credit' : '—') + (spreadWidthPct !== null ? ' · ' + fmt(spreadWidthPct, 0) + '% wide' : ''));
     html += critRow(3, 'Call intrinsic/extrinsic 40–60% ' + wtPill('og'), c3, (callRatio !== null && !isNaN(callRatio)) ? fmt(callRatio*100,0) + '/' + fmt((1-callRatio)*100,0) : 'N/A');
     html += critRow(4, 'Risk ≤ 50% of the synthetic long and breakeven within 10% ' + wtPill('og'), c8, (riskVsSlPct != null ? fmt(riskVsSlPct,0) + '% of the SL' : '—') + (beDiffPct != null ? ' · BE gap ' + fmt(beDiffPct, 1) + '%' : ''));
     html += critRow(5, '3× test (strike + 3 × net debit) ' + wtPill('og'), threeXPass, target3x != null ? fmtDollar(target3x) : 'N/A');
-    // Reward-quality flag (NOT scored, but caps the grade below IDEAL). Laura's 3× test: the price
-    // needed for a 3× return is above the 52-wk high, so the reward side is thin at this entry.
+    var mslExtras = '';
+    // Reward-quality flag (NOT scored, but caps the grade below IDEAL).
     if (target3xAboveHigh === true) {
       var _3xColor = threeXNearMiss ? 'var(--yellow)' : 'var(--red)';
       var _3xIcon  = threeXNearMiss ? '⚠' : '✕';
       var _3xLead  = threeXNearMiss ? 'Reward flag — almost clean (caps the grade, not a scored box):' : 'Reward flag — caps the grade (not a scored box):';
-      html += '<div class="criterion" style="border-left:3px solid ' + _3xColor + '" title="Laura\'s 3X rule (\'make at least 3x on my money\'): for a 3× PROFIT the stock must reach strike + 3× net debit (premium = net debit paid; the extra 1× backs out the cost). The app measures how far that target sits from the 52-week high (its resistance / ATH proxy): only modestly above = almost clean; well above = wait for a deeper dip.">' +
-        '<span class="rank-pip" style="background:transparent">⚠</span>' +
-        '<div class="badge-fail" style="' + (threeXNearMiss ? 'background:var(--yellow)' : '') + '">' + _3xIcon + '</div>' +
-        '<span class="crit-label"><strong>' + _3xLead + '</strong> a 3× needs ' + (target3x != null ? fmtDollar(target3x) : '—') + (move3xPct != null ? ' (+' + fmt(move3xPct,0) + '% from here)' : '') + ' — ' + gap3xLabel + '. ' + (threeXNearMiss ? 'Close; a slightly lower entry gets you there.' : 'Enter smaller, or wait for a deeper dip.') + '</span>' +
-        '<span class="crit-val down">3× ' + (target3x != null && pd.week52H != null ? fmtSignedPct(gap3xPct, 0) + ' vs high' : _3xIcon) + '</span>' +
-      '</div>';
+      mslExtras += critInfoRowBadge(
+        '<strong>' + _3xLead + '</strong> a 3× needs ' + (target3x != null ? fmtDollar(target3x) : '—') + (move3xPct != null ? ' (+' + fmt(move3xPct,0) + '% from here)' : '') + ' — ' + gap3xLabel + '. ' + (threeXNearMiss ? 'Close; a slightly lower entry gets you there.' : 'Enter smaller, or wait for a deeper dip.') + ' <span style="color:var(--text-muted);font-weight:400">— unscored.</span>',
+        '<div class="badge-fail" style="' + (threeXNearMiss ? 'background:var(--yellow)' : '') + '">' + _3xIcon + '</div>',
+        '3× ' + (target3x != null && pd.week52H != null ? fmtSignedPct(gap3xPct, 0) + ' vs high' : _3xIcon),
+        ' style="border-left:3px solid ' + _3xColor + '" title="Laura\'s 3X rule: for a 3× PROFIT the stock must reach strike + 3× net debit. Measures distance from the 52-week high — not a scored box."'
+      );
     } else if (gap3xPct !== null) {
-      html += '<div class="criterion" style="border-left:3px solid var(--green)" title="Laura\'s 3X rule: for a 3× PROFIT the stock must reach strike + 3× net debit (premium = net debit). This target sits below the 52-week high, so a 3× is reachable without breaking into new-high territory — a clean setup.">' +
-        '<span class="rank-pip" style="background:transparent">✓</span>' +
-        '<div class="badge-pass">✓</div>' +
-        '<span class="crit-label"><strong>Reward check — clean:</strong> a 3× needs ' + (target3x != null ? fmtDollar(target3x) : '—') + (move3xPct != null ? ' (+' + fmt(move3xPct,0) + '% from here)' : '') + ' — ' + gap3xLabel + '.</span>' +
-        '<span class="crit-val up">3× ' + fmt(gap3xPct,0) + '% vs high</span>' +
-      '</div>';
+      mslExtras += critInfoRowBadge(
+        '<strong>Reward check — clean:</strong> a 3× needs ' + (target3x != null ? fmtDollar(target3x) : '—') + (move3xPct != null ? ' (+' + fmt(move3xPct,0) + '% from here)' : '') + ' — ' + gap3xLabel + '. <span style="color:var(--text-muted);font-weight:400">— unscored.</span>',
+        critBadgeHtml(true),
+        '3× ' + fmt(gap3xPct,0) + '% vs high',
+        ' style="border-left:3px solid var(--green)" title="Laura\'s 3X rule: 3× target below the 52-week high — informational, not scored."'
+      );
     }
     // Structure-only weighted score (0-8): credit + risk (2 each) + I/E + debit + DTE + premium%price (1 each). MR excluded.
     var mslWeighted = _mslFold.score;
@@ -9955,13 +9990,13 @@ async function runMsl(forceTicker, overrideExpiry) {
       sumCls = 'weak';
       sumLabel = '❌ Weak structure';
     }
-    html += '</div>' +
+    html += scorecardListClose(mslExtras,
       '<div class="score-summary ' + sumCls + '">' +
         '<span class="score-label">' + sumLabel + '</span>' +
         '<span class="score-num">' + _mslGrade + ' · ' + fmtPts(score) + '/' + fmtPts(_mslTotal) + '</span>' +
       '</div>' +
-      '<div style="margin-top:6px;font-size:11px;color:var(--text-muted);text-align:right">Weighted <strong style="color:var(--accent)">' + fmtPts(mslWeighted) + '/' + fmtPts(_mslTotal) + '</strong>. Laura OG rules are 2 points (MSL credit and risk gates are 4 and cap the letter). App quality checks are 1 point. An A requires a passing MR; otherwise the letter stops at B. Ideal/Watch/Wait on the dashboard is the structure badge.</div>' +
-      '</div>';
+      '<div style="margin-top:6px;font-size:11px;color:var(--text-muted);text-align:right">Weighted <strong style="color:var(--accent)">' + fmtPts(mslWeighted) + '/' + fmtPts(_mslTotal) + '</strong>. Laura OG rules are 2 points (MSL credit and risk gates are 4 and cap the letter). App quality checks are 1 point. An A requires a passing MR; otherwise the letter stops at B. Ideal/Watch/Wait on the dashboard is the structure badge.</div>'
+    ) + '</div>';
 
     // Contextual suggestions
     var suggWarn = [], suggGood = [];
@@ -10072,6 +10107,8 @@ async function runMsl(forceTicker, overrideExpiry) {
       }
     }
     html += renderGroupedSuggestions(suggWarn, suggGood);
+
+    html += renderChainCollapse('Put chain', bestExpiry, dte, mslChainsHtml);
 
     // P&L scenarios at expiry
     var scenarioPcts = [-30, -20, -10, 0, 10, 20, 50, 100];

@@ -75,6 +75,13 @@ function renderYourTradeBoxHtml(trade) {
   var pillLabel = vk === 'READY' ? 'Ready' : (vk === 'SKIP' ? 'Skip' : 'Wait');
   var headline = trade.headline || 'place the trade';
   var whyBody = '';
+  if (trade.whyExtra && trade.whyExtra.length) {
+    for (var wi = 0; wi < trade.whyExtra.length; wi++) {
+      var we = trade.whyExtra[wi];
+      whyBody += '<p class="yt-why-extra"><span class="yt-why-xlbl">' + yourTradeEscHtml(we.label) + ':</span> ' +
+        (we.html || yourTradeEscHtml(we.text || '')) + '</p>';
+    }
+  }
   if (trade.wait) whyBody += '<p>' + trade.wait + '</p>';
   whyBody += '<p><strong>Order:</strong> ' + trade.order + '</p>';
   if (trade.substitutionNote) whyBody += '<p class="yt-muted">' + trade.substitutionNote + '</p>';

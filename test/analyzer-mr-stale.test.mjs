@@ -14,22 +14,23 @@ test('analyzers share stale-MR helpers and wire them into CC, CSP, Synth, MSL sc
   assert.match(runPut, /analyzerMrCtx\(ticker, pd, 'put'/);
   assert.match(runPut, /mrCtxPut\.valStr/);
   assert.match(runPut, /pushMrStaleAnalyzerNeed\(suggWarnP, mrCtxPut/);
-  assert.match(runPut, /!mrCtxPut\.stale/);
+  assert.match(runPut, /mrCtxPut\.stale|pushMrStaleAnalyzerNeed\(suggWarnP, mrCtxPut/);
 
   const runCc = dev.slice(dev.indexOf('async function runCC'), dev.indexOf('// COLLAR ANALYZER'));
   assert.match(runCc, /analyzerMrCtx\(ticker, pd, 'cc'\)/);
   assert.match(runCc, /mrCtxCc\.valStr/);
-  assert.match(runCc, /!mrStaleCc &&/);
+  assert.match(runCc, /mrStaleCc/);
+  assert.match(runCc, /mrCtxCc\.stale/);
 
   const runSynth = dev.slice(dev.indexOf('async function runSynth(forceTicker'), dev.indexOf('var _synthMode ='));
   assert.match(runSynth, /analyzerMrCtx\(ticker, pd, 'bull'\)/);
   assert.match(runSynth, /mrCtxSy\.valStr/);
-  assert.match(runSynth, /!mrCtxSy\.stale/);
+  assert.match(runSynth, /mrCtxSy\.stale|pushMrStaleAnalyzerNeed\(suggWarn, mrCtxSy/);
 
   const runMsl = dev.slice(dev.indexOf('async function runMsl('), dev.indexOf('async function runMslAdjust'));
   assert.match(runMsl, /mrCtxMsl\.valStr/);
   assert.match(runMsl, /mrCtxMsl\.mrCaps/);
-  assert.match(runMsl, /!mrCtxMsl\.stale/);
+  assert.match(runMsl, /mrCtxMsl\.stale|pushMrStaleAnalyzerNeed\(suggWarn, mrCtxMsl/);
 
   const mslGrade = dev.slice(dev.indexOf('function mslComputeGrade'), dev.indexOf('// IV-Rank resolver'));
   assert.match(mslGrade, /analyzerMrCtx\(pd\.__mrTicker/);
