@@ -4641,6 +4641,64 @@ function mrCriterionPasses(mr, strategy, d) {
   if (isMrStaleFront(em, Date.now())) return false;
   return strategy === 'cc' ? mr >= 2 : mr <= -2;
 }
+function ethMrRecordForAnalyzer(ticker, pd) {
+  var tk = (ticker || (pd && pd.__mrTicker) || '').toUpperCase();
+  var em = (cardData[tk] || {}).ethMr || null;
+  if (em) return em;
+  var mr = pd && pd.meanRev != null && !isNaN(pd.meanRev) ? Number(pd.meanRev) : null;
+  return mr != null ? { value: mr } : null;
+}
+function formatMrCandleTimeFront(mrRec) {
+  if (!mrRec) return '';
+  var barKey = mrRec.barKey != null ? mrRec.barKey : mrRec.bar_key;
+  var ts = (barKey != null && isFinite(Number(barKey))) ? Number(barKey) : null;
+  if (ts == null && mrRec.updatedAt != null && isFinite(Number(mrRec.updatedAt))) ts = Number(mrRec.updatedAt);
+  if (ts == null || !isFinite(ts)) return '';
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+  }).format(new Date(ts));
+}
+// Shared MR gate for analyzer scorecards — matches dashboard cards (stale caps at B).
+function analyzerMrCtx(ticker, pd, strategy, opts) {
+  opts = opts || {};
+  var mrRec = ethMrRecordForAnalyzer(ticker, pd);
+  var mr = null;
+  if (mrRec && mrRec.value != null && isFinite(Number(mrRec.value))) mr = Number(mrRec.value);
+  else if (pd && pd.meanRev != null && !isNaN(pd.meanRev)) mr = Number(pd.meanRev);
+  var now = Date.now();
+  var stale = mr != null && mrRec && isMrStaleFront(mrRec, now);
+  var pass = null;
+  if (mr == null) pass = null;
+  else if (stale) pass = false;
+  else if (strategy === 'cc') pass = mr >= 2;
+  else if (strategy === 'put' && opts.acq) pass = mr <= -1;
+  else pass = mr <= -2;
+  var pendingNote = stale ? ((mrRec && mrRec.pendingNote) || formatMrPendingCtFront(now)) : '';
+  var valStr = mr == null ? 'No reading' : fmt(mr, 2);
+  if (stale) {
+    var candle = formatMrCandleTimeFront(mrRec);
+    valStr += ' · from prior session';
+    if (candle) valStr += ' (' + candle + ')';
+    valStr += ' — ' + pendingNote.replace(/^MR pending — /, '');
+  } else {
+    var candleFresh = formatMrCandleTimeFront(mrRec);
+    if (candleFresh) valStr += ' · ' + candleFresh;
+  }
+  return { pass: pass, stale: stale, pendingNote: pendingNote, valStr: valStr, mr: mr, mrRec: mrRec, mrCaps: stale ? ['B'] : [] };
+}
+function mrStaleScorecardNoteHtml(ctx) {
+  if (!ctx || !ctx.stale || !ctx.pendingNote) return '';
+  return '<div class="btc-note" style="margin:6px 0;font-size:11.5px;color:var(--text-muted)">' + ctx.pendingNote + '</div>';
+}
+function pushMrStaleAnalyzerNeed(sugg, ctx, structStrong) {
+  if (!ctx || !ctx.stale) return;
+  var note = ctx.pendingNote || 'MR pending';
+  var extra = structStrong
+    ? ' — structure may look ready but the 4H MR reading is from an earlier candle.'
+    : ' — wait for a fresh 4H close before treating MR as entry-ready.';
+  sugg.push('⏳ <strong>' + note + '</strong>' + extra);
+}
 function mslCapsFor(d) {
   return (d && d.msl3xFail === true) ? ['B'] : [];
 }
@@ -6223,14 +6281,17 @@ async function runPut(forceTicker, overrideExpiry) {
       appIdx: bestIdx, appStrike: bestStrike, expiry: bestExpiry
     } : null;
 
-    // Income needs precision entry (−2 MR); accumulation allows a looser entry (Laura's lesson)
-    var c2 = !isNaN(pd.meanRev) ? (acq ? pd.meanRev <= -1 : pd.meanRev <= -2) : null;
+    pd.__mrTicker = ticker;
+    var mrCtxPut = analyzerMrCtx(ticker, pd, 'put', { acq: acq });
+    var c2 = mrCtxPut.pass;
     var c4 = earningsRisk === null ? null : !earningsRisk;
     var c7 = acq ? dte >= 60 : incomeDtePass(dte, bestExpiry);
     var c8 = cspBePass(bestStrike, bestPremium, pd.sma200, pd.support);
+    var structStrongPut = false;
     var _putFold = letterFromParts([
       flagPoint(c2, OG, true), flagPoint(c8, OG), flagPoint(c4, OG), flagPoint(c7, OG)
-    ], c2, []);
+    ], c2, mrCtxPut.mrCaps);
+    structStrongPut = _putFold.structTotal > 0 && _putFold.structScore / _putFold.structTotal >= 0.70;
     var score = _putFold.score;
     var _putTotal = _putFold.total;
     var _putGrade = _putFold.grade;
@@ -6303,8 +6364,8 @@ async function runPut(forceTicker, overrideExpiry) {
 
     var beLabel = 'Breakeven ≤ support' + (pd.support != null ? ' ' + fmtDollar(pd.support) : '') + ' or ≤ 200 SMA' + (pd.sma200 && !isNaN(pd.sma200) ? ' ' + fmtDollar(pd.sma200) : '');
     html += '<div class="scorecard"><h3>Cash-Secured Put — Score</h3><div class="criteria-list">';
-    html += critRow(1, (acq ? 'MR ≤ −1 (accumulation entry, still scored). Buy divergence is a chart note, not scored.' : 'MR ≤ −2 (Deeply Oversold) — required for an A. Buy divergence and confluence are chart notes, not scored.') + ' ' + wtPill('og'), c2,
-      !isNaN(pd.meanRev) ? fmt(pd.meanRev, 2) : 'No reading');
+    html += critRow(1, (acq ? 'MR ≤ −1 (accumulation entry, still scored). Buy divergence is a chart note, not scored.' : 'MR ≤ −2 (Deeply Oversold) — required for an A. Buy divergence and confluence are chart notes, not scored.') + ' ' + wtPill('og'), c2, mrCtxPut.valStr);
+    html += mrStaleScorecardNoteHtml(mrCtxPut);
     html += critRow(2, beLabel + ' ' + wtPill('og'), c8,
       costBasis != null ? fmtDollar(costBasis) : 'N/A');
     html += critRow(3, 'Expires before earnings ' + wtPill('og'), c4,
@@ -6329,7 +6390,8 @@ async function runPut(forceTicker, overrideExpiry) {
       var eDate = nextEarnings;
       suggWarnP.push('💡 <strong>Earnings workaround:</strong> ' + ticker + ' has earnings on ' + eDate + ' inside your expiry window. Consider a shorter DTE expiring <strong>before ' + eDate + '</strong> to avoid earnings risk while still capturing the oversold setup.');
     }
-    if (!c2 && !isNaN(pd.meanRev) && pd.meanRev <= -1 && pd.meanRev > -2 && !ethMrActive(ticker, 'bottom')) {
+    pushMrStaleAnalyzerNeed(suggWarnP, mrCtxPut, structStrongPut);
+    if (!c2 && !mrCtxPut.stale && !isNaN(pd.meanRev) && pd.meanRev <= -1 && pd.meanRev > -2 && !ethMrActive(ticker, 'bottom')) {
       suggWarnP.push('💡 <strong>MR approaching:</strong> Mean Reversion is ' + mrZone(pd.meanRev).label + ' — not yet at the −2 (Deeply Oversold) trigger. Wait for a continued dip before selling the put.');
     }
     if (!c8 && costBasis != null) {
@@ -6449,9 +6511,10 @@ async function runCC(forceTicker, overrideExpiry) {
     var ccBuybackHi = bestPremium != null ? bestPremium * 0.20 : null; // 80% profit
     var calledAway  = (bestStrike && bestPremium) ? bestStrike + bestPremium : null; // effective sale if called
 
-    var mrRecCc = (cardData[ticker] || {}).ethMr || { value: pd.meanRev };
-    var mrStaleCc = isMrStaleFront(mrRecCc, Date.now());
-    var c2 = mrCriterionPasses(isNaN(pd.meanRev) ? null : pd.meanRev, 'cc', { ethMr: mrRecCc });
+    pd.__mrTicker = ticker;
+    var mrCtxCc = analyzerMrCtx(ticker, pd, 'cc');
+    var mrStaleCc = mrCtxCc.stale;
+    var c2 = mrCtxCc.pass;
     var upDayCc = ccUpDayPassFront(pd.change);
     var tooCloseCc = ccStrikeTooCloseFront(bestStrike, pd.price);
     var ccCapsRun = ccLetterCapsFront({ mrStale: mrStaleCc, upDayFail: upDayCc === false, strikeTooClose: tooCloseCc === true });
@@ -6466,7 +6529,6 @@ async function runCC(forceTicker, overrideExpiry) {
     var _ccGrade = _ccFold.grade;
     var structStrongCc = _ccFold.structTotal > 0 && _ccFold.structScore / _ccFold.structTotal >= 0.70;
     var ccMrTag = mrStaleCc || !c2 || upDayCc === false || tooCloseCc === true;
-    var ccActionNote = mrStaleCc ? (mrRecCc.pendingNote || formatMrPendingCtFront(Date.now())) : '';
 
     setStatus('cc-status', 'Done', 'ok');
 
@@ -6510,8 +6572,8 @@ async function runCC(forceTicker, overrideExpiry) {
     '</div></div>';
 
     html += '<div class="scorecard"><h3>Covered Call — Score</h3><div class="criteria-list">';
-    html += critRow(1, 'MR ≥ +2 (Deeply Overbought) — required for an A ' + wtPill('og'), c2, !isNaN(pd.meanRev) ? fmt(pd.meanRev, 2) : 'No reading');
-    if (mrStaleCc && ccActionNote) html += '<div class="btc-note" style="margin:6px 0;font-size:11.5px;color:var(--text-muted)">' + ccActionNote + '</div>';
+    html += critRow(1, 'MR ≥ +2 (Deeply Overbought) — required for an A ' + wtPill('og'), c2, mrCtxCc.valStr);
+    html += mrStaleScorecardNoteHtml(mrCtxCc);
     html += critRow(2, 'Strike at or near resistance' + (pd.resistance != null ? ' (' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ', ' + pd.resistanceKind : '') + ')' : '') + ' ' + wtPill('og'), c3, bestStrike ? fmtDollar(bestStrike) : 'N/A');
     html += '<div class="criterion" style="border-left:3px solid var(--border2)"><span class="rank-pip" style="background:transparent">↑</span><div class="' + (upDayCc === true ? 'badge-pass' : upDayCc === false ? 'badge-fail' : 'badge-na') + '">' + (upDayCc === true ? '✓' : upDayCc === false ? '✗' : '—') + '</div><span class="crit-label"><strong>Up day</strong> <span style="color:var(--text-muted);font-weight:400">— unscored. Laura sells calls on up days when premiums are rich.</span></span><span class="crit-val">' + (pd.change != null && isFinite(pd.change) ? (pd.change >= 0 ? '+' : '') + fmt(pd.change, 2) : '—') + '</span></div>';
     html += critRow(3,'Expires before earnings ' + wtPill('og'), c4, earningsRisk === true ? ('Earnings: ' + formatEarningsDateLabel(nextEarnings, earningsEst)) : earningsRisk === null ? '⚠ Verify — no date' : 'Clear');
@@ -6535,7 +6597,8 @@ async function runCC(forceTicker, overrideExpiry) {
       var eDate = nextEarnings;
       suggWarnC.push('💡 <strong>Earnings workaround:</strong> ' + ticker + ' has earnings on ' + eDate + ' inside your expiry window. Consider a shorter DTE expiring <strong>before ' + eDate + '</strong> to avoid the IV crush and gap risk.');
     }
-    if (!c2 && !isNaN(pd.meanRev) && pd.meanRev >= 1 && pd.meanRev < 2 && !ethMrActive(ticker, 'top')) {
+    pushMrStaleAnalyzerNeed(suggWarnC, mrCtxCc, structStrongCc);
+    if (!c2 && !mrStaleCc && !isNaN(pd.meanRev) && pd.meanRev >= 1 && pd.meanRev < 2 && !ethMrActive(ticker, 'top')) {
       suggWarnC.push('💡 <strong>MR approaching:</strong> Mean Reversion is ' + mrZone(pd.meanRev).label + ' — not yet at the +2 (Deeply Overbought) trigger. Wait for a continued rally before selling the call.');
     }
     if (perfection === false && pd.sma200 && bestStrike) {
@@ -6550,7 +6613,6 @@ async function runCC(forceTicker, overrideExpiry) {
       suggWarnC.push('⚠ <strong>Strike too close:</strong> $' + fmt(bestStrike, 2) + ' is under ' + (CC_MIN_OTM_PCT * 100) + '% OTM — prefer ' + altStr + ' for a safer covered call.');
     }
     if (upDayCc === false) suggWarnC.push('⏳ <strong>Wait for an up day:</strong> the stock is not above the prior close — Laura sells calls on up days when premiums are richer.');
-    if (mrStaleCc && structStrongCc) suggWarnC.push('⏳ <strong>' + (ccActionNote || 'MR pending') + '</strong> — structure may look ready but the 4H MR reading is from an earlier candle.');
     if (_ccGrade === 'A') {
       if (liquidityBlocksIdealEntry({ strikeOi: bestOI, expiryTotalOi: expiryTotalOiC, wideSpread: wideSpread })) {
         suggGoodC.push('✅ <strong>Structure criteria met</strong> — MR, DTE, resistance, and earnings look good, but open interest is thin' + (wideSpread ? ' and the spread is wide' : '') + '. Size down, use patient limits, or pick a more liquid expiry before treating this as an ideal fill.');
@@ -7099,6 +7161,7 @@ async function runSynth(forceTicker, overrideExpiry) {
     var pd = await fetchPriceData(ticker);
 
     pd.meanRev = realMeanRev(ticker);
+    pd.__mrTicker = ticker;
 
     setStatus('synth-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
@@ -7195,18 +7258,20 @@ async function runSynth(forceTicker, overrideExpiry) {
     var _synthIv = resolveIvRank(ticker, synthIVRank);
     synthIVRank = _synthIv.rank; var synthIVSource = _synthIv.source;
 
-    // 5 criteria (MR not scored). c2 = IV not inflated (LEAPS entry timing).
-    var c1 = !isNaN(pd.meanRev) ? pd.meanRev <= -2 : null; // Laura OG (MM46): synthetic-long entry at MR −2 (Deeply Oversold)
-    var c2 = synthIVRank !== null ? synthIVRank <= 50 : null;                  // IV not inflated (≤30 = ideal)
+    var mrCtxSy = analyzerMrCtx(ticker, pd, 'bull');
+    var c1 = mrCtxSy.pass;
+    var c2 = synthIVRank !== null ? synthIVRank <= 50 : null;
     var c2Ideal = synthIVRank !== null && synthIVRank <= 30;
     var c3 = dte > 365;
     var cSame = slCall.strike === slPut.strike;
     var cLiq = legsLiquidPass(slCall, slPut);
     var c4 = null;
     var c7 = null;
+    var structStrongSy = false;
     var _syFold = letterFromParts([
       flagPoint(c1, OG, true), flagPoint(c3, OG), flagPoint(cSame, OG), flagPoint(cLiq, OG)
-    ], c1, []);
+    ], c1, mrCtxSy.mrCaps);
+    structStrongSy = _syFold.structTotal > 0 && _syFold.structScore / _syFold.structTotal >= 0.70;
     var score = _syFold.score;
     var _syTotal = _syFold.total;
     var _syGrade = _syFold.grade;
@@ -7315,7 +7380,8 @@ async function runSynth(forceTicker, overrideExpiry) {
     html += synthLegChainHtml('Put Chain', '— ◆ = ATM synthetic strike, ' + expiryDisplay(bestExpiry) + ' (' + dte + ' DTE)' + ((putChain && putChain._chainAsOf) ? (' · ' + formatChainAsOfLabel(putChain._chainAsOf)) : ''), putChain, pd.price, atmStrike);
 
     html += '<div class="scorecard"><h3>Synthetic Long — Score</h3><div class="criteria-list">';
-    html += critRow(1, 'MR ≤ −2 (Deeply Oversold) — required for an A ' + wtPill('og'), c1, !isNaN(pd.meanRev) ? fmt(pd.meanRev, 2) : 'No reading');
+    html += critRow(1, 'MR ≤ −2 (Deeply Oversold) — required for an A ' + wtPill('og'), c1, mrCtxSy.valStr);
+    html += mrStaleScorecardNoteHtml(mrCtxSy);
     html += critRow(2,'Furthest LEAPS beyond 1 year ' + wtPill('og'), c3, dte + ' days');
     html += critRow(3,'Same-strike ATM call and put ' + wtPill('og'), cSame, slCall.strike ? fmtDollar(slCall.strike) : 'N/A');
     html += critRow(4,'Liquidity (OI and bid-ask) ' + wtPill('og'), cLiq, (slCall.oi != null ? 'Call OI ' + slCall.oi : 'OI —'));
@@ -7323,7 +7389,8 @@ async function runSynth(forceTicker, overrideExpiry) {
 
     // ── Contextual suggestions ──
     var suggWarn = [], suggGood = [];
-    if (!c1 && !ethMrActive(ticker, 'bottom')) {
+    pushMrStaleAnalyzerNeed(suggWarn, mrCtxSy, structStrongSy);
+    if (!c1 && !mrCtxSy.stale && !ethMrActive(ticker, 'bottom')) {
       if (!isNaN(pd.meanRev) && pd.meanRev <= -1 && pd.meanRev > -2) {
         suggWarn.push('💡 <strong>MR approaching:</strong> 4H Mean Reversion is ' + mrZone(pd.meanRev).label + ' — not yet at the −2 (Deeply Oversold) entry. Wait for a continued dip before entering.');
       } else {
@@ -7581,7 +7648,9 @@ function mslComputeGrade(pd, callChain, putChain, cIdx, sIdx, bIdx, dte) {
     mslMaxRisk: mslMaxRisk, slMaxRisk: slMaxRisk, riskRatio: riskRatio, riskVsStockPct: riskVsStockPct,
     riskReductionPct: riskRatio != null ? 100 - riskRatio : null
   };
-  m.c1 = !isNaN(pd.meanRev) ? pd.meanRev <= -2 : null;
+  var _mrMsl = analyzerMrCtx(pd.__mrTicker || '', pd, 'bull');
+  m.c1 = _mrMsl.pass;
+  m.mrCtx = _mrMsl;
   var creditOkM = putCreditPct != null ? putCreditPct >= 42 : null;
   m.spreadWidthPct = (spreadWidth > 0 && price) ? (spreadWidth / price * 100) : null;
   m.c10 = mslWidthOk(spreadWidth, price);
@@ -7601,9 +7670,11 @@ function mslComputeGrade(pd, callChain, putChain, cIdx, sIdx, bIdx, dte) {
   var t3m = mslTarget3x(callStrike, netDebit);
   m.threeXPass = (t3m != null && pd.week52H) ? (t3m <= pd.week52H) : null;
   m.target3x = t3m;
+  var mslCaps = (_mrMsl.mrCaps || []).slice();
+  if (m.threeXPass === false) mslCaps.push('B');
   var _ms = letterFromParts([
     flagPoint(m.c1, OG, true), flagPoint(m.c2, OG), flagPoint(m.c3, OG), flagPoint(m.c8, OG), flagPoint(m.threeXPass, OG)
-  ], m.c1, m.threeXPass === false ? ['B'] : []);
+  ], m.c1, mslCaps);
   m.score = _ms.score;
   m.total = _ms.total;
   m.grade = _ms.grade;
@@ -7721,10 +7792,11 @@ function synthComputeGrade(pd, callChain, putChain, callIdx, putIdx, dte) {
   );
   var c4 = null;
   var c7 = null;
-  var c1 = !isNaN(pd.meanRev) ? pd.meanRev <= -2 : null;
+  var _mrCtx = analyzerMrCtx(pd.__mrTicker || '', pd, 'bull');
+  var c1 = _mrCtx.pass;
   var _sy = letterFromParts([
     flagPoint(c1, OG, true), flagPoint(c3, OG), flagPoint(cSame, OG), flagPoint(cLiq, OG)
-  ], c1, []);
+  ], c1, _mrCtx.mrCaps);
   var score = _sy.score;
   return { callStrike: callStrike, putStrike: putStrike, callMid: callMid, putMid: putMid,
     callDelta: callDelta, putDelta: putDelta, callOI: callOI, putOI: putOI,
@@ -7784,6 +7856,7 @@ async function gradeSynth() {
     setStatus('synth-status', spinner() + 'Grading your SL…', 'loading');
     var pd = await fetchPriceData(ticker, '4h');
     pd.meanRev = realMeanRev(ticker);
+    pd.__mrTicker = ticker;
     var dte = dteFromStr(expiry);
     var chains = await Promise.all([fetchChain(ticker, expiry, 'call'), fetchChain(ticker, expiry, 'put')]);
     var callChain = chains[0], putChain = chains[1];
@@ -7792,6 +7865,7 @@ async function gradeSynth() {
     if (ucR.idx < 0 || upR.idx < 0) throw new Error('Could not find those strikes on the ' + expiryDisplay(expiry) + ' chain.');
     var uc = ucR.idx, up = upR.idx;
     var um = synthComputeGrade(pd, callChain, putChain, uc, up, dte);
+    var mrCtxGradeSy = analyzerMrCtx(ticker, pd, 'bull');
     if (!um) throw new Error('Could not price your legs from the chain.');
     var ai = synthAtmIdx(callChain, putChain, pd.price);
     var app = (ai.callIdx >= 0) ? synthComputeGrade(pd, callChain, putChain, ai.callIdx, ai.putIdx, dte) : null;
@@ -7823,7 +7897,8 @@ async function gradeSynth() {
 
     // Scorecard on the USER's legs (MR not scored — manual timing call)
     html += '<div class="scorecard"><h3>Your SL — Grade</h3><div class="criteria-list">';
-    html += critRow(1, 'MR ≤ −2 (Deeply Oversold) — required for an A ' + wtPill('og'), um.c1, !isNaN(pd.meanRev) ? fmt(pd.meanRev, 2) : 'No reading');
+    html += critRow(1, 'MR ≤ −2 (Deeply Oversold) — required for an A ' + wtPill('og'), um.c1, mrCtxGradeSy.valStr);
+    html += mrStaleScorecardNoteHtml(mrCtxGradeSy);
     html += critRow(2, 'Furthest LEAPS beyond 1 year ' + wtPill('og'), um.c3, dte + ' days');
     html += critRow(3, 'Same-strike ATM call and put ' + wtPill('og'), um.cSame, um.sameStrike ? 'Same strike' : 'Different strikes');
     html += critRow(4, 'Liquidity (OI and bid-ask) ' + wtPill('og'), um.cLiq, um.cLiq === true ? 'OK' : um.cLiq === false ? 'Thin' : 'N/A');
@@ -7853,6 +7928,10 @@ async function gradeSynth() {
     // Browsable per-leg chains (◆ = your strike · ★ = ATM)
     html += synthLegChainHtml('Call Chain', '— ◆ your buy call · ★ ATM, ' + expiryDisplay(expiry) + ' (' + dte + ' DTE)', callChain, pd.price, um.callStrike);
     html += synthLegChainHtml('Put Chain', '— ◆ your sell put · ★ ATM, ' + expiryDisplay(expiry) + ' (' + dte + ' DTE)', putChain, pd.price, um.putStrike);
+
+    var syGradeSugg = [];
+    pushMrStaleAnalyzerNeed(syGradeSugg, mrCtxGradeSy, um.score >= 4);
+    if (syGradeSugg.length) html += renderGroupedSuggestions(syGradeSugg, []);
 
     // Margin-call caution (SL is leveraged, not defined-risk)
     html += '<div style="border:1px solid var(--red);background:rgba(0,0,0,0.16);border-radius:9px;padding:11px 14px;margin-top:12px;font-size:11px;line-height:1.5;color:var(--text)">⚠️ <strong>Margin &amp; margin-call risk.</strong> The short put carries loss all the way to $0 (max loss ' + (um.maxLoss != null ? '$' + fmt(um.maxLoss, 0) : '—') + '). If the stock falls you may have to post maintenance margin or face a margin call. Laura: <em>"You MUST understand how margin works before ever placing a Synthetic Long."</em></div>';
@@ -7967,6 +8046,7 @@ async function gradeMsl() {
     setStatus('msl-status', spinner() + 'Grading your MSL…', 'loading');
     var pd = await fetchPriceData(ticker, '4h');
     pd.meanRev = realMeanRev(ticker);
+    pd.__mrTicker = ticker;
     var dte = dteFromStr(expiry);
     var chains = await Promise.all([fetchChain(ticker, expiry, 'call'), fetchChain(ticker, expiry, 'put')]);
     var callRaw = chains[0], putRaw = chains[1];
@@ -7976,6 +8056,7 @@ async function gradeMsl() {
     var ucR = resolveTypedStrike(callRaw.strike, cS), usR = resolveTypedStrike(putRaw.strike, sS), ubR = resolveTypedStrike(putRaw.strike, bS);
     if (ucR.idx < 0 || usR.idx < 0 || ubR.idx < 0) throw new Error('Could not find those strikes on the ' + expiryDisplay(expiry) + ' chain.');
     var um = mslComputeGrade(pd, callRaw, putRaw, ucR.idx, usR.idx, ubR.idx, dte);
+    var mrCtxGradeMsl = um.mrCtx || analyzerMrCtx(ticker, pd, 'bull');
     if (!um) throw new Error('Could not price your legs from the chain.');
     var rec = mslPickPutSpread(putChain, pd.price);
     var rc = mslPickCall(callChain, pd.price);
@@ -7998,7 +8079,8 @@ async function gradeMsl() {
 
     // Scorecard on the USER's legs
     html += '<div class="scorecard"><h3>Your MSL — Grade</h3><div class="criteria-list">';
-    html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), um.c1, !isNaN(pd.meanRev) ? fmt(pd.meanRev, 2) : 'No reading');
+    html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), um.c1, mrCtxGradeMsl.valStr);
+    html += mrStaleScorecardNoteHtml(mrCtxGradeMsl);
     html += critRow(2, 'Put credit ≥ 42% of width and width ≤ 20% of price ' + wtPill('og'), um.c2, (um.putCreditPct != null ? fmt(um.putCreditPct, 1) + '% credit' : '—') + (um.spreadWidthPct != null ? ' · ' + fmt(um.spreadWidthPct, 0) + '% wide' : ''));
     html += critRow(3, 'Call intrinsic/extrinsic 40–60% ' + wtPill('og'), um.c3, um.callRatio != null ? fmt(um.callRatio * 100, 0) + '/' + fmt((1 - um.callRatio) * 100, 0) : 'N/A');
     html += critRow(4, 'Risk ≤ 50% of the synthetic long and breakeven within 10% ' + wtPill('og'), um.c8, um.riskRatio != null ? fmt(um.riskRatio, 0) + '% of the SL' : 'N/A');
@@ -8038,7 +8120,8 @@ async function gradeMsl() {
       if (g.wideSpread) sw.push('⚠ <strong>Wide bid-ask on the ' + leg[0] + ':</strong> ' + fmt(g.spreadPct, 0) + '% of mid (bid ' + fmtDollar(ch.bid[ix]) + ' / ask ' + fmtDollar(ch.ask[ix]) + '). The mid likely won\'t fill.');
       if (g.thinOi) sw.push('⚠ <strong>Thin open interest on the ' + leg[0] + ':</strong> only ' + ch.openInterest[ix] + ' contracts — may be hard to fill at a fair price.');
     });
-    if (um.c1 !== true) sw.push('💡 <strong>Not at the −2 MR trigger:</strong> MSL is a mean-reversion play — best entered at a 4H low. This is a timing gate, independent of your strikes.');
+    pushMrStaleAnalyzerNeed(sw, mrCtxGradeMsl, um.t1Pass && um.weighted >= 7);
+    if (um.c1 !== true && !mrCtxGradeMsl.stale) sw.push('💡 <strong>Not at the −2 MR trigger:</strong> MSL is a mean-reversion play — best entered at a 4H low. This is a timing gate, independent of your strikes.');
     if (um.c2 !== true && um.putCreditPct != null) sw.push('⚠️ <strong>Put credit ' + fmt(um.putCreditPct, 1) + '% (&lt; 42%):</strong> ' + mslPutCreditGuidance(um.putCreditPct) + (rm ? ' The app’s ATM short put is ' + fmtDollar(rm.soldPutStrike) + '.' : ''));
     if (um.c8 !== true && um.riskVsStockPct != null) sw.push('⚠️ <strong>Risk ' + fmt(um.riskVsStockPct, 0) + '% of owning the stock (> 50%):</strong> over Laura\'s "less than half" rule (MM60). A wider bull-put spread or a tighter (deeper) call lowers the max risk; usually it only clears 50% at a lower entry / lower IV.');
     if (um.c3 !== true && um.callRatio != null) sw.push('💡 <strong>Call I/E off 50/50 (' + fmt(um.callRatio * 100, 0) + '/' + fmt((1 - um.callRatio) * 100, 0) + '):</strong> ' + (um.callRatio > 0.60 ? 'too deep — try a higher strike' : 'not deep enough — try a lower strike') + ' (app picks ' + (rm ? fmtDollar(rm.callStrike) : '—') + ').');
@@ -8070,6 +8153,7 @@ async function runMsl(forceTicker, overrideExpiry) {
     var pd = await fetchPriceData(ticker);
 
     pd.meanRev = realMeanRev(ticker);
+    pd.__mrTicker = ticker;
 
     setStatus('msl-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
@@ -8172,7 +8256,8 @@ async function runMsl(forceTicker, overrideExpiry) {
     var beAboveCur = (breakeven !== null && pd.price) ? ((breakeven / pd.price - 1) * 100) : null;
 
     // 6 criteria (IV Rank removed; added Call I/E quality and MSL-vs-SL Risk Reduction)
-    var c1 = !isNaN(pd.meanRev) ? pd.meanRev <= -2 : null; // Laura OG (MM46): entry at MR −2 (Deeply Oversold)
+    var mrCtxMsl = analyzerMrCtx(ticker, pd, 'bull');
+    var c1 = mrCtxMsl.pass;
     var c2 = putCreditPct !== null ? putCreditPct >= 42 : null;  // Laura's floor; >=50% = ideal (badge)
     var c2Ideal = putCreditPct !== null && putCreditPct >= 50;
     var c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null; // 50/50 I/E (40-60 pass, 45-55 ideal)
@@ -8312,9 +8397,13 @@ async function runMsl(forceTicker, overrideExpiry) {
     var riskVsSlPct = (slRiskShare && slRiskShare > 0 && mslRiskShare != null) ? (mslRiskShare / slRiskShare * 100) : null;
     c8 = andPass(riskVsSlPct != null ? riskVsSlPct <= 50 : null, c11);
     var threeXPass = target3xAboveHigh === true ? false : (target3xAboveHigh === false ? true : null);
+    var mslGradeCaps = (mrCtxMsl.mrCaps || []).slice();
+    if (threeXPass === false) mslGradeCaps.push('B');
+    var structStrongMsl = false;
     var _mslFold = letterFromParts([
       flagPoint(c1, OG, true), flagPoint(c2, OG), flagPoint(c3, OG), flagPoint(c8, OG), flagPoint(threeXPass, OG)
-    ], c1, threeXPass === false ? ['B'] : []);
+    ], c1, mslGradeCaps);
+    structStrongMsl = _mslFold.structTotal > 0 && _mslFold.structScore / _mslFold.structTotal >= 0.70;
     score = _mslFold.score;
     var _mslTotal = _mslFold.total;
     var _mslGrade = _mslFold.grade;
@@ -8483,7 +8572,8 @@ async function runMsl(forceTicker, overrideExpiry) {
     var pPill2 = '<span class="wt-pill wt-t1"' + glossAttr('Tier-1 thesis gate — 2 points. Credit and risk have to pass before the other criteria matter.') + '>+2</span>';
     var pPill1 = '<span class="wt-pill wt-t2"' + glossAttr('Quality criterion — 1 point. I/E, net debit, DTE, and premium.') + '>+1</span>';
     html += '<div class="scorecard"><h3>MSL — Modified Synthetic Long — Score</h3><div class="criteria-list">';
-    html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), c1, !isNaN(pd.meanRev) ? fmt(pd.meanRev, 2) : 'No reading');
+    html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), c1, mrCtxMsl.valStr);
+    html += mrStaleScorecardNoteHtml(mrCtxMsl);
     html += critRow(2, 'Put credit ≥ 42% of width and width ≤ 20% of price ' + wtPill('og'), c2, (putCreditPct !== null ? fmt(putCreditPct,1) + '% credit' : '—') + (spreadWidthPct !== null ? ' · ' + fmt(spreadWidthPct, 0) + '% wide' : ''));
     html += critRow(3, 'Call intrinsic/extrinsic 40–60% ' + wtPill('og'), c3, (callRatio !== null && !isNaN(callRatio)) ? fmt(callRatio*100,0) + '/' + fmt((1-callRatio)*100,0) : 'N/A');
     html += critRow(4, 'Risk ≤ 50% of the synthetic long and breakeven within 10% ' + wtPill('og'), c8, (riskVsSlPct != null ? fmt(riskVsSlPct,0) + '% of the SL' : '—') + (beDiffPct != null ? ' · BE gap ' + fmt(beDiffPct, 1) + '%' : ''));
@@ -8572,8 +8662,8 @@ async function runMsl(forceTicker, overrideExpiry) {
 
     // Contextual suggestions
     var suggWarn = [], suggGood = [];
-    // MR "approaching" is a useful watch; a flatly-neutral MR is covered by the status line below (no dupe).
-    if (!c1 && !ethMrActive(ticker, 'bottom') && !isNaN(pd.meanRev) && pd.meanRev <= -1 && pd.meanRev > -2) {
+    pushMrStaleAnalyzerNeed(suggWarn, mrCtxMsl, structStrongMsl);
+    if (!c1 && !mrCtxMsl.stale && !ethMrActive(ticker, 'bottom') && !isNaN(pd.meanRev) && pd.meanRev <= -1 && pd.meanRev > -2) {
       suggWarn.push('💡 <strong>MR approaching:</strong> 4H Mean Reversion is ' + mrZone(pd.meanRev).label + ' — not yet at the −2 (Deeply Oversold) entry. Wait for a continued dip.');
     }
     if (!c2 && putCreditPct !== null) {
