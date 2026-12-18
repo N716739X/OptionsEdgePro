@@ -1157,6 +1157,173 @@ export function mrPasses(mr, direction, threshold) {
   return n <= (threshold == null ? -2 : threshold);
 }
 
+// MR freshness: 4H bar closes ~12:30 PM and 3:00 PM America/Chicago on US sessions.
+export const MR_STALE_MS = 5 * 24 * 60 * 60 * 1000;
+export const CC_MIN_OTM_PCT = 0.02;
+
+function chicagoDateParts(nowMs) {
+  const dtf = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', weekday: 'short', hour12: false,
+  });
+  const parts = {};
+  for (const p of dtf.formatToParts(new Date(nowMs))) {
+    if (p.type !== 'literal') parts[p.type] = p.value;
+  }
+  const h = Number(parts.hour);
+  return {
+    y: Number(parts.year),
+    m: Number(parts.month),
+    d: Number(parts.day),
+    h: h === 24 ? 0 : h,
+    mi: Number(parts.minute),
+    wd: parts.weekday,
+  };
+}
+
+function chicagoLocalToUtcMs(y, m, d, h, mi) {
+  let lo = Date.UTC(y, m - 1, d - 1, 0, 0);
+  let hi = Date.UTC(y, m - 1, d + 1, 23, 59);
+  for (let step = 0; step < 90; step++) {
+    const mid = Math.floor((lo + hi) / 2);
+    const p = chicagoDateParts(mid);
+    const cmp = p.y !== y ? p.y - y
+      : p.m !== m ? p.m - m
+        : p.d !== d ? p.d - d
+          : p.h !== h ? p.h - h
+            : p.mi - mi;
+    if (cmp === 0) {
+      let t = mid;
+      while (true) {
+        const prev = t - 1000;
+        const q = chicagoDateParts(prev);
+        if (q.y === y && q.m === m && q.d === d && q.h === h && q.mi === mi) t = prev;
+        else break;
+      }
+      return t;
+    }
+    if (cmp < 0) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return Date.UTC(y, m - 1, d, h + 6, mi);
+}
+
+function shiftChicagoCalendar(y, m, d, deltaDays) {
+  const anchor = chicagoLocalToUtcMs(y, m, d, 12, 0);
+  const p = chicagoDateParts(anchor + deltaDays * 86400000);
+  return { y: p.y, m: p.m, d: p.d, wd: p.wd };
+}
+
+function prevChicagoTradingDay(y, m, d) {
+  let cur = shiftChicagoCalendar(y, m, d, -1);
+  while (cur.wd === 'Sat' || cur.wd === 'Sun') cur = shiftChicagoCalendar(cur.y, cur.m, cur.d, -1);
+  return cur;
+}
+
+function nextChicagoTradingDay(y, m, d) {
+  let cur = shiftChicagoCalendar(y, m, d, 1);
+  while (cur.wd === 'Sat' || cur.wd === 'Sun') cur = shiftChicagoCalendar(cur.y, cur.m, cur.d, 1);
+  return cur;
+}
+
+const US_4H_CLOSE_MIN_CT = [12 * 60 + 30, 15 * 60];
+const US_4H_OPEN_MORNING_CT = { h: 8, m: 30 };
+const US_4H_OPEN_AFTERNOON_CT = { h: 12, m: 30 };
+
+// Bar-open timestamp (ms) of the most recent 4H bar that should have closed.
+export function latestClosedUs4hBarOpenMs(nowMs) {
+  const now = nowMs == null ? Date.now() : nowMs;
+  const p = chicagoDateParts(now);
+  const mins = p.h * 60 + p.mi;
+  if (p.wd === 'Sat' || p.wd === 'Sun') {
+    const fri = prevChicagoTradingDay(p.y, p.m, p.d);
+    return chicagoLocalToUtcMs(fri.y, fri.m, fri.d, US_4H_OPEN_AFTERNOON_CT.h, US_4H_OPEN_AFTERNOON_CT.m);
+  }
+  if (mins < US_4H_CLOSE_MIN_CT[0]) {
+    const prev = prevChicagoTradingDay(p.y, p.m, p.d);
+    return chicagoLocalToUtcMs(prev.y, prev.m, prev.d, US_4H_OPEN_AFTERNOON_CT.h, US_4H_OPEN_AFTERNOON_CT.m);
+  }
+  if (mins < US_4H_CLOSE_MIN_CT[1]) {
+    return chicagoLocalToUtcMs(p.y, p.m, p.d, US_4H_OPEN_MORNING_CT.h, US_4H_OPEN_MORNING_CT.m);
+  }
+  return chicagoLocalToUtcMs(p.y, p.m, p.d, US_4H_OPEN_AFTERNOON_CT.h, US_4H_OPEN_AFTERNOON_CT.m);
+}
+
+export function latestClosedUs4hBarCloseMs(nowMs) {
+  const now = nowMs == null ? Date.now() : nowMs;
+  const p = chicagoDateParts(now);
+  const mins = p.h * 60 + p.mi;
+  if (p.wd === 'Sat' || p.wd === 'Sun') {
+    const fri = prevChicagoTradingDay(p.y, p.m, p.d);
+    return chicagoLocalToUtcMs(fri.y, fri.m, fri.d, 15, 0);
+  }
+  if (mins < US_4H_CLOSE_MIN_CT[0]) {
+    const prev = prevChicagoTradingDay(p.y, p.m, p.d);
+    return chicagoLocalToUtcMs(prev.y, prev.m, prev.d, 15, 0);
+  }
+  if (mins < US_4H_CLOSE_MIN_CT[1]) {
+    return chicagoLocalToUtcMs(p.y, p.m, p.d, 12, 30);
+  }
+  return chicagoLocalToUtcMs(p.y, p.m, p.d, 15, 0);
+}
+
+export function nextUs4hBarCloseMs(nowMs) {
+  const now = nowMs == null ? Date.now() : nowMs;
+  const p = chicagoDateParts(now);
+  if (p.wd === 'Sat' || p.wd === 'Sun') {
+    const mon = nextChicagoTradingDay(p.y, p.m, p.d);
+    return chicagoLocalToUtcMs(mon.y, mon.m, mon.d, 12, 30);
+  }
+  const mins = p.h * 60 + p.mi;
+  if (mins < US_4H_CLOSE_MIN_CT[0]) return chicagoLocalToUtcMs(p.y, p.m, p.d, 12, 30);
+  if (mins < US_4H_CLOSE_MIN_CT[1]) return chicagoLocalToUtcMs(p.y, p.m, p.d, 15, 0);
+  const nxt = nextChicagoTradingDay(p.y, p.m, p.d);
+  return chicagoLocalToUtcMs(nxt.y, nxt.m, nxt.d, 12, 30);
+}
+
+export function formatMrPendingCt(nowMs) {
+  const closeMs = nextUs4hBarCloseMs(nowMs);
+  const label = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  }).format(new Date(closeMs));
+  return 'MR pending — next update ~' + label;
+}
+
+export function isMrStale(mrRecord, nowMs) {
+  if (!mrRecord) return false;
+  const val = finiteMr(mrRecord.value != null ? mrRecord.value : mrRecord.mr);
+  if (val == null) return false;
+  const now = nowMs == null ? Date.now() : nowMs;
+  const updatedAt = mrRecord.updatedAt != null ? Number(mrRecord.updatedAt) : null;
+  if (updatedAt != null && Number.isFinite(updatedAt) && now - updatedAt > MR_STALE_MS) return true;
+  const barKey = mrRecord.barKey != null ? mrRecord.barKey : mrRecord.bar_key;
+  if (barKey != null && Number.isFinite(Number(barKey))) {
+    const p = chicagoDateParts(now);
+    const mins = p.h * 60 + p.mi;
+    if (p.wd !== 'Sat' && p.wd !== 'Sun' && mins < US_4H_CLOSE_MIN_CT[0]) {
+      const todayMorningOpen = chicagoLocalToUtcMs(p.y, p.m, p.d, US_4H_OPEN_MORNING_CT.h, US_4H_OPEN_MORNING_CT.m);
+      const barDay = chicagoDateParts(Number(barKey));
+      const sameChicagoDay = barDay.y === p.y && barDay.m === p.m && barDay.d === p.d;
+      if (!sameChicagoDay && Number(barKey) < todayMorningOpen) return true;
+    }
+    return Number(barKey) < latestClosedUs4hBarOpenMs(now);
+  }
+  const latestClose = latestClosedUs4hBarCloseMs(now);
+  if (updatedAt != null && Number.isFinite(updatedAt)) return updatedAt < latestClose;
+  return false;
+}
+
+export function mrEffectivePass(mr, direction, mrRecord, nowMs) {
+  const n = finiteMr(mr);
+  if (n == null) return null;
+  if (isMrStale(mrRecord || {}, nowMs)) return false;
+  return mrPasses(n, direction);
+}
+
 // null pass = unknown, omitted from both numerator and denominator.
 export function flagPoint(pass, weight, isMr) {
   if (pass !== true && pass !== false) return null;
@@ -1216,6 +1383,79 @@ export function ccStrikeSmaPass(strike, sma200) {
 
 // Covered call passes when the strike is within 3% under resistance, at it, or above it.
 export const CC_RESIST_BAND = 0.03;
+export function ccUpDayPass(change) {
+  if (change == null || change === '') return null;
+  const c = Number(change);
+  return Number.isFinite(c) ? c > 0 : null;
+}
+
+export function ccStrikeTooClose(strike, price, minOtmPct) {
+  const k = finiteLevel(strike);
+  const px = finiteLevel(price);
+  if (k == null || px == null || px <= 0) return null;
+  const band = minOtmPct == null ? CC_MIN_OTM_PCT : Number(minOtmPct);
+  if (!Number.isFinite(band)) return null;
+  return ((k - px) / px) < band;
+}
+
+export function ccLetterCaps({ mrStale, upDayFail, strikeTooClose }) {
+  const caps = [];
+  if (mrStale) caps.push('B');
+  if (upDayFail) caps.push('B');
+  if (strikeTooClose) caps.push('B');
+  return caps;
+}
+
+function swingHighPivotsInWindow(highs, lows, window) {
+  const n = Math.min(highs && highs.length || 0, lows && lows.length || 0);
+  if (!n) return { pivots: [], periodHigh: null };
+  const start = Math.max(0, n - window);
+  const h = [];
+  const l = [];
+  for (let i = start; i < n; i++) {
+    const hv = Number(highs[i]);
+    const lv = Number(lows[i]);
+    if (Number.isFinite(hv) && Number.isFinite(lv)) {
+      h.push(hv);
+      l.push(lv);
+    }
+  }
+  if (!h.length) return { pivots: [], periodHigh: null };
+  const wing = 2;
+  const pivots = [];
+  for (let i = wing; i < h.length - wing; i++) {
+    let isHigh = true;
+    for (let k = 1; k <= wing; k++) {
+      if (!(h[i] > h[i - k] && h[i] > h[i + k])) { isHigh = false; break; }
+    }
+    if (isHigh) pivots.push(h[i]);
+  }
+  let periodHigh = -Infinity;
+  for (let i = 0; i < h.length; i++) if (h[i] > periodHigh) periodHigh = h[i];
+  return { pivots, periodHigh: Number.isFinite(periodHigh) ? periodHigh : null };
+}
+
+// Fixed CC resistance: 200 SMA and swing / period highs above spot — not a level that tracks price.
+export function ccFixedResistance(highs, lows, sma200, price) {
+  const px = Number(price);
+  if (!Number.isFinite(px)) return { resistance: null, resistanceKind: null };
+  const candidates = [];
+  const add = (level, kind) => {
+    const v = finiteLevel(level);
+    if (v != null && v > px) candidates.push({ level: v, kind });
+  };
+  add(sma200, '200 SMA');
+  const w20 = swingHighPivotsInWindow(highs, lows, 20);
+  const w60 = swingHighPivotsInWindow(highs, lows, 60);
+  for (const v of w20.pivots) add(v, '20d swing high');
+  for (const v of w60.pivots) add(v, '60d swing high');
+  add(w20.periodHigh, '20-day high');
+  add(w60.periodHigh, '60-day high');
+  if (!candidates.length) return { resistance: null, resistanceKind: null };
+  candidates.sort((a, b) => a.level - b.level);
+  return { resistance: candidates[0].level, resistanceKind: candidates[0].kind };
+}
+
 export function ccNearResistance(strike, resistance) {
   const k = finiteLevel(strike), r = finiteLevel(resistance);
   if (k == null || r == null || r <= 0) return null;
@@ -1334,24 +1574,30 @@ export const MR_STRONG_PCT = 0.70;
 // direction 'bull' passes at MR <= threshold (default -2). direction 'call' passes at MR >= threshold (default +2).
 // No reading keeps the structure total, caps the letter at B, and returns CONFIRM MR.
 // mrWeight defaults to one OG rule (2).
-export function liveMrScore({ structureScore, structureTotal, mr, direction, threshold, mrWeight }) {
+export function liveMrScore({
+  structureScore, structureTotal, mr, direction, threshold, mrWeight, mrRecord, nowMs, entryBlocked,
+}) {
   const passes = Math.max(0, Number(structureScore) || 0);
   const base = Math.max(0, Number(structureTotal) || 0);
   const w = mrWeight == null ? GRADE_PTS.og : mrWeight;
   const n = finiteMr(mr);
-  const mrPass = n == null ? null : (direction === 'call'
+  const now = nowMs == null ? Date.now() : nowMs;
+  const rec = mrRecord || (n == null ? null : { value: n });
+  const stale = n != null && isMrStale(rec, now);
+  const mrPass = n == null ? null : (stale ? false : (direction === 'call'
     ? n >= (threshold == null ? 2 : threshold)
-    : n <= (threshold == null ? -2 : threshold));
+    : n <= (threshold == null ? -2 : threshold)));
   const structureStrong = base > 0 && passes / base >= MR_STRONG_PCT;
   const parts = [
     base > 0 ? { earned: passes, weight: base, mr: false } : null,
     n == null ? null : { earned: mrPass ? w : 0, weight: w, mr: true },
   ];
   const graded = gradeFromParts(parts, mrPass, []);
+  const blocked = !!(entryBlocked && (entryBlocked.upDayFail || entryBlocked.strikeTooClose));
   let action = null;
   if (n == null) action = 'CONFIRM MR';
-  else if (structureStrong && mrPass) action = 'ENTRY READY';
-  else if (structureStrong && !mrPass) action = 'WAIT FOR MR';
+  else if (structureStrong && mrPass && !stale && !blocked) action = 'ENTRY READY';
+  else if (structureStrong && (stale || !mrPass || blocked)) action = 'WAIT FOR MR';
   return {
     score: graded.score,
     total: graded.total,
@@ -1360,6 +1606,8 @@ export function liveMrScore({ structureScore, structureTotal, mr, direction, thr
     mrPass,
     hasMr: n != null,
     structureStrong,
+    mrStale: stale,
+    mrPendingNote: stale ? formatMrPendingCt(now) : null,
   };
 }
 
@@ -2518,23 +2766,31 @@ async function writeScoreCache(env, ticker, partial) {
 
 function refreshCachedStrategy(part, kind, mr) {
   if (!part || part.pills !== 'og') return part;
-  const n = finiteMr(mr);
+  const mrRec = (mr && typeof mr === 'object') ? mr : { value: finiteMr(mr) };
+  const n = finiteMr(mrRec.value != null ? mrRec.value : mrRec);
+  const now = Date.now();
   if (kind === 'cc') {
-    const c2 = mrPasses(n, 'call');
+    const c2 = mrEffectivePass(n, 'call', mrRec, now);
     const resist = part.resist === true || part.resist === false ? part.resist : part.c3;
+    const caps = ccLetterCaps({
+      mrStale: isMrStale(mrRec, now),
+      upDayFail: part.upDayPass === false,
+      strikeTooClose: part.strikeTooClose === true,
+    });
     const graded = gradeFromParts(ccParts({
       mrPass: c2, resist, earn: part.c4, dte: part.c7,
-    }), c2, []);
+    }), c2, caps);
     const struct = sumGradeParts(ccParts({ mrPass: null, resist, earn: part.c4, dte: part.c7 }));
     const folded = liveMrScore({
-      structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'call',
+      structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'call', mrRecord: mrRec, nowMs: now,
+      entryBlocked: { upDayFail: part.upDayPass === false, strikeTooClose: part.strikeTooClose === true },
     });
     return Object.assign({}, part, {
       c2, c3: resist, resist, score: graded.score, total: graded.total, grade: graded.grade, action: folded.action,
     });
   }
   if (kind === 'synth') {
-    const c1 = mrPasses(n, 'bull');
+    const c1 = mrEffectivePass(n, 'bull', mrRec, now);
     const leaps = part.leaps === true || part.leaps === false ? part.leaps : part.c3;
     const graded = gradeFromParts(synthParts({
       mrPass: c1, leaps, sameStrike: part.sameStrike, liquidity: part.liq,
@@ -2543,7 +2799,7 @@ function refreshCachedStrategy(part, kind, mr) {
       mrPass: null, leaps, sameStrike: part.sameStrike, liquidity: part.liq,
     }));
     const folded = liveMrScore({
-      structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'bull',
+      structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'bull', mrRecord: mrRec, nowMs: now,
     });
     return Object.assign({}, part, {
       c1, mr: n, leaps, c3: leaps, chainScored: part.chainScored !== false,
@@ -2551,7 +2807,7 @@ function refreshCachedStrategy(part, kind, mr) {
     });
   }
   if (kind === 'msl') {
-    const c1 = mrPasses(n, 'bull');
+    const c1 = mrEffectivePass(n, 'bull', mrRec, now);
     const threeXPass = part.threeXPass === true || part.threeXPass === false
       ? part.threeXPass
       : (part.threeXFail === true ? false : (part.threeXFail === false ? true : null));
@@ -2563,7 +2819,7 @@ function refreshCachedStrategy(part, kind, mr) {
       mrPass: null, creditWidth: part.c2, ie: part.c3, riskBe: part.c8, threeX: threeXPass,
     }));
     const folded = liveMrScore({
-      structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'bull',
+      structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'bull', mrRecord: mrRec, nowMs: now,
     });
     return Object.assign({}, part, {
       c1, mr: n, threeXPass, chainScored: true, weighted: graded.score,
@@ -2631,6 +2887,7 @@ export function backfillFromScoreCache(live, cached, mr) {
 }
 
 export async function scoreTicker(ticker, env, mrRecord) {
+  const scoreNow = Date.now();
   const dataSources = { quote: 'marketdata', candles: 'none', earnings: 'none', chainMode: 'cached' };
   // Same cache + chain mode=cached path as the module helper, plus telemetry for this ticker.
   async function cachedFetch(url) {
@@ -2643,12 +2900,16 @@ export async function scoreTicker(ticker, env, mrRecord) {
   // Mean Reversion is the caller's TradingView webhook or manual entry — not a local proxy.
   const meanRev = finiteMr(mrRecord && mrRecord.value);
   const weeklyMeanRev = meanRev;
+  const mrStaleFlag = meanRev != null && isMrStale(mrRecord || {}, scoreNow);
   const ethMr = meanRev == null ? null : {
     value: meanRev,
     signal: (mrRecord && mrRecord.signal) || (meanRev <= -2 ? 'buy' : (meanRev >= 2 ? 'sell' : 'neutral')),
     interval: (mrRecord && mrRecord.interval) || null,
     source: (mrRecord && mrRecord.source) || 'webhook',
     updatedAt: mrRecord && mrRecord.updatedAt != null ? mrRecord.updatedAt : null,
+    barKey: mrRecord && mrRecord.barKey != null ? mrRecord.barKey : null,
+    stale: mrStaleFlag,
+    pendingNote: mrStaleFlag ? formatMrPendingCt(scoreNow) : null,
   };
   const [quote, candles] = await Promise.all([
     loadQuote(ticker, env, { getJson: cachedFetch }),
@@ -2671,9 +2932,10 @@ export async function scoreTicker(ticker, env, mrRecord) {
   if (candles.highs && candles.highs.length && candles.lows && candles.lows.length && Number.isFinite(price)) {
     const adj = swingLevels(candles.highs, candles.lows, 60, { price, week52H, week52L });
     support = adj.support;
-    resistance = adj.resistance;
     supportKind = adj.supportKind;
-    resistanceKind = adj.resistanceKind;
+    const ccResFixed = ccFixedResistance(candles.highs, candles.lows, sma200, price);
+    resistance = ccResFixed.resistance != null ? ccResFixed.resistance : adj.resistance;
+    resistanceKind = ccResFixed.resistanceKind || adj.resistanceKind;
   }
 
   // Phase 2: expirations. ATR already came off the daily candles.
@@ -2783,10 +3045,17 @@ export async function scoreTicker(ticker, env, mrRecord) {
   const ccPremPct = (ccPremium && price) ? (ccPremium / price * 100) : null;
   const ccResist = ccNearResistance(ccStrike, resistance);
   const ccPerfection = ccStrikeSmaPass(ccStrike, sma200);
+  const ccUpDay = ccUpDayPass(change);
+  const ccTooClose = ccStrikeTooClose(ccStrike, price);
+  const ccCaps = ccLetterCaps({
+    mrStale: mrStaleFlag,
+    upDayFail: ccUpDay === false,
+    strikeTooClose: ccTooClose === true,
+  });
 
   // Four Laura pills each. Price vs the 200 SMA is not a CSP or CC test.
   const put_c1 = null;
-  const put_c2 = mrPasses(meanRev, 'bull');
+  const put_c2 = mrEffectivePass(meanRev, 'bull', mrRecord, scoreNow);
   const put_c3 = null;
   const put_c4 = earningsRisk === null ? null : !earningsRisk;
   const put_c5 = null;
@@ -2801,11 +3070,11 @@ export async function scoreTicker(ticker, env, mrRecord) {
   }));
   const putFold = liveMrScore({
     structureScore: putStruct.score, structureTotal: putStruct.total,
-    mr: meanRev, direction: 'bull',
+    mr: meanRev, direction: 'bull', mrRecord, nowMs: scoreNow,
   });
 
   const cc_c1 = null;
-  const cc_c2 = mrPasses(meanRev, 'call');
+  const cc_c2 = mrEffectivePass(meanRev, 'call', mrRecord, scoreNow);
   const cc_c3 = ccResist;
   const cc_c4 = ccEarnRisk === null ? null : !ccEarnRisk;
   const cc_c5 = null;
@@ -2813,13 +3082,14 @@ export async function scoreTicker(ticker, env, mrRecord) {
   const cc_c7 = incomeDtePass(ccDte, ccExpiry);
   const ccGraded = gradeFromParts(ccParts({
     mrPass: cc_c2, resist: cc_c3, earn: cc_c4, dte: cc_c7,
-  }), cc_c2, []);
+  }), cc_c2, ccCaps);
   const ccStruct = sumGradeParts(ccParts({
     mrPass: null, resist: cc_c3, earn: cc_c4, dte: cc_c7,
   }));
   const ccFold = liveMrScore({
     structureScore: ccStruct.score, structureTotal: ccStruct.total,
-    mr: meanRev, direction: 'call',
+    mr: meanRev, direction: 'call', mrRecord, nowMs: scoreNow,
+    entryBlocked: { upDayFail: ccUpDay === false, strikeTooClose: ccTooClose === true },
   });
 
   // Synth picks the furthest LEAPS (>365 DTE) whose ATM strike has OI ≥ 100,
@@ -2871,24 +3141,26 @@ export async function scoreTicker(ticker, env, mrRecord) {
   }
   const chainScored = !!(synthCh.chainScored && mslCh.chainScored);
 
+  const synthMrPass = mrEffectivePass(meanRev, 'bull', mrRecord, scoreNow);
   const synthGraded = gradeFromParts(synthParts({
-    mrPass: mrPasses(meanRev, 'bull'), leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liquidity: synthCh.liq,
-  }), mrPasses(meanRev, 'bull'), []);
+    mrPass: synthMrPass, leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liquidity: synthCh.liq,
+  }), synthMrPass, []);
   const synthStruct = sumGradeParts(synthParts({
     mrPass: null, leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liquidity: synthCh.liq,
   }));
   const synthFold = liveMrScore({
-    structureScore: synthStruct.score, structureTotal: synthStruct.total, mr: meanRev, direction: 'bull',
+    structureScore: synthStruct.score, structureTotal: synthStruct.total, mr: meanRev, direction: 'bull', mrRecord, nowMs: scoreNow,
   });
   const mslCaps = mslLetterCaps({ threeXFail: mslCh.threeXFail });
+  const mslMrPass = mrEffectivePass(meanRev, 'bull', mrRecord, scoreNow);
   const mslGraded = gradeFromParts(mslParts({
-    mrPass: mrPasses(meanRev, 'bull'), creditWidth: mslCh.c2, ie: mslCh.c3, riskBe: mslCh.c8, threeX: mslCh.threeXPass,
-  }), mrPasses(meanRev, 'bull'), mslCaps);
+    mrPass: mslMrPass, creditWidth: mslCh.c2, ie: mslCh.c3, riskBe: mslCh.c8, threeX: mslCh.threeXPass,
+  }), mslMrPass, mslCaps);
   const mslStruct = sumGradeParts(mslParts({
     mrPass: null, creditWidth: mslCh.c2, ie: mslCh.c3, riskBe: mslCh.c8, threeX: mslCh.threeXPass,
   }));
   const mslFold = liveMrScore({
-    structureScore: mslStruct.score, structureTotal: mslStruct.total, mr: meanRev, direction: 'bull',
+    structureScore: mslStruct.score, structureTotal: mslStruct.total, mr: meanRev, direction: 'bull', mrRecord, nowMs: scoreNow,
   });
   // Structure badge stays Ideal/Watch/Wait (MR excluded). `action` is the MR pill:
   // ENTRY READY, WAIT FOR MR, or CONFIRM MR when no webhook/manual reading exists yet.
@@ -2911,7 +3183,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
     ccChainOk: ccLive,
     ccExpiry, ccDte, ccStrike, ccPremium, ccPremPct, ccPerfection, ccDelta,
     put:   { score: putGraded.score, total: putGraded.total, grade: putGraded.grade, badge: putBadge, action: putFold.action, pills: 'og', support, supportKind, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7, c8: put_c8 },
-    cc:    { score: ccGraded.score, total: ccGraded.total, grade: ccGraded.grade, badge: ccBadge, action: ccFold.action, pills: 'og', resist: cc_c3, perfection: ccPerfection, resistance, resistanceKind, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
+    cc:    { score: ccGraded.score, total: ccGraded.total, grade: ccGraded.grade, badge: ccBadge, action: ccFold.action, pills: 'og', resist: cc_c3, perfection: ccPerfection, resistance, resistanceKind, upDayPass: ccUpDay, strikeTooClose: ccTooClose, mrPendingNote: ccFold.mrPendingNote, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
     synth: { score: synthGraded.score, total: synthGraded.total, grade: synthGraded.grade, badge: synthBadge, action: synthFold.action, pills: 'og', chainScored: synthLive, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
              expiry: leapsExpiry, leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liq: synthCh.liq, oiPick: synthCh.oiPick === true, strike: synthCh.strike, dte: synthCh.dte,
              c1: synthCh.c1, c2: synthCh.c2, c3: synthCh.leaps, c4: null, c5: null, c6: null, c7: null },
@@ -3325,6 +3597,7 @@ function mrRecordFromRow(r, sourceFallback) {
     interval: r.interval || null,
     source: r.source || sourceFallback || 'webhook',
     updatedAt: r.updated_at != null ? r.updated_at : null,
+    barKey: r.bar_key != null ? r.bar_key : null,
   };
 }
 
@@ -3334,7 +3607,7 @@ async function loadMrMap(env, userId) {
   if (!env || !env.DB) return map;
   try {
     const userRows = await env.DB.prepare(
-      "SELECT ticker, signal, mr_value, interval, source, updated_at FROM user_mr_signals WHERE user_id = ?"
+      "SELECT ticker, signal, mr_value, interval, source, updated_at, bar_key FROM user_mr_signals WHERE user_id = ?"
     ).bind(userId).all();
     for (const r of ((userRows && userRows.results) || [])) {
       map[String(r.ticker).toUpperCase()] = mrRecordFromRow(r);
@@ -3342,7 +3615,7 @@ async function loadMrMap(env, userId) {
   } catch (e) { /* per-user table is best-effort */ }
   try {
     const globalRows = await env.DB.prepare(
-      "SELECT ticker, signal, mr_value, interval, updated_at FROM mr_signals"
+      "SELECT ticker, signal, mr_value, interval, updated_at, bar_key FROM mr_signals"
     ).all();
     for (const r of ((globalRows && globalRows.results) || [])) {
       const tk = String(r.ticker).toUpperCase();
