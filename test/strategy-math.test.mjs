@@ -107,7 +107,7 @@ test('IV rank source is seed, accum, or null for the proxy fallback', () => {
   assert.equal(youngUnseeded.source, 'accum');
 });
 
-test('scoreMslChains 3x target is call strike + 4 x net debit, not 3 x risk', () => {
+test('scoreMslChains 3x target is call strike + 3 x net debit', () => {
   const price = 100;
   const callChain = {
     strike: [70],
@@ -124,7 +124,9 @@ test('scoreMslChains 3x target is call strike + 4 x net debit, not 3 x risk', ()
   assert.equal(out.chainScored, true);
   const netDebit = 40 - (14 - 4);
   const callStrike = 70;
-  assert.equal(out.target3x, callStrike + 4 * netDebit);
+  assert.equal(out.target3x, callStrike + 3 * netDebit);
+  assert.equal(out.target3x, 160);
+  assert.equal(out.threeXFail, true);
   const risk = netDebit + 20;
   assert.notEqual(out.target3x, callStrike + 3 * risk);
 });

@@ -1028,19 +1028,17 @@ function isMonthlyOpex(dateStr) {
   return isThirdFriday(y + '-' + m + '-' + dd);
 }
 
-// Income CSP/CC duration. A 3rd-Friday monthly (including MarketData's Thursday
-// settlement date) passes at 27–50 DTE, the same grace findBestExpiry uses.
-// Weeklies stay on the strict 30–45 window, so 29 DTE fails unless it is monthly OPEX.
-export function incomeDtePass(dte, expiry) {
+// Income CSP/CC duration. Every expiration — weekly or 3rd-Friday monthly — is
+// strict 30–45 DTE. There is no 27–50 monthly grace window.
+export function incomeDtePass(dte, _expiry) {
+  void _expiry;
   if (dte == null || !Number.isFinite(Number(dte))) return null;
   const n = Number(dte);
-  if (expiry && isMonthlyOpex(expiry)) return n >= 27 && n <= 50;
   return n >= 30 && n <= 45;
 }
 
-// For the standard 30–45 DTE income window (or an explicit preferMonthly), a 3rd-Friday
-// monthly gets a 27–50 DTE grace window and beats a non-monthly weekly inside 30–45.
-// That keeps a 29-DTE monthly OPEX ahead of a 36-DTE weekly.
+// Expirations outside [minDTE, maxDTE] are ignored. A 3rd-Friday monthly that is
+// already inside the window is preferred; it does not widen the window.
 export function findBestExpiry(expirations, minDTE, maxDTE, opts) {
   const list = Array.isArray(expirations) ? expirations : [];
   const now = opts && opts.now != null ? opts.now : undefined;
@@ -1049,16 +1047,6 @@ export function findBestExpiry(expirations, minDTE, maxDTE, opts) {
     const d = dteOf(e);
     return d !== null && d >= lo && d <= hi;
   };
-  const preferMonthly = (opts && opts.preferMonthly === true) || (Number(minDTE) === 30 && Number(maxDTE) === 45);
-  if (preferMonthly) {
-    const monthlies = list.filter(e => isMonthlyOpex(e) && inRange(e, 27, 50));
-    if (monthlies.length) {
-      const inside = monthlies.filter(e => inRange(e, minDTE, maxDTE));
-      const pool = (inside.length ? inside : monthlies).slice();
-      pool.sort((a, b) => dteOf(a) - dteOf(b));
-      return pool[0];
-    }
-  }
   const candidates = list.filter(e => inRange(e, minDTE, maxDTE));
   const monthly = candidates.filter(isMonthlyOpex);
   if (monthly.length > 0) return monthly[0];
@@ -1099,12 +1087,12 @@ function badgeInfo(score, total, isScored) {
   return { cls: 'badge-notready', txt: 'WAIT \u00b7 ' + score + '/' + total };
 }
 
-// Point scheme (integer, half-weight quality checks):
-//   Laura OG rule = 2. App quality check = 1 (half an OG rule).
-//   MSL credit and risk gates = 4 (double an OG rule) and also cap the letter.
-//   MR is an OG rule (2) plus an A-grade gate: unset or failing caps the letter at B.
-export const GRADE_PTS = { og: 2, quality: 1, gate: 4 };
-export const MSL_RISK_NEARMISS = 55;
+// Every scored pill is one Laura OG rule (2 points). App quality checks are not
+// scored. Equal weights keep the letter cutoffs on whole-pill boundaries:
+//   4 pills → 100% A, 75% B, 50% D, 25% F
+//   5 pills → 100% A, 80% B, 60% C, 40% D, 20% F
+// MR is also an A-grade gate: unset or failing caps the letter at B.
+export const GRADE_PTS = { og: 2 };
 
 const GRADE_RANK = { A: 5, B: 4, C: 3, D: 2, F: 1 };
 export function capGrade(g, maxG) {
@@ -1158,20 +1146,77 @@ export function gradeFromParts(parts, mrPass, caps) {
   };
 }
 
-// CSP income: breakeven (strike − premium) at or below the daily 200 SMA. Course 201 L5.
-export function cspBreakevenPass(strike, premium, sma200) {
-  if (strike == null || premium == null || sma200 == null || strike === '' || premium === '' || sma200 === '') return null;
-  const s = Number(strike), p = Number(premium), m = Number(sma200);
-  if (![s, p, m].every(Number.isFinite)) return null;
-  return (s - p) <= m;
+// CSP income: breakeven (strike − premium) at or below support OR the daily 200 SMA.
+// Either level is enough. Missing levels are skipped; both missing → unknown.
+function finiteLevel(v) {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
 }
 
-// Covered call: daily 200 MA at or above the strike sold. Course 202.
+export function cspBreakevenPass(strike, premium, sma200, support) {
+  const s = finiteLevel(strike), p = finiteLevel(premium);
+  if (s == null || p == null) return null;
+  const be = s - p;
+  const levels = [finiteLevel(sma200), finiteLevel(support)].filter(v => v != null);
+  if (!levels.length) return null;
+  return levels.some(level => be <= level);
+}
+
+// Unscored covered-call flag: daily 200 SMA at or above the strike. Not a pill.
 export function ccStrikeSmaPass(strike, sma200) {
   if (strike == null || sma200 == null || strike === '' || sma200 === '') return null;
   const k = Number(strike), m = Number(sma200);
   if (!Number.isFinite(k) || !Number.isFinite(m)) return null;
   return m >= k;
+}
+
+// Covered call passes when the strike is within 3% under resistance, at it, or above it.
+export const CC_RESIST_BAND = 0.03;
+export function ccNearResistance(strike, resistance) {
+  const k = finiteLevel(strike), r = finiteLevel(resistance);
+  if (k == null || r == null || r <= 0) return null;
+  return k >= r * (1 - CC_RESIST_BAND);
+}
+
+// Nearest listed strike to resistance. With no resistance, the nearest strike at or
+// above the price (else the nearest strike). Not the old 5–12% OTM band.
+export function pickCoveredCallStrike(strikes, resistance, price) {
+  const list = [];
+  const arr = strikes || [];
+  for (let i = 0; i < arr.length; i++) {
+    const k = Number(arr[i]);
+    if (Number.isFinite(k)) list.push({ k, i });
+  }
+  if (!list.length) return { idx: -1, strike: null };
+  const target = finiteLevel(resistance);
+  if (target != null) {
+    list.sort((a, b) => Math.abs(a.k - target) - Math.abs(b.k - target) || a.k - b.k);
+    return { idx: list[0].i, strike: list[0].k };
+  }
+  const px = Number(price);
+  const otm = Number.isFinite(px) ? list.filter(x => x.k >= px) : [];
+  const pool = otm.length ? otm.slice() : list.slice();
+  pool.sort((a, b) => {
+    const da = Number.isFinite(px) ? Math.abs(a.k - px) : a.k;
+    const db = Number.isFinite(px) ? Math.abs(b.k - px) : b.k;
+    return da - db || a.k - b.k;
+  });
+  return { idx: pool[0].i, strike: pool[0].k };
+}
+
+// Both sides known and true → pass. Either side false → fail. Otherwise unknown.
+export function andPass(a, b) {
+  if (a === false || b === false) return false;
+  if (a === true && b === true) return true;
+  return null;
+}
+
+// Laura's 3× target: call strike + 3 × net debit. GOOG 240 call, $75 debit → 465.
+export function mslTarget3x(callStrike, netDebit) {
+  const k = Number(callStrike), d = Number(netDebit);
+  if (!Number.isFinite(k) || !Number.isFinite(d)) return null;
+  return k + 3 * d;
 }
 
 // MSL long-put spread width. Selection may go to 30%; the scored OG rule passes only at ≤20%.
@@ -1181,51 +1226,50 @@ export function mslWidthPass(width, price) {
   return (w / px) <= 0.20;
 }
 
-export function mslLetterCaps({ creditPass, riskPass, riskVsStock, threeXFail }) {
-  const caps = [];
-  if (creditPass !== true || riskPass !== true) {
-    const near = creditPass === true && riskPass !== true
-      && riskVsStock != null && Number(riskVsStock) <= MSL_RISK_NEARMISS;
-    caps.push(near ? 'C' : 'D');
-  }
-  if (threeXFail === true) caps.push('B');
-  return caps;
+// A failing 3× test caps the letter at B. Credit and risk are ordinary pills.
+export function mslLetterCaps({ threeXFail }) {
+  return threeXFail === true ? ['B'] : [];
 }
 
-// CSP / CC parts. deltaQuality: the 0.15–0.25 income band is an app check (1 pt).
-// Accumulation's 0.40–0.60 ATM band is an OG rule (2 pt). Breakeven is income-only (pass null to omit).
-export function incomeParts({ mrPass, sma, breakeven, earn, dte, prem, delta, deltaQuality }) {
+// CSP: MR, breakeven vs support or 200 SMA, earnings, 30–45 DTE.
+export function cspParts({ mrPass, breakeven, earn, dte }) {
   return [
     flagPoint(mrPass, GRADE_PTS.og, true),
-    flagPoint(sma, GRADE_PTS.og),
     flagPoint(breakeven, GRADE_PTS.og),
     flagPoint(earn, GRADE_PTS.og),
     flagPoint(dte, GRADE_PTS.og),
-    flagPoint(prem, GRADE_PTS.quality),
-    flagPoint(delta, deltaQuality ? GRADE_PTS.quality : GRADE_PTS.og),
   ];
 }
 
-export function synthParts({ mrPass, dte, debit, spread }) {
+// Covered call: MR, strike near resistance, earnings, 30–45 DTE.
+export function ccParts({ mrPass, resist, earn, dte }) {
   return [
     flagPoint(mrPass, GRADE_PTS.og, true),
+    flagPoint(resist, GRADE_PTS.og),
+    flagPoint(earn, GRADE_PTS.og),
     flagPoint(dte, GRADE_PTS.og),
-    flagPoint(debit, GRADE_PTS.quality),
-    flagPoint(spread, GRADE_PTS.quality),
   ];
 }
 
-export function mslParts({ mrPass, credit, risk, ie, dte, debit, prem, width, be10 }) {
+// Synthetic long: MR, furthest LEAPS >365, same-strike ATM, liquidity.
+export function synthParts({ mrPass, leaps, sameStrike, liquidity }) {
   return [
     flagPoint(mrPass, GRADE_PTS.og, true),
-    flagPoint(credit, GRADE_PTS.gate),
-    flagPoint(risk, GRADE_PTS.gate),
+    flagPoint(leaps, GRADE_PTS.og),
+    flagPoint(sameStrike, GRADE_PTS.og),
+    flagPoint(liquidity, GRADE_PTS.og),
+  ];
+}
+
+// MSL: MR, credit≥42% AND width≤20%, 50/50 call, risk≤50% of the SL AND breakeven
+// within 10%, and the 3× test. LEAPS duration is a filter, not a pill.
+export function mslParts({ mrPass, creditWidth, ie, riskBe, threeX }) {
+  return [
+    flagPoint(mrPass, GRADE_PTS.og, true),
+    flagPoint(creditWidth, GRADE_PTS.og),
     flagPoint(ie, GRADE_PTS.og),
-    flagPoint(dte, GRADE_PTS.og),
-    flagPoint(width, GRADE_PTS.og),
-    flagPoint(be10, GRADE_PTS.og),
-    flagPoint(debit, GRADE_PTS.quality),
-    flagPoint(prem, GRADE_PTS.quality),
+    flagPoint(riskBe, GRADE_PTS.og),
+    flagPoint(threeX, GRADE_PTS.og),
   ];
 }
 
@@ -1356,11 +1400,13 @@ export function mslPutCreditGuidance(putCreditPct) {
 // cards match the analyzers, without the client needing to fetch chains (phase 3).
 function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   const rawCall = callChain, rawPut = putChain;
-  const out = { chainScored: false, expiry: expiry, mr: mr,
-    c1: mrAtMost(mr, -2), c2: null, c3: null, c4: dte >= 365, c5: null, c6: null, c7: null, c8: null, c9: null,
+  const out = { chainScored: false, expiry: expiry, mr: mr, pills: 'og',
+    c1: mrAtMost(mr, -2), c2: null, c3: null, c4: null, c5: null, c6: null, c7: null, c8: null, c9: null,
     c10: null, c11: null,
     weighted: null, t1Pass: null, score: null, callRatio: null, netDebitPct: null, putCreditPct: null, riskRatio: null,
-    threeXFail: null, target3x: null, move3xPct: null };
+    threeXFail: null, threeXPass: null, target3x: null, move3xPct: null };
+  // LEAPS longer than a year is a silent filter. Shorter chains are not scored.
+  if (!(Number(dte) > 365)) return out;
   if (!callChain || !callChain.strike || !putChain || !putChain.strike || !callChain.strike.length || !putChain.strike.length) return out;
   callChain = mslFilterRoundStrikes(callChain, price);
   putChain = mslFilterRoundStrikes(putChain, price);
@@ -1444,49 +1490,42 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   const soldPutOI = putChain.openInterest ? putChain.openInterest[soldPutIdx] : null;
   const netDebit = (callMid !== null && putSpreadCredit !== null) ? callMid - putSpreadCredit : null;
   const netDebitPct = (netDebit !== null && price) ? (netDebit / price * 100) : null;
-  // SL comparison (MM56): the SAME deep-ITM call + a short ATM put (no protective lower put).
-  let atmPutIdx = -1, atmBest = Infinity;
-  for (let s = 0; s < putChain.strike.length; s++) { const sd = Math.abs(putChain.strike[s] - price); if (sd < atmBest) { atmBest = sd; atmPutIdx = s; } }
-  const slPutStrike = atmPutIdx >= 0 ? putChain.strike[atmPutIdx] : null;
-  const slPutMid = (atmPutIdx >= 0 && putChain.mid) ? putChain.mid[atmPutIdx] : null;
-  const slNetDebit = (callMid !== null && slPutMid !== null) ? callMid - slPutMid : null;
-  const slRisk = (slNetDebit !== null && slPutStrike) ? (slPutStrike + slNetDebit) : null;
   const mslRisk = (netDebit !== null && spreadWidth > 0) ? (netDebit + spreadWidth) : null;
-  const riskRatio = (slRisk && slRisk > 0 && mslRisk !== null) ? (mslRisk / slRisk * 100) : null;
-  // MM60 risk gate: MSL risk ≤ 50% of owning the stock (price per share), not vs the synthetic long.
-  const riskVsStockPct = (mslRisk !== null && price) ? (mslRisk / price * 100) : null;
-  out.c2 = putCreditPct !== null ? putCreditPct >= 42 : null;
-  out.c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
-  out.c5 = netDebitPct !== null ? netDebitPct <= 45 : null; // app quality check (half weight): net debit sanity cap ≤45%
-  out.c6 = callOI !== null ? callOI >= 500 : null;
-  out.c7 = soldPutOI !== null ? soldPutOI >= 500 : null;
-  out.c8 = riskVsStockPct !== null ? riskVsStockPct <= 50 : null; // MM60 gate: ≤ 50% of owning stock
-  out.c9 = (putSpreadCredit !== null && price) ? ((putSpreadCredit / price * 100) >= 6) : null; // app quality check: credit ≥6% of price
+  const creditOk = putCreditPct !== null ? putCreditPct >= 42 : null;
   const spreadWidthPct = (spreadWidth > 0 && price) ? (spreadWidth / price * 100) : null;
   out.spreadWidthPct = spreadWidthPct;
-  out.c10 = mslWidthPass(spreadWidth, price); // OG: width ≤20% of price (selection may still use 30%)
+  out.c10 = mslWidthPass(spreadWidth, price); // width component of the combined pill; selection may use 30%
+  out.c2 = andPass(creditOk, out.c10); // one pill: credit ≥42% of width AND width ≤20% of price
+  out.c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
+  out.c5 = null; // net-debit cap is not a Laura rule
+  out.c6 = callOI !== null ? callOI >= 500 : null;
+  out.c7 = soldPutOI !== null ? soldPutOI >= 500 : null;
+  out.c9 = null; // credit ≥6% of price is not a Laura rule
   const mslBe = (callStrike != null && netDebit != null) ? (callStrike + netDebit) : null;
   const atmSl = sameStrikeAtmSynthetic(price, rawCall, rawPut);
   const slBe = atmSl ? atmSl.breakeven : null;
+  const slRisk = (atmSl && atmSl.netDebit != null) ? (atmSl.strike + atmSl.netDebit) : null;
+  const riskRatio = (slRisk && slRisk > 0 && mslRisk !== null) ? (mslRisk / slRisk * 100) : null;
+  const riskOk = riskRatio !== null ? riskRatio <= 50 : null;
   out.mslBreakeven = mslBe;
   out.slBreakeven = slBe;
-  out.c11 = breakevenWithin10(mslBe, slBe); // OG: MSL breakeven within 10% of the same-strike ATM SL
-  out.callRatio = callRatio; out.netDebitPct = netDebitPct; out.putCreditPct = putCreditPct; out.riskRatio = riskRatio; out.riskVsStockPct = riskVsStockPct;
-  // Laura's 3X PROFIT target = call strike + 4 × net debit (cash paid). Equivalent to
-  // breakeven + 3 × net debit: one multiple pays the debit back, three are profit.
-  // An earlier build used call strike + 3 × risk (debit + spread width). That is NOT this
-  // formula — see ONBOARDING.md. Flag when the target sits above the 52-wk high.
-  const target3x = (callStrike != null && netDebit != null) ? (callStrike + 4 * netDebit) : null;
+  out.c11 = breakevenWithin10(mslBe, slBe);
+  out.c8 = andPass(riskOk, out.c11); // one pill: risk ≤50% of the same-strike ATM synthetic AND breakeven within 10%
+  out.callRatio = callRatio; out.netDebitPct = netDebitPct; out.putCreditPct = putCreditPct; out.riskRatio = riskRatio; out.riskVsStockPct = null;
+  out.mslRisk = mslRisk; out.slRisk = slRisk;
+  // 3× target = call strike + 3 × net debit. GOOG 240 call at a $75 debit → 465.
+  // Above the 52-week high fails the pill and caps the letter at B.
+  const target3x = mslTarget3x(callStrike, netDebit);
   out.target3x = target3x;
   out.move3xPct = (target3x !== null && price) ? ((target3x / price - 1) * 100) : null;
   out.threeXFail = (target3x !== null && week52H) ? (target3x > week52H) : null;
+  out.threeXPass = out.threeXFail === true ? false : (out.threeXFail === false ? true : null);
   const mslGraded = gradeFromParts(
     mslParts({
-      mrPass: out.c1, credit: out.c2, risk: out.c8, ie: out.c3, dte: out.c4,
-      debit: out.c5, prem: out.c9, width: out.c10, be10: out.c11,
+      mrPass: out.c1, creditWidth: out.c2, ie: out.c3, riskBe: out.c8, threeX: out.threeXPass,
     }),
     out.c1,
-    mslLetterCaps({ creditPass: out.c2, riskPass: out.c8, riskVsStock: riskVsStockPct, threeXFail: out.threeXFail })
+    mslLetterCaps({ threeXFail: out.threeXFail })
   );
   out.score = mslGraded.score;
   out.total = mslGraded.total;
@@ -1760,8 +1799,61 @@ export function wilderAtrSeries(highs, lows, closes, period = 14) {
   return series;
 }
 
-// Daily candles → SMA of the most recent 200 closes, and the last 30 Wilder ATRs
-// (oldest-first, the order the sparkline already plots).
+// Support and resistance from the last 60 daily bars. A swing is a 2-bar pivot
+// (strictly beyond both neighbors). The most recent pivot wins; if none has
+// confirmed, the 60-day low / high is the level.
+export function swingLevels(highs, lows, window = 60) {
+  const n = Math.min(highs && highs.length || 0, lows && lows.length || 0);
+  const empty = { support: null, resistance: null, supportKind: null, resistanceKind: null };
+  if (!n) return empty;
+  const start = Math.max(0, n - window);
+  const h = [], l = [];
+  for (let i = start; i < n; i++) {
+    const hv = Number(highs[i]), lv = Number(lows[i]);
+    if (!Number.isFinite(hv) || !Number.isFinite(lv)) continue;
+    h.push(hv);
+    l.push(lv);
+  }
+  if (!h.length) return empty;
+  const wing = 2;
+  let swingLow = null, swingHigh = null;
+  for (let i = wing; i < l.length - wing; i++) {
+    let isLow = true, isHigh = true;
+    for (let k = 1; k <= wing; k++) {
+      if (!(l[i] < l[i - k] && l[i] < l[i + k])) isLow = false;
+      if (!(h[i] > h[i - k] && h[i] > h[i + k])) isHigh = false;
+    }
+    if (isLow) swingLow = l[i];
+    if (isHigh) swingHigh = h[i];
+  }
+  let dayLow = Infinity, dayHigh = -Infinity;
+  for (let i = 0; i < l.length; i++) {
+    if (l[i] < dayLow) dayLow = l[i];
+    if (h[i] > dayHigh) dayHigh = h[i];
+  }
+  return {
+    support: swingLow != null ? swingLow : dayLow,
+    resistance: swingHigh != null ? swingHigh : dayHigh,
+    supportKind: swingLow != null ? 'swing' : '60-day low',
+    resistanceKind: swingHigh != null ? 'swing' : '60-day high',
+  };
+}
+
+// Both legs known: OI at least 100 and bid-ask no wider than 15% of mid.
+// A known failure fails the pill. Nothing measured → unknown (omitted).
+export function legsLiquid(call, put) {
+  if (!call || !put) return null;
+  const c = legLiquidity(call.bid, call.ask, call.mid, call.oi);
+  const p = legLiquidity(put.bid, put.ask, put.mid, put.oi);
+  const oiFail = (call.oi != null && Number(call.oi) < LIQ_THIN_OI) || (put.oi != null && Number(put.oi) < LIQ_THIN_OI);
+  const spreadFail = c.wideSpread || p.wideSpread;
+  if (oiFail || spreadFail) return false;
+  const measured = call.oi != null && put.oi != null && c.spreadPct != null && p.spreadPct != null;
+  return measured ? true : null;
+}
+
+// Daily candles → SMA of the most recent 200 closes, the last 30 Wilder ATRs
+// (oldest-first), and 60-day swing support / resistance.
 export function indicatorsFromCandles(raw) {
   if (!raw || typeof raw !== 'object') return null;
   if (raw.s === 'error' || raw.s === 'no_data') return null;
@@ -1788,7 +1880,12 @@ export function indicatorsFromCandles(raw) {
   if (h.length === c.length && l.length === c.length && c.length >= 14) {
     atrSeries = wilderAtrSeries(h, l, c, 14).slice(-30);
   }
-  return { sma200, atrSeries };
+  const swings = (h.length === c.length && l.length === c.length) ? swingLevels(h, l, 60) : swingLevels([], [], 60);
+  return {
+    sma200, atrSeries,
+    support: swings.support, resistance: swings.resistance,
+    supportKind: swings.supportKind, resistanceKind: swings.resistanceKind,
+  };
 }
 
 export async function loadCandleIndicators(ticker, env, opts = {}) {
@@ -1798,7 +1895,11 @@ export async function loadCandleIndicators(ticker, env, opts = {}) {
     try {
       const raw = await getJson('https://api.marketdata.app/v1/stocks/candles/D/' + symbol + '/?countback=260&token=' + env.MD_TOKEN);
       const ind = indicatorsFromCandles(raw);
-      if (ind) return { sma200: ind.sma200, atrSeries: ind.atrSeries, source: 'marketdata' };
+      if (ind) return {
+        sma200: ind.sma200, atrSeries: ind.atrSeries, source: 'marketdata',
+        support: ind.support, resistance: ind.resistance,
+        supportKind: ind.supportKind, resistanceKind: ind.resistanceKind,
+      };
     } catch { /* TwelveData SMA + ATR below */ }
   }
   if (env && env.TD_KEY) {
@@ -1808,9 +1909,9 @@ export async function loadCandleIndicators(ticker, env, opts = {}) {
     const smaVals = (smaData && smaData.values) || [];
     const sma200 = parseFloat(smaVals.length > 0 ? smaVals[0].sma : (smaData && smaData.sma));
     const atrSeries = ((atrData && atrData.values) || []).map(v => parseFloat(v.atr)).reverse();
-    return { sma200, atrSeries, source: 'twelvedata' };
+    return { sma200, atrSeries, support: null, resistance: null, supportKind: null, resistanceKind: null, source: 'twelvedata' };
   }
-  return { sma200: NaN, atrSeries: [], source: 'none' };
+  return { sma200: NaN, atrSeries: [], support: null, resistance: null, supportKind: null, resistanceKind: null, source: 'none' };
 }
 
 export function reportDatesToYmd(reportDate) {
@@ -2033,9 +2134,11 @@ async function ivRankState(env, ticker, todayIv) {
 }
 
 function scoreSynthChains(price, mr, expiry, dte, callChain, putChain) {
-  const out = { chainScored: false, expiry: expiry, dte: dte, mr: mr,
-    c1: mrAtMost(mr, -2), c2: null, c3: dte >= 540, c4: null, c5: null, c6: null, c7: null, ivRank: null, netCostPct: null, score: null };
-  let slCall = null, slPut = null;
+  const out = { chainScored: false, expiry: expiry, dte: dte, mr: mr, pills: 'og',
+    c1: mrAtMost(mr, -2), c2: null, c3: null, c4: null, c5: null, c6: null, c7: null,
+    leaps: null, sameStrike: null, liq: null, oiPick: null,
+    ivRank: null, netCostPct: null, score: null };
+  let slCall = null, slPut = null, strike = null;
   if (callChain && callChain.strike && putChain && putChain.strike) {
     const putMap = {};
     for (let pi = 0; pi < putChain.strike.length; pi++) putMap[putChain.strike[pi]] = pi;
@@ -2047,32 +2150,56 @@ function scoreSynthChains(price, mr, expiry, dte, callChain, putChain) {
       if (dist < bestDist) { bestDist = dist; bestCI = i; bestPI = putMap[sk]; }
     }
     if (bestCI >= 0) {
-      slCall = { mid: callChain.mid ? callChain.mid[bestCI] : null, bid: callChain.bid ? callChain.bid[bestCI] : null, ask: callChain.ask ? callChain.ask[bestCI] : null, oi: callChain.openInterest ? callChain.openInterest[bestCI] : null };
-      slPut  = { mid: putChain.mid ? putChain.mid[bestPI] : null, bid: putChain.bid ? putChain.bid[bestPI] : null, ask: putChain.ask ? putChain.ask[bestPI] : null, oi: putChain.openInterest ? putChain.openInterest[bestPI] : null };
+      strike = callChain.strike[bestCI];
+      slCall = { strike, mid: callChain.mid ? callChain.mid[bestCI] : null, bid: callChain.bid ? callChain.bid[bestCI] : null, ask: callChain.ask ? callChain.ask[bestCI] : null, oi: callChain.openInterest ? callChain.openInterest[bestCI] : null };
+      slPut  = { strike: putChain.strike[bestPI], mid: putChain.mid ? putChain.mid[bestPI] : null, bid: putChain.bid ? putChain.bid[bestPI] : null, ask: putChain.ask ? putChain.ask[bestPI] : null, oi: putChain.openInterest ? putChain.openInterest[bestPI] : null };
     }
   }
   if (!slCall || !slPut) return out;
   const netCost = (slCall.mid !== null && slPut.mid !== null) ? slCall.mid - slPut.mid : null;
   const netCostPct = (netCost !== null && price) ? (netCost / price * 100) : null;
-  const callSpread = (slCall.bid !== null && slCall.ask !== null) ? slCall.ask - slCall.bid : null;
-  const putSpread = (slPut.bid !== null && slPut.ask !== null) ? slPut.ask - slPut.bid : null;
-  const callSpreadPct = (callSpread !== null && slCall.mid) ? (callSpread / slCall.mid * 100) : null;
-  const putSpreadPct = (putSpread !== null && slPut.mid) ? (putSpread / slPut.mid * 100) : null;
   if (putChain && putChain.iv && putChain.iv.length > 0) {
     const ivs = [];
     for (let k = 0; k < putChain.iv.length; k++) { const v = putChain.iv[k]; if (v !== null && v !== undefined && !isNaN(v) && v > 0) ivs.push(v <= 1 ? v * 100 : v); }
     if (ivs.length > 0) { ivs.sort((a, b) => a - b); const atmIV = ivs[Math.floor(ivs.length / 2)]; const range = ivs[ivs.length - 1] - ivs[0]; out.ivRank = range > 0 ? Math.min(100, Math.max(0, (atmIV - ivs[0]) / range * 100)) : 50; }
   }
   out.netCostPct = netCostPct;
-  out.c2 = null; // IV Rank is INFORMATIONAL for the SL, NOT scored — the sold put offsets the bought call
-                 // (put-call parity: a same-strike synthetic's net debit is IV-neutral), per Laura's message.
-  out.c4 = netCostPct !== null ? netCostPct <= 8 : null; // course SLs run ~5.5–7.5% of price
-  out.c5 = slCall.oi !== null ? slCall.oi >= 500 : null;
-  out.c6 = slPut.oi !== null ? slPut.oi >= 500 : null;
-  out.c7 = (callSpreadPct !== null && putSpreadPct !== null) ? (callSpreadPct <= 10 && putSpreadPct <= 10) : null;
-  out.score = [out.c1, out.c3, out.c4, out.c7].filter(x => x === true).length; // IV (c2) excluded — informational
+  out.strike = strike;
+  out.atmOi = (slCall.oi != null && slPut.oi != null) ? Math.min(Number(slCall.oi), Number(slPut.oi)) : null;
+  out.c2 = null; // IV Rank stays informational. A same-strike synthetic is roughly IV-neutral.
+  out.leaps = dte == null || !Number.isFinite(Number(dte)) ? null : Number(dte) > 365;
+  out.c3 = out.leaps;
+  out.sameStrike = slCall.strike === slPut.strike;
+  out.liq = legsLiquid(slCall, slPut);
+  out.c4 = null; // net-debit cap is not a Laura rule
+  out.c7 = null; // the old spread-only pill is replaced by the liquidity pill
+  const graded = gradeFromParts(synthParts({
+    mrPass: out.c1, leaps: out.leaps, sameStrike: out.sameStrike, liquidity: out.liq,
+  }), out.c1, []);
+  out.score = graded.score;
+  out.total = graded.total;
+  out.grade = graded.grade;
   out.chainScored = true;
   return out;
+}
+
+// Furthest LEAPS (DTE > 365) whose same-strike ATM open interest is at least 100.
+// Walks from the furthest expiration and stops at the first that clears. If none
+// of the scanned expirations clear, the furthest fetched chain is the fallback.
+export const LEAPS_SCAN_CAP = 3;
+export function leapsExpirations(expirations, now) {
+  const list = (Array.isArray(expirations) ? expirations : []).filter(e => {
+    const d = dteFromStr(e, now);
+    return d != null && d > 365;
+  });
+  list.sort((a, b) => dteFromStr(b, now) - dteFromStr(a, now));
+  return list;
+}
+export function chooseLeapsScan(scans) {
+  if (!scans || !scans.length) return null;
+  const hit = scans.find(s => s && s.atmOi != null && Number(s.atmOi) >= LIQ_THIN_OI);
+  const chosen = hit || scans[0];
+  return Object.assign({}, chosen, { oiPick: !!hit });
 }
 
 // Barchart-seeded 52-week IV High/Low per ticker (user-provided, from barchart.com Options Overview).
@@ -2237,63 +2364,56 @@ async function writeScoreCache(env, ticker, partial) {
 }
 
 function refreshCachedStrategy(part, kind, mr) {
-  if (!part) return part;
+  if (!part || part.pills !== 'og') return part;
   const n = finiteMr(mr);
   if (kind === 'cc') {
     const c2 = mrPasses(n, 'call');
-    const graded = gradeFromParts(incomeParts({
-      mrPass: c2,
-      sma: part.c3,
-      breakeven: null,
-      earn: part.c4,
-      dte: part.c7,
-      prem: part.c5,
-      delta: part.c6,
-      deltaQuality: true,
+    const resist = part.resist === true || part.resist === false ? part.resist : part.c3;
+    const graded = gradeFromParts(ccParts({
+      mrPass: c2, resist, earn: part.c4, dte: part.c7,
     }), c2, []);
-    const struct = sumGradeParts(incomeParts({
-      mrPass: null, sma: part.c3, breakeven: null, earn: part.c4, dte: part.c7, prem: part.c5, delta: part.c6, deltaQuality: true,
-    }));
+    const struct = sumGradeParts(ccParts({ mrPass: null, resist, earn: part.c4, dte: part.c7 }));
     const folded = liveMrScore({
       structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'call',
     });
     return Object.assign({}, part, {
-      c2, score: graded.score, total: graded.total, grade: graded.grade, action: folded.action,
+      c2, c3: resist, resist, score: graded.score, total: graded.total, grade: graded.grade, action: folded.action,
     });
   }
   if (kind === 'synth') {
     const c1 = mrPasses(n, 'bull');
+    const leaps = part.leaps === true || part.leaps === false ? part.leaps : part.c3;
     const graded = gradeFromParts(synthParts({
-      mrPass: c1, dte: part.c3, debit: part.c4, spread: part.c7,
+      mrPass: c1, leaps, sameStrike: part.sameStrike, liquidity: part.liq,
     }), c1, []);
-    const struct = sumGradeParts(synthParts({ mrPass: null, dte: part.c3, debit: part.c4, spread: part.c7 }));
+    const struct = sumGradeParts(synthParts({
+      mrPass: null, leaps, sameStrike: part.sameStrike, liquidity: part.liq,
+    }));
     const folded = liveMrScore({
       structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'bull',
     });
     return Object.assign({}, part, {
-      c1, mr: n, chainScored: part.chainScored !== false,
+      c1, mr: n, leaps, c3: leaps, chainScored: part.chainScored !== false,
       score: graded.score, total: graded.total, grade: graded.grade, action: folded.action,
     });
   }
   if (kind === 'msl') {
     const c1 = mrPasses(n, 'bull');
-    const caps = mslLetterCaps({
-      creditPass: part.c2, riskPass: part.c8, riskVsStock: part.riskVsStockPct, threeXFail: part.threeXFail,
-    });
+    const threeXPass = part.threeXPass === true || part.threeXPass === false
+      ? part.threeXPass
+      : (part.threeXFail === true ? false : (part.threeXFail === false ? true : null));
+    const caps = mslLetterCaps({ threeXFail: part.threeXFail });
     const graded = gradeFromParts(mslParts({
-      mrPass: c1, credit: part.c2, risk: part.c8, ie: part.c3, dte: part.c4,
-      debit: part.c5, prem: part.c9, width: part.c10, be10: part.c11,
+      mrPass: c1, creditWidth: part.c2, ie: part.c3, riskBe: part.c8, threeX: threeXPass,
     }), c1, caps);
     const struct = sumGradeParts(mslParts({
-      mrPass: null, credit: part.c2, risk: part.c8, ie: part.c3, dte: part.c4,
-      debit: part.c5, prem: part.c9, width: part.c10, be10: part.c11,
+      mrPass: null, creditWidth: part.c2, ie: part.c3, riskBe: part.c8, threeX: threeXPass,
     }));
     const folded = liveMrScore({
       structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'bull',
     });
-    const t1Pass = part.c2 === true && part.c8 === true && !part.oiHardReject;
     return Object.assign({}, part, {
-      c1, mr: n, chainScored: true, weighted: graded.score, t1Pass,
+      c1, mr: n, threeXPass, chainScored: true, weighted: graded.score,
       score: graded.score, total: graded.total, grade: graded.grade, action: folded.action,
     });
   }
@@ -2318,7 +2438,7 @@ export function backfillFromScoreCache(live, cached, mr) {
   let filled = false;
   const ccBlank = out.ccStrike == null && out.ccPremium == null && (!out.cc || (out.cc.c5 == null && out.cc.c6 == null));
   const ccMissing = out.ccChainOk === false || (out.ccChainOk == null && ccBlank);
-  if (ccMissing && cachedCcUsable(cached)) {
+  if (ccMissing && cachedCcUsable(cached) && cached.cc && cached.cc.pills === 'og') {
     out.cc = refreshCachedStrategy(cached.cc, 'cc', n);
     if (cached.ccExpiry != null) out.ccExpiry = cached.ccExpiry;
     if (cached.ccDte != null) out.ccDte = cached.ccDte;
@@ -2328,13 +2448,13 @@ export function backfillFromScoreCache(live, cached, mr) {
     out.ccFromCache = true;
     filled = true;
   }
-  if ((!out.synth || !out.synth.chainScored) && cached.synth && cached.synth.chainScored) {
+  if ((!out.synth || !out.synth.chainScored) && cached.synth && cached.synth.chainScored && cached.synth.pills === 'og') {
     out.synth = refreshCachedStrategy(cached.synth, 'synth', n);
     out.synthFromCache = true;
     if (cached.leapsExpiry && !out.mslExpiry) out.mslExpiry = cached.leapsExpiry;
     filled = true;
   }
-  if ((!out.msl || !out.msl.chainScored) && cached.msl && cached.msl.chainScored) {
+  if ((!out.msl || !out.msl.chainScored) && cached.msl && cached.msl.chainScored && cached.msl.pills === 'og') {
     out.msl = refreshCachedStrategy(cached.msl, 'msl', n);
     if (cached.leapsExpiry) out.mslExpiry = cached.leapsExpiry;
     out.mslFromCache = true;
@@ -2385,17 +2505,20 @@ export async function scoreTicker(ticker, env, mrRecord) {
   const week52L = quote.week52L;
   const sma200 = candles.sma200;
   const atrSeries = candles.atrSeries || [];
+  const support = candles.support != null ? candles.support : null;
+  const resistance = candles.resistance != null ? candles.resistance : null;
+  const supportKind = candles.supportKind || null;
+  const resistanceKind = candles.resistanceKind || null;
 
   // Phase 2: expirations. ATR already came off the daily candles.
   const expData = await cachedFetch('https://api.marketdata.app/v1/options/expirations/' + ticker + '/?token=' + env.MD_TOKEN).catch(() => ({ expirations: [] }));
   const rawExpirations = (expData && expData.expirations) || [];
   const expirations = normalizeExpirations(rawExpirations);
 
-  // CSP and CC share the 30–45 income window (25–45 fallback). When those expiries
-  // match, one combined chain covers both sides.
+  // CSP and CC share the strict 30–45 window. When the expiry matches, one
+  // combined chain covers both sides. Nothing outside 30–45 is selected.
   let bestExpiry = findBestExpiry(expirations, 30, 45);
-  if (!bestExpiry) bestExpiry = findBestExpiry(expirations, 25, 45);
-  let ccExpiry = findBestExpiry(expirations, 30, 45) || findBestExpiry(expirations, 25, 45);
+  let ccExpiry = bestExpiry;
 
   const dte = bestExpiry ? dteFromStr(bestExpiry) : null;
 
@@ -2476,103 +2599,99 @@ export async function scoreTicker(ticker, env, mrRecord) {
   }
 
   const premPct = (bestPremium && price) ? (bestPremium / price * 100) : null;
-  const deltaOk = bestDelta !== null && Math.abs(bestDelta) >= 0.15 && Math.abs(bestDelta) <= 0.25;
 
-  // ── Covered Call: score off the actual CALL chain + its own 30–45 expiry (matches the CC analyzer) ──
-  // Laura OG income-call rules: 4H chart, +2 MR, 30–45 DTE, sell an OTM call (~8% OTM target).
+  // Covered call: the listed strike nearest resistance (not a % OTM band).
   let ccDte = ccExpiry ? dteFromStr(ccExpiry) : null;
   let ccEarnRisk = (ccExpiry && nextEarnings) ? (nextEarnings < ccExpiry) : null;
   let ccStrike = null, ccDelta = null, ccPremium = null;
   if (callChain && callChain.strike) {
     try {
-      // Laura OG (MM13): sell at overhead resistance (~9% OTM), taking whatever
-      // delta comes with it. Anchor on % OTM with a wide delta band so high-IV
-      // names aren't pushed far OTM by a tight delta cap.
-      const targetOTM = price * 1.09; // ~9% OTM (resistance proxy)
-      let bd = Infinity;
-      for (let i = 0; i < callChain.strike.length; i++) {
-        const dl = callChain.delta ? callChain.delta[i] : null;
-        if (dl === null) continue;
-        if (dl < 0.10 || dl > 0.55) continue; // wide band — resistance strike, not a delta target
-        const dif = Math.abs(callChain.strike[i] - targetOTM);
-        if (dif < bd) { bd = dif; ccStrike = callChain.strike[i]; ccDelta = dl; ccPremium = callChain.mid ? callChain.mid[i] : null; }
+      const picked = pickCoveredCallStrike(callChain.strike, resistance, price);
+      if (picked.idx >= 0) {
+        ccStrike = picked.strike;
+        ccDelta = callChain.delta ? callChain.delta[picked.idx] : null;
+        ccPremium = callChain.mid ? callChain.mid[picked.idx] : null;
       }
     } catch (e) { /* options unavailable */ }
   }
   const ccPremPct = (ccPremium && price) ? (ccPremium / price * 100) : null;
-  const ccUpside = (ccStrike && price) ? ((ccStrike - price) / price * 100) : null;
-  const ccOtmOk = ccUpside !== null ? (ccUpside >= 5 && ccUpside <= 12) : null; // app quality check: 5–12% OTM
+  const ccResist = ccNearResistance(ccStrike, resistance);
+  const ccPerfection = ccStrikeSmaPass(ccStrike, sma200);
 
-  // ── Score all 4 strategies ──
-  // OG rules are 2 points, app quality checks are 1. MR is an OG rule and an A-grade gate.
-  const put_c1 = null; // IV Rank is not one of the CSP criteria
-  const put_c2 = mrPasses(meanRev, 'bull'); // Laura OG: −2 MR (Deeply Oversold), 4H
-  const put_c3 = !isNaN(sma200) ? price > sma200 : null;  // Price above 200 SMA (confirmed uptrend)
+  // Four Laura pills each. Price vs the 200 SMA is not a CSP or CC test.
+  const put_c1 = null;
+  const put_c2 = mrPasses(meanRev, 'bull');
+  const put_c3 = null;
   const put_c4 = earningsRisk === null ? null : !earningsRisk;
-  const put_c5 = premPct !== null ? premPct > 2 : null; // app quality check
-  const put_c6 = deltaOk ? true : (bestDelta !== null ? false : null); // app quality check: 0.15–0.25
+  const put_c5 = null;
+  const put_c6 = null;
   const put_c7 = incomeDtePass(dte, bestExpiry);
-  const put_c8 = cspBreakevenPass(bestStrike, bestPremium, sma200); // OG: breakeven ≤ daily 200 SMA
-  const putGraded = gradeFromParts(incomeParts({
-    mrPass: put_c2, sma: put_c3, breakeven: put_c8, earn: put_c4, dte: put_c7,
-    prem: put_c5, delta: put_c6, deltaQuality: true,
+  const put_c8 = cspBreakevenPass(bestStrike, bestPremium, sma200, support);
+  const putGraded = gradeFromParts(cspParts({
+    mrPass: put_c2, breakeven: put_c8, earn: put_c4, dte: put_c7,
   }), put_c2, []);
-  const putStruct = sumGradeParts(incomeParts({
-    mrPass: null, sma: put_c3, breakeven: put_c8, earn: put_c4, dte: put_c7,
-    prem: put_c5, delta: put_c6, deltaQuality: true,
+  const putStruct = sumGradeParts(cspParts({
+    mrPass: null, breakeven: put_c8, earn: put_c4, dte: put_c7,
   }));
   const putFold = liveMrScore({
     structureScore: putStruct.score, structureTotal: putStruct.total,
     mr: meanRev, direction: 'bull',
   });
 
-  const cc_c1 = null; // IV Rank is not one of the CC criteria
-  const cc_c2 = mrPasses(meanRev, 'call'); // Laura OG: +2 MR (Deeply Overbought), 4H
-  const cc_c3 = ccStrikeSmaPass(ccStrike, sma200); // Course 202: 200 SMA at or above the strike sold
+  const cc_c1 = null;
+  const cc_c2 = mrPasses(meanRev, 'call');
+  const cc_c3 = ccResist;
   const cc_c4 = ccEarnRisk === null ? null : !ccEarnRisk;
-  const cc_c5 = ccPremPct !== null ? ccPremPct >= 2 : null; // app quality check
-  const cc_c6 = ccOtmOk;                                    // app quality check: 5–12% OTM
+  const cc_c5 = null;
+  const cc_c6 = null;
   const cc_c7 = incomeDtePass(ccDte, ccExpiry);
-  const ccGraded = gradeFromParts(incomeParts({
-    mrPass: cc_c2, sma: cc_c3, breakeven: null, earn: cc_c4, dte: cc_c7,
-    prem: cc_c5, delta: cc_c6, deltaQuality: true,
+  const ccGraded = gradeFromParts(ccParts({
+    mrPass: cc_c2, resist: cc_c3, earn: cc_c4, dte: cc_c7,
   }), cc_c2, []);
-  const ccStruct = sumGradeParts(incomeParts({
-    mrPass: null, sma: cc_c3, breakeven: null, earn: cc_c4, dte: cc_c7,
-    prem: cc_c5, delta: cc_c6, deltaQuality: true,
+  const ccStruct = sumGradeParts(ccParts({
+    mrPass: null, resist: cc_c3, earn: cc_c4, dte: cc_c7,
   }));
   const ccFold = liveMrScore({
     structureScore: ccStruct.score, structureTotal: ccStruct.total,
     mr: meanRev, direction: 'call',
   });
 
-  // ── Synth + MSL: LEAPS-chain scoring, server-side (replaces the old client phase-3) ──
-  // Fetch the farthest LEAPS chain once and score both strategies from it, so the
-  // dashboard cards populate without the client having to fetch chains and rate-limit.
-  let leapsExps = expirations.filter(e => dteFromStr(e) >= 540);
-  if (leapsExps.length === 0) leapsExps = expirations.filter(e => dteFromStr(e) >= 365);
-  let leapsExpiry = null, leapsDte = null, leapsCall = null, leapsPut = null;
-  if (leapsExps.length > 0) {
-    leapsExps.sort((a, b) => dteFromStr(b) - dteFromStr(a));
-    leapsExpiry = leapsExps[0];
-    leapsDte = dteFromStr(leapsExpiry);
-    try {
-      // One combined-side request (both calls & puts) instead of two — halves the heaviest LEAPS calls
-      // so the worker scores server-side under load instead of punting to the fragile client phase-3.
-      const both = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + leapsExpiry + '&token=' + env.MD_TOKEN).catch(() => null);
-      const split = splitChainBySide(both);
-      if (split) {
-        leapsCall = neutralOi(split.call); leapsPut = neutralOi(split.put);
-      } else {
-        // Fallback: the combined response couldn't be split — fetch each side separately.
-        const lc = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + leapsExpiry + '&side=call&token=' + env.MD_TOKEN).catch(() => null);
-        const lp = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + leapsExpiry + '&side=put&token=' + env.MD_TOKEN).catch(() => null);
-        leapsCall = neutralOi(lc); leapsPut = neutralOi(lp);
-      }
-    } catch (e) { /* chain unavailable — falls back to un-scored (client phase-3) */ }
+  // Synth picks the furthest LEAPS (>365 DTE) whose ATM strike has OI ≥ 100,
+  // scanning at most LEAPS_SCAN_CAP expirations, then falling back to the furthest.
+  // MSL uses that same chain; duration > 1 year is a filter inside scoreMslChains.
+  async function loadLeapsChain(exp) {
+    const both = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + exp + '&token=' + env.MD_TOKEN).catch(() => null);
+    const split = splitChainBySide(both);
+    if (split) return { call: neutralOi(split.call), put: neutralOi(split.put) };
+    const lc = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + exp + '&side=call&token=' + env.MD_TOKEN).catch(() => null);
+    const lp = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + exp + '&side=put&token=' + env.MD_TOKEN).catch(() => null);
+    return { call: neutralOi(lc), put: neutralOi(lp) };
   }
-  const synthCh = scoreSynthChains(price, weeklyMeanRev, leapsExpiry, leapsDte, leapsCall, leapsPut);
-  const mslCh   = scoreMslChains(price, meanRev, leapsExpiry, leapsDte, leapsCall, leapsPut, week52H);
+  const leapsList = leapsExpirations(expirations).slice(0, LEAPS_SCAN_CAP);
+  const leapsScans = [];
+  for (const exp of leapsList) {
+    let call = null, put = null;
+    try {
+      const loaded = await loadLeapsChain(exp);
+      call = loaded.call;
+      put = loaded.put;
+    } catch (e) { /* try the next expiry */ }
+    const probe = scoreSynthChains(price, weeklyMeanRev, exp, dteFromStr(exp), call, put);
+    leapsScans.push({ expiry: exp, dte: dteFromStr(exp), atmOi: probe.atmOi, call, put, probe });
+    if (probe.atmOi != null && probe.atmOi >= LIQ_THIN_OI) break;
+  }
+  const leapsPick = chooseLeapsScan(leapsScans);
+  let leapsExpiry = null, leapsDte = null, leapsCall = null, leapsPut = null;
+  let synthCh = scoreSynthChains(price, weeklyMeanRev, null, null, null, null);
+  if (leapsPick) {
+    leapsExpiry = leapsPick.expiry;
+    leapsDte = leapsPick.dte;
+    leapsCall = leapsPick.call;
+    leapsPut = leapsPick.put;
+    synthCh = leapsPick.probe || synthCh;
+    synthCh.oiPick = leapsPick.oiPick;
+  }
+  const mslCh = scoreMslChains(price, meanRev, leapsExpiry, leapsDte, leapsCall, leapsPut, week52H);
   if (ivRank === null && synthCh.ivRank !== null) ivRank = synthCh.ivRank; // proxy until a seed/accum rank exists
   // Barchart IV_SEED (source 'seed') or a mature self-collected range (source 'accum').
   // 'proxy' only when this ticker has neither a seed nor accumulated samples.
@@ -2587,24 +2706,20 @@ export async function scoreTicker(ticker, env, mrRecord) {
   const chainScored = !!(synthCh.chainScored && mslCh.chainScored);
 
   const synthGraded = gradeFromParts(synthParts({
-    mrPass: mrPasses(meanRev, 'bull'), dte: synthCh.c3, debit: synthCh.c4, spread: synthCh.c7,
+    mrPass: mrPasses(meanRev, 'bull'), leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liquidity: synthCh.liq,
   }), mrPasses(meanRev, 'bull'), []);
   const synthStruct = sumGradeParts(synthParts({
-    mrPass: null, dte: synthCh.c3, debit: synthCh.c4, spread: synthCh.c7,
+    mrPass: null, leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liquidity: synthCh.liq,
   }));
   const synthFold = liveMrScore({
     structureScore: synthStruct.score, structureTotal: synthStruct.total, mr: meanRev, direction: 'bull',
   });
-  const mslCaps = mslLetterCaps({
-    creditPass: mslCh.c2, riskPass: mslCh.c8, riskVsStock: mslCh.riskVsStockPct, threeXFail: mslCh.threeXFail,
-  });
+  const mslCaps = mslLetterCaps({ threeXFail: mslCh.threeXFail });
   const mslGraded = gradeFromParts(mslParts({
-    mrPass: mrPasses(meanRev, 'bull'), credit: mslCh.c2, risk: mslCh.c8, ie: mslCh.c3, dte: mslCh.c4,
-    debit: mslCh.c5, prem: mslCh.c9, width: mslCh.c10, be10: mslCh.c11,
+    mrPass: mrPasses(meanRev, 'bull'), creditWidth: mslCh.c2, ie: mslCh.c3, riskBe: mslCh.c8, threeX: mslCh.threeXPass,
   }), mrPasses(meanRev, 'bull'), mslCaps);
   const mslStruct = sumGradeParts(mslParts({
-    mrPass: null, credit: mslCh.c2, risk: mslCh.c8, ie: mslCh.c3, dte: mslCh.c4,
-    debit: mslCh.c5, prem: mslCh.c9, width: mslCh.c10, be10: mslCh.c11,
+    mrPass: null, creditWidth: mslCh.c2, ie: mslCh.c3, riskBe: mslCh.c8, threeX: mslCh.threeXPass,
   }));
   const mslFold = liveMrScore({
     structureScore: mslStruct.score, structureTotal: mslStruct.total, mr: meanRev, direction: 'bull',
@@ -2624,23 +2739,24 @@ export async function scoreTicker(ticker, env, mrRecord) {
   let result = {
     ticker,
     price, change, changePct, week52H, week52L, meanRev, weeklyMeanRev, ethMr, sma200,
+    support, resistance, supportKind, resistanceKind,
     ivRank, ivRankSource, ivSamples, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
     atrSeries, chainScored, mslExpiry: leapsExpiry, expirations: rawExpirations, dataSources,
     ccChainOk: ccLive,
-    // Covered-call-specific display data (its own expiry/strike/premium from the call chain)
-    ccExpiry, ccDte, ccStrike, ccPremium, ccPremPct,
-    put:   { score: putGraded.score, total: putGraded.total, grade: putGraded.grade, badge: putBadge, action: putFold.action, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7, c8: put_c8 },
-    cc:    { score: ccGraded.score, total: ccGraded.total, grade: ccGraded.grade, badge: ccBadge, action: ccFold.action, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
-    synth: { score: synthGraded.score, total: synthGraded.total, grade: synthGraded.grade, badge: synthBadge, action: synthFold.action, chainScored: synthLive, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
-             c1: synthCh.c1, c2: synthCh.c2, c3: synthCh.c3, c4: synthCh.c4, c5: synthCh.c5, c6: synthCh.c6, c7: synthCh.c7 },
-    msl:   { score: mslGraded.score, total: mslGraded.total, grade: mslGraded.grade, badge: mslBadge, action: mslFold.action, chainScored: mslLive, weighted: mslGraded.score, t1Pass: mslCh.t1Pass,
-             mr: mslCh.mr, callRatio: mslCh.callRatio, netDebitPct: mslCh.netDebitPct, riskRatio: mslCh.riskRatio, riskVsStockPct: mslCh.riskVsStockPct, expiry: mslCh.expiry,
-             threeXFail: mslCh.threeXFail, target3x: mslCh.target3x, move3xPct: mslCh.move3xPct,
-             spreadWidthPct: mslCh.spreadWidthPct, mslBreakeven: mslCh.mslBreakeven, slBreakeven: mslCh.slBreakeven,
-             c1: mslCh.c1, c2: mslCh.c2, c3: mslCh.c3, c4: mslCh.c4, c5: mslCh.c5, c6: mslCh.c6, c7: mslCh.c7, c8: mslCh.c8, c9: mslCh.c9, c10: mslCh.c10, c11: mslCh.c11 },
+    ccExpiry, ccDte, ccStrike, ccPremium, ccPremPct, ccPerfection, ccDelta,
+    put:   { score: putGraded.score, total: putGraded.total, grade: putGraded.grade, badge: putBadge, action: putFold.action, pills: 'og', support, supportKind, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7, c8: put_c8 },
+    cc:    { score: ccGraded.score, total: ccGraded.total, grade: ccGraded.grade, badge: ccBadge, action: ccFold.action, pills: 'og', resist: cc_c3, perfection: ccPerfection, resistance, resistanceKind, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
+    synth: { score: synthGraded.score, total: synthGraded.total, grade: synthGraded.grade, badge: synthBadge, action: synthFold.action, pills: 'og', chainScored: synthLive, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
+             leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liq: synthCh.liq, oiPick: synthCh.oiPick === true, strike: synthCh.strike, dte: synthCh.dte,
+             c1: synthCh.c1, c2: synthCh.c2, c3: synthCh.leaps, c4: null, c5: null, c6: null, c7: null },
+    msl:   { score: mslGraded.score, total: mslGraded.total, grade: mslGraded.grade, badge: mslBadge, action: mslFold.action, pills: 'og', chainScored: mslLive, weighted: mslGraded.score, t1Pass: mslCh.t1Pass,
+             mr: mslCh.mr, callRatio: mslCh.callRatio, netDebitPct: mslCh.netDebitPct, riskRatio: mslCh.riskRatio, riskVsStockPct: null, expiry: mslCh.expiry,
+             threeXFail: mslCh.threeXFail, threeXPass: mslCh.threeXPass, target3x: mslCh.target3x, move3xPct: mslCh.move3xPct,
+             spreadWidthPct: mslCh.spreadWidthPct, mslBreakeven: mslCh.mslBreakeven, slBreakeven: mslCh.slBreakeven, putCreditPct: mslCh.putCreditPct,
+             c1: mslCh.c1, c2: mslCh.c2, c3: mslCh.c3, c4: null, c5: null, c6: mslCh.c6, c7: mslCh.c7, c8: mslCh.c8, c9: null, c10: mslCh.c10, c11: mslCh.c11 },
   };
 
-  const ccPriced = ccStrike != null || ccPremium != null || cc_c5 != null || cc_c6 != null;
+  const ccPriced = ccStrike != null || ccPremium != null || cc_c3 != null;
   if ((ccPriced || synthLive || mslLive) && env && env.DB) {
     const partial = {};
     if (ccPriced) {
@@ -2722,6 +2838,7 @@ async function handleIvSeed(req, env) {
     // Today's ~30-day ATM IV from a near-dated put chain (the point we rank within the 52-week window).
     const expData = await cachedFetch('https://api.marketdata.app/v1/options/expirations/' + ticker + '/?token=' + env.MD_TOKEN).catch(() => ({ expirations: [] }));
     const expirations = normalizeExpirations(expData.expirations || []);
+    // IV sampling only — not a scored trade expiry. Graded CSP/CC stays on 30–45.
     const bestExpiry = findBestExpiry(expirations, 30, 45) || findBestExpiry(expirations, 25, 60);
     let todayAtmIv = null;
     if (bestExpiry) {

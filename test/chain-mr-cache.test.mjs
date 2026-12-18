@@ -63,12 +63,12 @@ test('resolveChainFetch adds strikeLimit only on the live fallback after 204, 40
   assert.equal(new URL(preset.calls[1]).searchParams.get('strikeLimit'), '12');
 });
 
-test('monthly OPEX DTE passes at 29d and a weekly does not', () => {
-  assert.equal(incomeDtePass(29, '2027-01-15'), true);
-  assert.equal(incomeDtePass(27, '2027-01-15'), true);
-  assert.equal(incomeDtePass(50, '2027-01-15'), true);
-  assert.equal(incomeDtePass(26, '2027-01-15'), false);
-  assert.equal(incomeDtePass(51, '2027-01-15'), false);
+test('income DTE is strict 30–45 for monthlies and weeklies', () => {
+  assert.equal(incomeDtePass(29, '2027-01-15'), false);
+  assert.equal(incomeDtePass(27, '2027-01-15'), false);
+  assert.equal(incomeDtePass(50, '2027-01-15'), false);
+  assert.equal(incomeDtePass(30, '2027-01-15'), true);
+  assert.equal(incomeDtePass(45, '2027-01-15'), true);
   assert.equal(incomeDtePass(29, '2027-01-08'), false);
   assert.equal(incomeDtePass(30, '2027-01-08'), true);
   assert.equal(incomeDtePass(45, '2027-01-08'), true);
@@ -141,9 +141,9 @@ test('score_cache backfill restores CC, Synth, and MSL and refreshes MR', () => 
     ccPremPct: 2.5,
     leapsExpiry: '2028-06-16',
     ivRank: 41,
-    cc: { c2: true, c3: true, c4: true, c5: true, c6: true, c7: true },
-    synth: { chainScored: true, c1: false, c3: true, c4: true, c7: true },
-    msl: { chainScored: true, c1: false, c2: true, c3: true, c4: true, c5: true, c8: true, c9: true },
+    cc: { pills: 'og', c2: true, resist: true, c3: true, c4: true, c5: true, c7: true },
+    synth: { pills: 'og', chainScored: true, c1: false, leaps: true, sameStrike: true, liq: true, c3: true, c4: true },
+    msl: { pills: 'og', chainScored: true, c1: false, c2: true, c3: true, c8: true, threeXPass: true, threeXFail: false },
   };
   const filled = backfillFromScoreCache(live, cached, { value: -2.4 });
   assert.equal(filled.staleChains, true);
@@ -158,8 +158,8 @@ test('score_cache backfill restores CC, Synth, and MSL and refreshes MR', () => 
   assert.equal(filled.synth.c4, true);
   assert.equal(filled.synth.c1, true);
   assert.equal(filled.synth.action, 'ENTRY READY');
-  assert.equal(filled.synth.score, 6);
-  assert.equal(filled.synth.total, 6);
+  assert.equal(filled.synth.score, 8);
+  assert.equal(filled.synth.total, 8);
   assert.equal(filled.synth.grade, 'A');
   assert.equal(filled.msl.chainScored, true);
   assert.equal(filled.msl.c2, true);
@@ -239,9 +239,9 @@ test('D1 score_cache backfill keeps CC, Synth, and MSL when upstream chains fail
     ccPremPct: 3,
     leapsExpiry: leaps,
     ivRank: 33,
-    cc: { c2: true, c3: true, c4: true, c5: true, c6: true, c7: true },
-    synth: { chainScored: true, c1: false, c3: true, c4: true, c7: true },
-    msl: { chainScored: true, c1: false, c2: true, c3: true, c4: true, c5: true, c8: true, c9: false },
+    cc: { pills: 'og', c2: true, resist: true, c3: true, c4: true, c5: true, c7: true },
+    synth: { pills: 'og', chainScored: true, c1: false, leaps: true, sameStrike: true, liq: true, c3: true, c4: true },
+    msl: { pills: 'og', chainScored: true, c1: false, c2: true, c3: true, c8: true, threeXPass: true, threeXFail: false },
   };
   const db = createScoreDb({ ZCACHE: cached });
   const calls = [];
