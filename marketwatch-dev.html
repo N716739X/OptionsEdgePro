@@ -1288,6 +1288,7 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
   gap: 6px;
   flex-wrap: wrap;
   align-items: center;
+  position: relative;
 }
 .ticker-chip {
   background: var(--surface2);
@@ -1307,7 +1308,21 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
 }
 .ticker-chip:active { cursor: grabbing; }
 .ticker-chip.dragging { opacity: 0.4; }
+.ticker-chip.strip-pointer-drag { opacity: 0.55; z-index: 3; position: relative; }
 .ticker-chip.drop-target { border-color: var(--accent); box-shadow: -2px 0 0 0 var(--accent); }
+.strip-drop-indicator {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 18px;
+  margin-top: -9px;
+  background: var(--accent);
+  border-radius: 1px;
+  box-shadow: 0 0 6px var(--accent);
+  pointer-events: none;
+  z-index: 4;
+  display: none;
+}
 /* MSL mode toggle + Grade-Mine inputs */
 .msl-mode-row { display:flex; gap:6px; margin:2px 0 12px; }
 .msl-mode { background:var(--surface2); border:1px solid var(--border2); color:var(--text-muted);
@@ -3241,12 +3256,16 @@ function applyTierUI() {
   // Show/hide custom section in ticker modal
   // For non-trader tiers, reset tickers to IA11 only
   if (!isTrader) {
-    tickers = IA11.slice();
+    // Keep saved watchlist order; only permit IA names
+    tickers = tickers.filter(function(t) { return IA11.includes(t); });
+    IA11.forEach(function(t) {
+      if (!tickers.includes(t)) tickers.push(t);
+    });
     localStorage.setItem('owp-tickers', JSON.stringify(tickers));
   } else {
-    // Ensure IA11 tickers are always included for trader too
+    // Ensure IA11 tickers are always included for trader too (append missing — preserve user order)
     IA11.forEach(function(t) {
-      if (!tickers.includes(t)) tickers.unshift(t);
+      if (!tickers.includes(t)) tickers.push(t);
     });
   }
 }
@@ -3263,10 +3282,16 @@ function closeTickerModal() {
 }
 function renderTickerTags() {
   var isTrader = (_userTier === 'trader');
-  // Render IA11 section (always locked / non-removable)
+  // Render in watchlist order (IA locked, custom removable)
   var iaHtml = '';
-  IA11.forEach(function(t) {
-    iaHtml += '<div class="ticker-tag locked">' + t + '</div>';
+  var customHtml = '';
+  tickers.forEach(function(t) {
+    if (IA11.includes(t)) {
+      iaHtml += '<div class="ticker-tag locked">' + t + '</div>';
+    } else if (isTrader) {
+      customHtml += '<div class="ticker-tag">' + t +
+        '<span class="remove-tag" onclick="removeTicker(\'' + t + '\')">\u00d7</span></div>';
+    }
   });
   document.getElementById('ticker-tags-ia').innerHTML = iaHtml;
 
@@ -3276,13 +3301,8 @@ function renderTickerTags() {
   if (isTrader) {
     customSection.style.display = '';
     upgradeMsg.style.display = 'none';
-    var customTickers = tickers.filter(function(t) { return !IA11.includes(t); });
-    var customHtml = '';
-    customTickers.forEach(function(t) {
-      customHtml += '<div class="ticker-tag">' + t +
-        '<span class="remove-tag" onclick="removeTicker(\'' + t + '\')">\u00d7</span></div>';
-    });
     document.getElementById('ticker-tags-custom').innerHTML = customHtml;
+    var customTickers = tickers.filter(function(t) { return !IA11.includes(t); });
     var remaining = 14 - customTickers.length;
     document.getElementById('ticker-limit-info').textContent =
       customTickers.length + '/14 custom slots used' + (remaining > 0 ? ' \u00b7 ' + remaining + ' remaining' : ' \u00b7 limit reached');
@@ -6737,7 +6757,9 @@ function byGradeSort(strategy) {
     if (pb !== pa) return pb - pa;
     var ta = ga.total > 0 ? 1 : 0, tb = gb.total > 0 ? 1 : 0;
     if (tb !== ta) return tb - ta;
-    return a < b ? -1 : a > b ? 1 : 0;
+    var ia = tickers.indexOf(a), ib = tickers.indexOf(b);
+    if (ia < 0) ia = 9999; if (ib < 0) ib = 9999;
+    return ia - ib;
   };
 }
 
@@ -10371,74 +10393,252 @@ async function runMsl(forceTicker, overrideExpiry) {
 // ═══════════════════════════════════════════════════════
 var activeStripTicker = null;
 
+function persistWatchlistOrder() {
+  try { localStorage.setItem('owp-tickers', JSON.stringify(tickers)); } catch (e) {}
+}
+
+function _stripAfterReorder() {
+  var modal = document.getElementById('ticker-modal');
+  if (modal && modal.classList.contains('open')) renderTickerTags();
+  var anyLive = false;
+  Object.keys(cardData).forEach(function(k) { if (cardData[k] && !cardData[k].loading) anyLive = true; });
+  if (anyLive) renderColumns();
+}
+
 function renderTickerStrip() {
+  if (_stripDragActive) { _stripPendingRender = true; return; }
   var strip = document.getElementById('ticker-strip');
+  if (!strip) return;
   var activeTab = document.querySelector('.tab.active');
   var onDashboard = !activeTab || activeTab.dataset.tab === 'dashboard';
   var html  = '<span class="strip-label">Watchlist:</span>';
   tickers.forEach(function(t) {
     var d     = cardData[t];
-    var grade = '';
-    if (d && d.phase >= 2 && onDashboard) {
-      // Best grade across all 6 strategies
-      var scores = [
-        d.putScore   || 0,
-        d.ccScore    || 0,
-        d.synthScore || 0,
-        d.mslScore   || 0
-      ];
-      var bestScore = Math.max.apply(null, scores);
-      grade = scoreToGrade(bestScore, 2);
-    }
-    var gradeColor = grade ? 'color:var(--grade-' + grade.toLowerCase() + ')' : '';
     var isActive   = t === activeStripTicker;
-    html += '<div class="ticker-chip' + (isActive ? ' active' : '') + '" draggable="true" data-tk="' + t + '"'
-      + ' onclick="stripSelect(\'' + t + '\')"'
-      + ' ondragstart="stripDragStart(event,\'' + t + '\')"'
-      + ' ondragover="stripDragOver(event,\'' + t + '\')"'
-      + ' ondragleave="stripDragLeave(event)"'
-      + ' ondrop="stripDrop(event,\'' + t + '\')"'
-      + ' ondragend="stripDragEnd()">'
-      + t
-      + '</div>';
+    html += '<div class="ticker-chip' + (isActive ? ' active' : '') + '" draggable="true" data-tk="' + t + '">' + t + '</div>';
   });
+  var indicator = strip.querySelector('.strip-drop-indicator');
   strip.innerHTML = html;
+  if (!indicator) {
+    indicator = document.createElement('div');
+    indicator.className = 'strip-drop-indicator';
+    indicator.setAttribute('aria-hidden', 'true');
+  }
+  strip.appendChild(indicator);
 }
 
-// ── Watchlist chip reordering (drag-and-drop) — persists to localStorage ──
+// ── Watchlist chip reordering — desktop HTML5 DnD + touch pointer drag ──
+var _stripDragActive = false;
+var _stripPendingRender = false;
 var _dragTicker = null;
+var _stripDidDrag = false;
+var _stripBlockClick = false;
+var _stripDropInsertIdx = -1;
+var _stripPointer = { id: null, ticker: null, startX: 0, startY: 0, dragging: false, holdTimer: null };
+var STRIP_DRAG_THRESHOLD = 6;
+var STRIP_HOLD_MS = 280;
+
+function _stripChipFromEvent(ev) {
+  var el = ev.target && ev.target.closest ? ev.target.closest('.ticker-chip') : null;
+  return el ? el.getAttribute('data-tk') : null;
+}
+
+function _stripInsertIndexFromX(clientX) {
+  var strip = document.getElementById('ticker-strip');
+  if (!strip) return 0;
+  var chips = strip.querySelectorAll('.ticker-chip');
+  if (!chips.length) return 0;
+  for (var i = 0; i < chips.length; i++) {
+    var chip = chips[i];
+    if (chip.classList.contains('dragging') || chip.classList.contains('strip-pointer-drag')) continue;
+    var r = chip.getBoundingClientRect();
+    if (clientX < r.left + r.width / 2) {
+      var tk = chip.getAttribute('data-tk');
+      var idx = tickers.indexOf(tk);
+      return idx < 0 ? i : idx;
+    }
+  }
+  var lastTk = chips[chips.length - 1].getAttribute('data-tk');
+  var li = tickers.indexOf(lastTk);
+  return li < 0 ? tickers.length : li + 1;
+}
+
+function _stripShowDropIndicator(clientX) {
+  var strip = document.getElementById('ticker-strip');
+  if (!strip) return;
+  var indicator = strip.querySelector('.strip-drop-indicator');
+  if (!indicator) return;
+  _stripDropInsertIdx = _stripInsertIndexFromX(clientX);
+  var chips = strip.querySelectorAll('.ticker-chip');
+  var stripRect = strip.getBoundingClientRect();
+  var x;
+  if (!chips.length) {
+    x = stripRect.left + 80;
+  } else if (_stripDropInsertIdx >= tickers.length) {
+    var last = chips[chips.length - 1];
+    var lr = last.getBoundingClientRect();
+    x = lr.right + 4;
+  } else {
+    var targetTk = tickers[_stripDropInsertIdx];
+    var targetChip = strip.querySelector('.ticker-chip[data-tk="' + targetTk + '"]');
+    if (targetChip) {
+      var tr = targetChip.getBoundingClientRect();
+      x = tr.left - 4;
+    } else {
+      x = stripRect.left + 80;
+    }
+  }
+  indicator.style.display = 'block';
+  indicator.style.left = (x - stripRect.left) + 'px';
+}
+
+function _stripHideDropIndicator() {
+  var strip = document.getElementById('ticker-strip');
+  if (!strip) return;
+  var indicator = strip.querySelector('.strip-drop-indicator');
+  if (indicator) indicator.style.display = 'none';
+  _stripDropInsertIdx = -1;
+  var chips = strip.querySelectorAll('.ticker-chip');
+  for (var i = 0; i < chips.length; i++) chips[i].classList.remove('drop-target');
+}
+
+function reorderWatchlistTicker(dragged, insertIndex) {
+  var from = tickers.indexOf(dragged);
+  if (from < 0) return false;
+  if (insertIndex == null || insertIndex < 0) insertIndex = 0;
+  if (insertIndex > tickers.length) insertIndex = tickers.length;
+  var same = (insertIndex === from || insertIndex === from + 1);
+  if (same) return false;
+  tickers.splice(from, 1);
+  if (from < insertIndex) insertIndex--;
+  tickers.splice(insertIndex, 0, dragged);
+  persistWatchlistOrder();
+  return true;
+}
+
+function _stripCommitReorder(dragged, insertIndex) {
+  if (!dragged) return;
+  var changed = reorderWatchlistTicker(dragged, insertIndex);
+  _stripDidDrag = changed;
+  _stripAfterReorder();
+  if (changed) {
+    _stripDragActive = false;
+    renderTickerStrip();
+  }
+}
+
+function _stripEndDragSession() {
+  _stripDragActive = false;
+  _dragTicker = null;
+  _stripHideDropIndicator();
+  setTimeout(function() { _stripBlockClick = false; }, 0);
+  var strip = document.getElementById('ticker-strip');
+  if (strip) {
+    var chips = strip.querySelectorAll('.ticker-chip');
+    for (var i = 0; i < chips.length; i++) {
+      chips[i].classList.remove('dragging');
+      chips[i].classList.remove('strip-pointer-drag');
+      chips[i].classList.remove('drop-target');
+    }
+  }
+  if (_stripPointer.holdTimer) { clearTimeout(_stripPointer.holdTimer); _stripPointer.holdTimer = null; }
+  _stripPointer.id = null;
+  _stripPointer.ticker = null;
+  _stripPointer.dragging = false;
+  if (_stripPendingRender) {
+    _stripPendingRender = false;
+    renderTickerStrip();
+  }
+}
+
 function stripDragStart(ev, t) {
+  t = t || _stripChipFromEvent(ev);
+  if (!t) return;
+  _stripDragActive = true;
+  _stripBlockClick = true;
+  _stripDidDrag = false;
   _dragTicker = t;
   ev.dataTransfer.effectAllowed = 'move';
   try { ev.dataTransfer.setData('text/plain', t); } catch (e) {}
-  if (ev.target && ev.target.classList) ev.target.classList.add('dragging');
+  var chip = ev.currentTarget || (ev.target && ev.target.closest && ev.target.closest('.ticker-chip'));
+  if (chip && chip.classList) chip.classList.add('dragging');
 }
-function stripDragOver(ev, t) {
+function stripDragOver(ev) {
+  if (!_dragTicker) return;
   ev.preventDefault();
-  ev.dataTransfer.dropEffect = 'move';
-  if (_dragTicker && t !== _dragTicker && ev.currentTarget && ev.currentTarget.classList) ev.currentTarget.classList.add('drop-target');
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+  _stripShowDropIndicator(ev.clientX);
 }
 function stripDragLeave(ev) {
-  if (ev.currentTarget && ev.currentTarget.classList) ev.currentTarget.classList.remove('drop-target');
+  if (ev.target === document.getElementById('ticker-strip')) _stripHideDropIndicator();
 }
-function stripDrop(ev, target) {
+function stripDrop(ev) {
   ev.preventDefault();
-  if (ev.currentTarget && ev.currentTarget.classList) ev.currentTarget.classList.remove('drop-target');
-  if (!_dragTicker || _dragTicker === target) return;
-  var from = tickers.indexOf(_dragTicker);
-  if (from < 0) return;
-  tickers.splice(from, 1);                 // remove dragged
-  var to = tickers.indexOf(target);        // target index after removal
-  if (to < 0) { tickers.splice(from, 0, _dragTicker); return; } // safety: put back
-  tickers.splice(to, 0, _dragTicker);      // insert before the target chip
-  localStorage.setItem('owp-tickers', JSON.stringify(tickers));
+  if (!_dragTicker) return;
+  var idx = _stripDropInsertIdx >= 0 ? _stripDropInsertIdx : _stripInsertIndexFromX(ev.clientX);
+  _stripCommitReorder(_dragTicker, idx);
   _dragTicker = null;
-  renderTickerStrip();
+  _stripHideDropIndicator();
 }
 function stripDragEnd() {
-  _dragTicker = null;
+  _stripEndDragSession();
+}
+
+function _stripBeginPointerDrag(ticker, pointerId) {
+  _stripDragActive = true;
+  _stripBlockClick = true;
+  _dragTicker = ticker;
+  _stripPointer.dragging = true;
   var strip = document.getElementById('ticker-strip');
-  if (strip) { var chips = strip.querySelectorAll('.ticker-chip'); for (var i = 0; i < chips.length; i++) { chips[i].classList.remove('dragging'); chips[i].classList.remove('drop-target'); } }
+  var chip = strip ? strip.querySelector('.ticker-chip[data-tk="' + ticker + '"]') : null;
+  if (chip) {
+    chip.classList.add('strip-pointer-drag');
+    try { chip.setPointerCapture(pointerId); } catch (e) {}
+  }
+}
+
+function _stripOnPointerDown(ev) {
+  if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+  var t = _stripChipFromEvent(ev);
+  if (!t) return;
+  _stripPointer.id = ev.pointerId;
+  _stripPointer.ticker = t;
+  _stripPointer.startX = ev.clientX;
+  _stripPointer.startY = ev.clientY;
+  _stripPointer.dragging = false;
+  if (_stripPointer.holdTimer) clearTimeout(_stripPointer.holdTimer);
+  if (ev.pointerType === 'touch' || ev.pointerType === 'pen') {
+    _stripPointer.holdTimer = setTimeout(function() {
+      if (_stripPointer.ticker === t && !_stripPointer.dragging) _stripBeginPointerDrag(t, _stripPointer.id);
+    }, STRIP_HOLD_MS);
+  }
+}
+
+function _stripOnPointerMove(ev) {
+  if (_stripPointer.id !== ev.pointerId || !_stripPointer.ticker) return;
+  var dx = ev.clientX - _stripPointer.startX;
+  var dy = ev.clientY - _stripPointer.startY;
+  if (!_stripPointer.dragging && (Math.abs(dx) > STRIP_DRAG_THRESHOLD || Math.abs(dy) > STRIP_DRAG_THRESHOLD)) {
+    if (_stripPointer.holdTimer) { clearTimeout(_stripPointer.holdTimer); _stripPointer.holdTimer = null; }
+    if (ev.pointerType === 'mouse' && (ev.buttons & 1)) _stripBeginPointerDrag(_stripPointer.ticker, ev.pointerId);
+    else if (ev.pointerType !== 'mouse') return;
+  }
+  if (!_stripPointer.dragging || !_dragTicker) return;
+  ev.preventDefault();
+  _stripShowDropIndicator(ev.clientX);
+}
+
+function _stripOnPointerUp(ev) {
+  if (_stripPointer.id !== ev.pointerId) return;
+  if (_stripPointer.holdTimer) { clearTimeout(_stripPointer.holdTimer); _stripPointer.holdTimer = null; }
+  if (_stripPointer.dragging && _dragTicker) {
+    var idx = _stripDropInsertIdx >= 0 ? _stripDropInsertIdx : _stripInsertIndexFromX(ev.clientX);
+    _stripCommitReorder(_dragTicker, idx);
+    var strip = document.getElementById('ticker-strip');
+    var chip = strip ? strip.querySelector('.ticker-chip[data-tk="' + _dragTicker + '"]') : null;
+    try { if (chip) chip.releasePointerCapture(ev.pointerId); } catch (e) {}
+  }
+  _stripEndDragSession();
 }
 
 // Structure ratio used to route a watchlist chip. CSP wins ties — another tab opens only when it scores higher.
@@ -10464,6 +10664,7 @@ function bestDashboardStrategy(ticker) {
 }
 
 function stripSelect(ticker) {
+  if (_stripBlockClick || _stripDidDrag) { _stripDidDrag = false; return; }
   activeStripTicker = ticker;
   renderTickerStrip();
 
@@ -10491,6 +10692,30 @@ function stripSelect(ticker) {
   else if (tabId === 'collar') runCollar(ticker);
   else if (tabId === 'compare') runCompare(ticker);
 }
+
+(function wireWatchlistStrip() {
+  var strip = document.getElementById('ticker-strip');
+  if (!strip || strip._owpStripDnD) return;
+  strip._owpStripDnD = true;
+  strip.addEventListener('dragstart', function(ev) {
+    var t = _stripChipFromEvent(ev);
+    if (!t) return;
+    stripDragStart(ev, t);
+  });
+  strip.addEventListener('dragover', stripDragOver);
+  strip.addEventListener('dragleave', stripDragLeave);
+  strip.addEventListener('drop', stripDrop);
+  strip.addEventListener('dragend', stripDragEnd);
+  strip.addEventListener('click', function(ev) {
+    var t = _stripChipFromEvent(ev);
+    if (!t) return;
+    stripSelect(t);
+  });
+  strip.addEventListener('pointerdown', _stripOnPointerDown);
+  strip.addEventListener('pointermove', _stripOnPointerMove);
+  strip.addEventListener('pointerup', _stripOnPointerUp);
+  strip.addEventListener('pointercancel', _stripOnPointerUp);
+})();
 
 // Re-render columns + strip whenever card data updates
 function updateCard(ticker) {
