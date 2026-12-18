@@ -30,3 +30,14 @@ test('CC scored criteria stay #1–#4 before extras block', () => {
   assert.match(ccBlock, /var ccExtras/);
   assert.ok(html.indexOf('scorecardListClose(ccExtras', start) > start);
 });
+
+test('CC position scenarios use ticket strike and premium', () => {
+  const runCc = html.slice(html.indexOf('async function runCC'), html.indexOf('// COLLAR ANALYZER'));
+  const scenStart = runCc.indexOf('Position Scenarios at Expiry (CC)');
+  assert.ok(scenStart >= 0);
+  const scen = runCc.slice(scenStart, runCc.indexOf('document.getElementById', scenStart));
+  assert.match(scen, /ticketStrike !== null && ticketPremium !== null/);
+  assert.match(scen, /Shares called away at ' \+ fmtDollar\(ticketStrike\)/);
+  assert.doesNotMatch(scen, /futurePrice <= bestStrike/);
+  assert.doesNotMatch(scen, /fmtDollar\(bestStrike\).*called away/);
+});

@@ -8055,20 +8055,20 @@ async function runCC(forceTicker, overrideExpiry) {
     html += renderChainCollapse('Call chain', bestExpiry, dte,
       buildChainTable(chain, ticketStrike, pd.price, false, true));
 
-    // ── Position Scenarios at Expiry (CC) ──
-    if (bestStrike !== null && bestPremium !== null) {
+    // ── Position Scenarios at Expiry (CC) — ticket strike/premium (same as YOUR TRADE) ──
+    if (ticketStrike !== null && ticketPremium !== null) {
       var scenarioPcts = [-30, -20, -10, 0, 10, 20, 50, 100];
       var scenarioLabels = ['-30% Crash', '-20% Drop', '-10% Dip', 'Flat', '+10% Rally', '+20% Rally', '+50% Rip', '+100% Moon'];
       html += '<div class="chain-section"><h3>Position Scenarios at Expiry</h3><div class="scenarios">';
       scenarioPcts.forEach(function(pct, si) {
         var futurePrice = pd.price * (1 + pct / 100);
         var pnl, zone;
-        if (futurePrice <= bestStrike) {
-          pnl = (futurePrice - pd.price) + bestPremium;
+        if (futurePrice <= ticketStrike) {
+          pnl = (futurePrice - pd.price) + ticketPremium;
           zone = 'Call expires worthless — keep shares + premium';
         } else {
-          pnl = (bestStrike - pd.price) + bestPremium;
-          zone = 'Shares called away at ' + fmtDollar(bestStrike) + ' + premium';
+          pnl = (ticketStrike - pd.price) + ticketPremium;
+          zone = 'Shares called away at ' + fmtDollar(ticketStrike) + ' + premium';
         }
         var pnlPer = pnl * 100;
         html += '<div class="scenario-card"><h4>' + scenarioLabels[si] + '</h4>' +
