@@ -233,7 +233,8 @@ test('earnings reportDate timestamps become YYYY-MM-DD and fall back to TwelveDa
     },
   });
   assert.equal(hard.source, 'hardcoded');
-  assert.equal(hard.date, '2026-04-29');
+  assert.equal(hard.date, '2027-02-02');
+  assert.equal(hard.estimated, true);
   assert.equal(hardCalls.some(u => u.includes('twelvedata')), false);
 
   const none = await resolveEarningsDate('zzzz', { MD_TOKEN: 'x', TD_KEY: 'y' }, {

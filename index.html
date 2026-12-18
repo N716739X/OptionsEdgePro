@@ -2740,14 +2740,25 @@ document.addEventListener('DOMContentLoaded', function() {
 
 const DEFAULT_TICKERS = ['TSLA','NVDA','AMD','MRVL','PLTR','ALAB','AVGO','MU','GOOG']; // IA11 (SATS, NPPTF removed)
 
-// Hardcoded earnings dates (YYYY-MM-DD)
-const EARNINGS = {
-  TSLA: '2026-04-28', NVDA: '2026-05-26', PLTR: '2026-05-05',
-  AMD:  '2026-04-29', AVGO: '2026-06-12', TSM:  '2026-04-17',
-  MU:   '2026-06-25', ASML: '2026-04-16', ALAB: '2026-05-20',
-  MRVL: '2026-05-29', ARM:  '2026-05-07', GOOG: '2026-04-29',
-  USO:  null, XLU: null
+// Hardcoded upcoming earnings — last resort when APIs fail (keep in sync with worker.js EARNINGS_FALLBACK).
+const EARNINGS_FALLBACK = {
+  TSLA: { date: '2027-01-27', estimated: true },
+  NVDA: { date: '2027-02-24', estimated: true },
+  AMD: { date: '2027-02-02', estimated: true },
+  MRVL: { date: '2027-03-04', estimated: true },
+  PLTR: { date: '2027-02-01', estimated: true },
+  ALAB: { date: '2027-02-09', estimated: true },
+  AVGO: { date: '2027-03-03', estimated: false },
+  MU: { date: '2027-03-24', estimated: true },
+  GOOG: { date: '2027-02-03', estimated: true },
 };
+function formatEarningsDateLabel(ymd, estimated) {
+  if (!ymd) return '';
+  if (!estimated) return ymd;
+  var mo = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var p = ymd.split('-');
+  return 'Est. ' + mo[parseInt(p[1], 10) - 1] + ' ' + parseInt(p[2], 10);
+}
 
 // ═══════════════════════════════════════════════════════
 // STATE
@@ -3471,18 +3482,115 @@ function incomeDtePass(dte, expiry) {
 }
 // Expirations outside the requested window are ignored. A monthly already inside
 // the window is preferred; the window itself does not widen.
+function pickExpiryByLiquidity(candidates, oiByExpiry) {
+  if (!candidates.length) return null;
+  if (!oiByExpiry || typeof oiByExpiry !== 'object') return candidates[0];
+  return candidates.slice().sort(function(a, b) {
+    var oa = Number(oiByExpiry[a]), ob = Number(oiByExpiry[b]);
+    var na = isFinite(oa) ? oa : -1, nb = isFinite(ob) ? ob : -1;
+    if (nb !== na) return nb - na;
+    return a < b ? -1 : a > b ? 1 : 0;
+  })[0];
+}
 function findBestExpiry(expirations, minDTE, maxDTE, opts) {
-  void opts;
   var list = expirations || [];
+  var oiByExpiry = opts && opts.oiByExpiry;
   function inRange(e, lo, hi) {
     var d = dteFromStr(e);
     return d !== null && d >= lo && d <= hi;
   }
   var candidates = list.filter(function(e) { return inRange(e, minDTE, maxDTE); });
   var monthly = candidates.filter(isMonthlyOpex);
-  if (monthly.length > 0) return monthly[0];
-  if (candidates.length > 0) return candidates[0];
+  if (monthly.length > 0) return pickExpiryByLiquidity(monthly, oiByExpiry);
+  if (candidates.length > 0) return pickExpiryByLiquidity(candidates, oiByExpiry);
   return null;
+}
+var LIQ_THIN_OI = 100;
+var LIQ_THIN_EXPIRY_TOTAL = 500;
+function chainTotalOpenInterest(chain) {
+  if (!chain || !Array.isArray(chain.openInterest) || !chain.openInterest.length) return null;
+  var sum = 0, any = false;
+  for (var i = 0; i < chain.openInterest.length; i++) {
+    var v = chain.openInterest[i];
+    if (v == null || isNaN(Number(v))) continue;
+    any = true;
+    sum += Number(v);
+  }
+  return any ? sum : null;
+}
+function liquidityBlocksIdealEntry(ctx) {
+  var thinStrike = ctx.strikeOi != null && ctx.strikeOi < LIQ_THIN_OI;
+  var thinExpiry = ctx.expiryTotalOi != null && ctx.expiryTotalOi < LIQ_THIN_EXPIRY_TOTAL;
+  return !!(ctx.wideSpread || thinStrike || thinExpiry);
+}
+function suggestMoreLiquidExpiry(opts) {
+  if (!opts.currentExpiry || !opts.oiByExpiry) return null;
+  var curOi = isFinite(Number(opts.currentTotalOi)) ? Number(opts.currentTotalOi) : 0;
+  var minDTE = opts.minDTE, maxDTE = opts.maxDTE;
+  var best = null;
+  (opts.expirations || []).forEach(function(exp) {
+    if (exp === opts.currentExpiry) return;
+    var d = dteFromStr(exp);
+    if (d === null || d < minDTE || d > maxDTE) return;
+    var oi = Number(opts.oiByExpiry[exp]);
+    if (!isFinite(oi) || oi <= curOi) return;
+    var qualifies = (curOi < LIQ_THIN_OI && oi >= 500) || (curOi > 0 && oi >= curOi * 5) || (curOi === 0 && oi >= 500);
+    if (!qualifies) return;
+    if (!best || oi > best.totalOi) best = { expiry: exp, totalOi: oi };
+  });
+  return best;
+}
+function noteLiquidExpiryOutsideWindow(opts) {
+  if (!opts.oiByExpiry) return null;
+  var curOi = isFinite(Number(opts.currentTotalOi)) ? Number(opts.currentTotalOi) : 0;
+  var best = null;
+  (opts.expirations || []).forEach(function(exp) {
+    var d = dteFromStr(exp);
+    if (d === null || (d >= opts.minDTE && d <= opts.maxDTE)) return;
+    var oi = Number(opts.oiByExpiry[exp]);
+    if (!isFinite(oi)) return;
+    if (curOi < LIQ_THIN_OI && oi >= 500) { /* ok */ }
+    else if (curOi > 0 && oi < curOi * 5) return;
+    else if (curOi === 0 && oi < 500) return;
+    if (!best || oi > best.totalOi) best = { expiry: exp, totalOi: oi, dte: d };
+  });
+  return best;
+}
+async function buildOiByExpiryForWindow(ticker, expirations, side, minDte, maxDte) {
+  var wins = (expirations || []).filter(function(e) {
+    var d = dteFromStr(e);
+    return d !== null && d >= minDte && d <= maxDte;
+  });
+  var oiByExpiry = {};
+  if (wins.length <= 1) {
+    if (wins[0]) oiByExpiry[wins[0]] = null;
+    return oiByExpiry;
+  }
+  await Promise.all(wins.map(function(exp) {
+    return fetchChain(ticker, exp, side).then(function(ch) {
+      oiByExpiry[exp] = chainTotalOpenInterest(ch);
+    }).catch(function() { oiByExpiry[exp] = 0; });
+  }));
+  return oiByExpiry;
+}
+function formatChainAsOfLabel(tsMs) {
+  if (!tsMs) return '';
+  var now = new Date();
+  var selTz = (document.getElementById('tz-sel') && document.getElementById('tz-sel').value) || 'CT';
+  var tzInfo = _tzOffsets[selTz] || _tzOffsets.CT;
+  var dst = _isDST(now);
+  var offset = dst ? tzInfo.dst : tzInfo.std;
+  var tzName = dst ? tzInfo.dstName : tzInfo.stdName;
+  var local = new Date(tsMs + offset * 3600000);
+  var hr24 = local.getUTCHours();
+  var ampm = hr24 >= 12 ? 'PM' : 'AM';
+  var hr12 = hr24 % 12 || 12;
+  var m = String(local.getUTCMinutes()).padStart(2, '0');
+  return 'as of ' + hr12 + ':' + m + ' ' + ampm + ' ' + tzName;
+}
+function chainTableHeading(label, expiry, dte, chain) {
+  var asOf = (chain && chain._chainAsOf) ? (' <span style="font-size:11px;font-weight:500;color:var(--text-muted)">' + formatChainAsOfLabel(chain._chainAsOf) + '</span>') : '';
+  return label + ' — ' + expiry + ' (' + dte + ' DTE)' + asOf;
 }
 function setStatus(id, msg, type) {
   var el = document.getElementById(id);
@@ -3624,8 +3732,10 @@ async function fetchNextEarnings(ticker) {
     var est = _estimateNextEarnings(past);
     if (est) return { date: est, estimated: true, source: 'twelvedata' };
   } catch (e4) { if (e4 && e4.billing) throw e4; }
-  var hard = EARNINGS[ticker];
-  if (hard && hard >= todayStr) return { date: hard, estimated: false, source: 'hardcoded' };
+  var hard = EARNINGS_FALLBACK[ticker];
+  if (hard && hard.date && hard.date >= todayStr) {
+    return { date: hard.date, estimated: !!hard.estimated, source: 'hardcoded' };
+  }
   return null;
 }
 // Earnings-before-expiry from a fetched date: true = before expiry (risk), false = after (clear),
@@ -3639,8 +3749,10 @@ function earningsRiskVs(nextEarnings, expiryStr) {
 // MARKETDATA CACHE (15-minute TTL in localStorage)
 // ═══════════════════════════════════════════════════════
 var MD_CACHE_TTL = 15 * 60 * 1000;             // 15 minutes (default — quotes etc.)
-var MD_CACHE_TTL_CHAIN = 4 * 60 * 60 * 1000;   // 4 hours (option chains — slow-changing)
-var MD_CACHE_TTL_EXPIRY = 24 * 60 * 60 * 1000; // 24 hours (expiration lists rarely change)
+var MD_CACHE_TTL_CHAIN_OFF = 4 * 60 * 60 * 1000;   // off-hours option chains
+var MD_CACHE_TTL_CHAIN_MARKET = 5 * 60 * 1000;     // 5 min while US options trade (CT)
+var MD_CACHE_TTL_EXPIRY_OFF = 24 * 60 * 60 * 1000;
+var MD_CACHE_TTL_EXPIRY_MARKET = 5 * 60 * 1000;
 var MD_CACHE_TTL_STALE_ON_QUOTA = 48 * 60 * 60 * 1000; // serve stale up to 48hr when API quota hit
 
 // In-flight request dedup map — prevents parallel callers from making N duplicate API calls
@@ -3648,12 +3760,21 @@ var MD_CACHE_TTL_STALE_ON_QUOTA = 48 * 60 * 60 * 1000; // serve stale up to 48hr
 var _mdInflight = {};
 
 function mdTTLFor(path) {
-  if (path && path.indexOf('options/chain/') === 0) return MD_CACHE_TTL_CHAIN;
-  if (path && path.indexOf('options/expirations/') === 0) return MD_CACHE_TTL_EXPIRY;
+  var mkt = isMarketOpen();
+  if (path && path.indexOf('options/chain/') === 0) return mkt ? MD_CACHE_TTL_CHAIN_MARKET : MD_CACHE_TTL_CHAIN_OFF;
+  if (path && path.indexOf('options/expirations/') === 0) return mkt ? MD_CACHE_TTL_EXPIRY_MARKET : MD_CACHE_TTL_EXPIRY_OFF;
   if (path && path.indexOf('stocks/candles/') === 0) return 4 * 60 * 60 * 1000;
-  if (path && path.indexOf('stocks/earnings/') === 0) return 12 * 60 * 60 * 1000;
+  if (path && path.indexOf('stocks/earnings/') === 0) return 24 * 60 * 60 * 1000;
   if (path && path.indexOf('stocks/quotes/') === 0) return 5 * 60 * 1000;
   return MD_CACHE_TTL;
+}
+function mdCacheGetTimestamp(key) {
+  try {
+    var raw = localStorage.getItem(key);
+    if (!raw) return null;
+    var entry = JSON.parse(raw);
+    return entry.ts || null;
+  } catch (e) { return null; }
 }
 
 function mdCacheKey(path, params) {
@@ -4157,10 +4278,9 @@ function _recentTradingDay() {
 // ticker analyzers run with it off, so they backfill and show the last settled OI.
 var _oiBackfillSuppressed = false;
 async function fetchChain(ticker, expiration, side) {
-  var data = await fetchMD('options/chain/' + ticker + '/', {
-    expiration: expiration,
-    side: side
-  });
+  var chainParams = { expiration: expiration, side: side };
+  var cacheKey = mdCacheKey('options/chain/' + ticker + '/', chainParams);
+  var data = await fetchMD('options/chain/' + ticker + '/', chainParams);
   // Feed gap: MarketData occasionally returns openInterest:0 for EVERY strike (OI publishes once daily
   // and can drop out even while bid/ask/delta are live).
   if (data && Array.isArray(data.openInterest) && data.openInterest.length &&
@@ -4184,6 +4304,7 @@ async function fetchChain(ticker, expiration, side) {
       }
     }
   }
+  if (data) data._chainAsOf = mdCacheGetTimestamp(cacheKey);
   return data;
 }
 
@@ -4192,13 +4313,11 @@ async function fetchChain(ticker, expiration, side) {
 // null = UNKNOWN (no date, or the stored date is already in the past → we don't know the next one).
 // null must NOT be treated as "clear" — the hardcoded table goes stale, so unknown means "verify".
 function earningsBeforeExpiry(ticker, expiryStr) {
-  var eDate = EARNINGS[ticker];
-  if (!eDate) return null;                    // no known date → unknown, not "clear"
-  var earningsDate = new Date(eDate);
-  var expiryDate   = new Date(expiryStr);
-  var today        = new Date();
-  if (!(earningsDate > today)) return null;   // stored date is stale (in the past) → next one unknown
-  return earningsDate < expiryDate;
+  var row = EARNINGS_FALLBACK[ticker];
+  if (!row || !row.date) return null;
+  var todayStr = _ymdUTC(new Date());
+  if (row.date < todayStr) return null;
+  return row.date < expiryStr;
 }
 
 // ═══════════════════════════════════════════════════════
@@ -5830,9 +5949,14 @@ async function runPut(forceTicker, overrideExpiry) {
     var acq = _cspIntent === 'accumulation';
     var targetDelta = acq ? -0.50 : -0.20; // accumulation = ATM (~0.50Δ); income = OTM (~0.20Δ)
     var pickedExpiry = resolvePickedExpiry(ticker, 'put', overrideExpiry, expirations);
+    var putOiByExpiry = null;
+    if (!pickedExpiry && !acq) {
+      setStatus('put-status', spinner() + 'Liquidity scan (expiries)…', 'loading');
+      putOiByExpiry = await buildOiByExpiryForWindow(ticker, expirations, 'put', 30, 45);
+    }
     var bestExpiry = pickedExpiry || (acq
       ? (findBestExpiry(expirations, 60, 90) || findBestExpiry(expirations, 50, 120))
-      : findBestExpiry(expirations, 30, 45));
+      : findBestExpiry(expirations, 30, 45, { oiByExpiry: putOiByExpiry }));
     if (!bestExpiry) throw new Error(acq ? 'No expiry in the 60–90 DTE window.' : 'No expiry in 30-45 DTE window.');
     var dte = dteFromStr(bestExpiry);
 
@@ -5873,7 +5997,10 @@ async function runPut(forceTicker, overrideExpiry) {
     var spreadAbs = (bestBid != null && bestAsk != null) ? (bestAsk - bestBid) : null;
     var spreadPct = (spreadAbs != null && bestPremium) ? (spreadAbs / bestPremium * 100) : null;
     var wideSpread = spreadPct !== null && spreadPct > 15;
-    var thinOI = bestOI !== null && bestOI < 100;
+    var thinOI = bestOI !== null && bestOI < LIQ_THIN_OI;
+    var expiryTotalOi = chainTotalOpenInterest(chain);
+    var thinExpiryOi = expiryTotalOi !== null && expiryTotalOi < LIQ_THIN_EXPIRY_TOTAL;
+    if (putOiByExpiry) putOiByExpiry[bestExpiry] = expiryTotalOi;
     var premPct  = (bestPremium && pd.price) ? (bestPremium / pd.price * 100) : null;
     var deltaOk  = bestDelta !== null && (acq
       ? (Math.abs(bestDelta) >= 0.40 && Math.abs(bestDelta) <= 0.60)   // ATM/closer for assignment
@@ -5981,7 +6108,7 @@ async function runPut(forceTicker, overrideExpiry) {
     html += critRow(2, beLabel + ' ' + wtPill('og'), c8,
       costBasis != null ? fmtDollar(costBasis) : 'N/A');
     html += critRow(3, 'Expires before earnings ' + wtPill('og'), c4,
-      earningsRisk === true ? 'Earnings: ' + nextEarnings + (earningsEst ? ' ≈ est.' : '')
+      earningsRisk === true ? ('Earnings: ' + formatEarningsDateLabel(nextEarnings, earningsEst))
         : earningsRisk === null ? '⚠ Verify — no date' : 'Clear');
     html += critRow(4, (acq ? 'Duration ≥ 60 DTE' : 'Duration 30–45 DTE') + ' ' + wtPill('og'), c7, dte+' days');
     html += '</div>' + scoreSummaryHtml(score, _putTotal, _putGrade) + '</div>';
@@ -5991,6 +6118,13 @@ async function runPut(forceTicker, overrideExpiry) {
     var suggWarnP = [], suggGoodP = [];
     if (wideSpread) suggWarnP.push('⚠ <strong>Wide bid-ask:</strong> the ' + fmtDollar(bestStrike) + ' put is ' + fmt(spreadPct,0) + '% wide (bid ' + fmtDollar(bestBid) + ' / ask ' + fmtDollar(bestAsk) + '). The $' + fmt(bestPremium,2) + ' mid likely won\'t fill — the returns above use the mid, so treat them as optimistic and work your limit toward the bid.');
     if (thinOI) suggWarnP.push('⚠ <strong>Thin open interest:</strong> only ' + bestOI + ' contracts at the ' + fmtDollar(bestStrike) + ' strike — may be hard to fill at a fair price.');
+    if (thinExpiryOi) suggWarnP.push('⚠ <strong>Thin expiry liquidity:</strong> only ~' + expiryTotalOi + ' contracts of total open interest on this expiration — expect wider spreads and harder fills.');
+    if (!acq && putOiByExpiry) {
+      var liqAltP = suggestMoreLiquidExpiry({ currentExpiry: bestExpiry, currentTotalOi: expiryTotalOi, expirations: expirations, oiByExpiry: putOiByExpiry, minDTE: 30, maxDTE: 45 });
+      if (liqAltP) suggWarnP.push('💡 <strong>More liquid expiry:</strong> ' + expiryDisplay(liqAltP.expiry) + ' has ~' + liqAltP.totalOi + ' total OI vs ~' + (expiryTotalOi || 0) + ' here — still within the strict 30–45 DTE income window. Use the expiry dropdown to switch.');
+      var outsideP = noteLiquidExpiryOutsideWindow({ currentTotalOi: expiryTotalOi, expirations: expirations, oiByExpiry: putOiByExpiry, minDTE: 30, maxDTE: 45 });
+      if (outsideP) suggWarnP.push('ℹ️ <strong>Note:</strong> ' + expiryDisplay(outsideP.expiry) + ' (' + outsideP.dte + ' DTE) is outside 30–45 DTE but has much higher open interest (~' + outsideP.totalOi + '). Laura\'s income rule still requires 30–45 DTE.');
+    }
     if (earningsRisk && c2) {
       var eDate = nextEarnings;
       suggWarnP.push('💡 <strong>Earnings workaround:</strong> ' + ticker + ' has earnings on ' + eDate + ' inside your expiry window. Consider a shorter DTE expiring <strong>before ' + eDate + '</strong> to avoid earnings risk while still capturing the oversold setup.');
@@ -6002,11 +6136,15 @@ async function runPut(forceTicker, overrideExpiry) {
       suggWarnP.push('💡 <strong>Breakeven is above support and the 200 SMA.</strong> A lower strike would put one of those levels above your loss point.');
     }
     if (_putGrade === 'A') {
-      suggGoodP.push('✅ <strong>All criteria met</strong> — this is an ideal setup. Consider entering today with the recommended strike above.');
+      if (liquidityBlocksIdealEntry({ strikeOi: bestOI, expiryTotalOi: expiryTotalOi, wideSpread: wideSpread })) {
+        suggGoodP.push('✅ <strong>Structure criteria met</strong> — MR, DTE, breakeven, and earnings look good, but open interest is thin' + (wideSpread ? ' and the spread is wide' : '') + '. Size down, use patient limits, or pick a more liquid expiry before treating this as an ideal fill.');
+      } else {
+        suggGoodP.push('✅ <strong>All criteria met</strong> — this is an ideal setup. Consider entering today with the recommended strike above.');
+      }
     }
     html += renderGroupedSuggestions(suggWarnP, suggGoodP);
 
-    html += '<div class="chain-section"><h3>Put Chain — '+bestExpiry+' ('+dte+' DTE)</h3>';
+    html += '<div class="chain-section"><h3>' + chainTableHeading('Put Chain', bestExpiry, dte, chain) + '</h3>';
     // Star the analyzer's ACTUAL recommended strike (bestStrike) via match-by-strike, so the
     // chain-table ★ always equals the Target Strike / Compare "App" strike. (The delta-band
     // star logic couldn't reach the accumulation −0.50Δ pick and diverged from the summary.)
@@ -6063,7 +6201,12 @@ async function runCC(forceTicker, overrideExpiry) {
     var expirations = await fetchExpirations(ticker);
     // Laura OG: sell income calls 30–45 DTE only — "no world" where an income call is > 45 DTE.
     var pickedExpiry = resolvePickedExpiry(ticker, 'cc', overrideExpiry, expirations);
-    var bestExpiry  = pickedExpiry || findBestExpiry(expirations, 30, 45);
+    var ccOiByExpiry = null;
+    if (!pickedExpiry) {
+      setStatus('cc-status', spinner() + 'Liquidity scan (expiries)…', 'loading');
+      ccOiByExpiry = await buildOiByExpiryForWindow(ticker, expirations, 'call', 30, 45);
+    }
+    var bestExpiry  = pickedExpiry || findBestExpiry(expirations, 30, 45, { oiByExpiry: ccOiByExpiry });
     if (!bestExpiry) throw new Error('No expiry in 30-45 DTE window.');
     var dte = dteFromStr(bestExpiry);
 
@@ -6092,7 +6235,10 @@ async function runCC(forceTicker, overrideExpiry) {
     var spreadAbs = (bestBid != null && bestAsk != null) ? (bestAsk - bestBid) : null;
     var spreadPct = (spreadAbs != null && bestPremium) ? (spreadAbs / bestPremium * 100) : null;
     var wideSpread = spreadPct !== null && spreadPct > 15;
-    var thinOI = bestOI !== null && bestOI < 100;
+    var thinOI = bestOI !== null && bestOI < LIQ_THIN_OI;
+    var expiryTotalOiC = chainTotalOpenInterest(chain);
+    var thinExpiryOiC = expiryTotalOiC !== null && expiryTotalOiC < LIQ_THIN_EXPIRY_TOTAL;
+    if (ccOiByExpiry) ccOiByExpiry[bestExpiry] = expiryTotalOiC;
     var premPct   = (bestPremium && pd.price) ? (bestPremium / pd.price * 100) : null;
     var upsidePct = (bestStrike && pd.price) ? ((bestStrike - pd.price) / pd.price * 100) : null;
     var resistOk = ccNearResist(bestStrike, pd.resistance);
@@ -6158,7 +6304,7 @@ async function runCC(forceTicker, overrideExpiry) {
     html += '<div class="scorecard"><h3>Covered Call — Score</h3><div class="criteria-list">';
     html += critRow(1, 'MR ≥ +2 (Deeply Overbought) — required for an A ' + wtPill('og'), c2, !isNaN(pd.meanRev) ? fmt(pd.meanRev, 2) : 'No reading');
     html += critRow(2, 'Strike at or near resistance' + (pd.resistance != null ? ' (' + fmtDollar(pd.resistance) + ')' : '') + ' ' + wtPill('og'), c3, bestStrike ? fmtDollar(bestStrike) : 'N/A');
-    html += critRow(3,'Expires before earnings ' + wtPill('og'), c4, earningsRisk === true ? 'Earnings: '+nextEarnings+(earningsEst ? ' ≈ est.' : '') : earningsRisk === null ? '⚠ Verify — no date' : 'Clear');
+    html += critRow(3,'Expires before earnings ' + wtPill('og'), c4, earningsRisk === true ? ('Earnings: ' + formatEarningsDateLabel(nextEarnings, earningsEst)) : earningsRisk === null ? '⚠ Verify — no date' : 'Clear');
     html += critRow(4, 'Duration 30–45 DTE ' + wtPill('og'), c7, dte+' days');
     html += '<div class="criterion" style="border-left:3px solid var(--border2)"><span class="rank-pip" style="background:transparent">★</span><div class="badge-na">i</div><span class="crit-label"><strong>Perfection</strong> <span style="color:var(--text-muted);font-weight:400">— unscored. Daily 200 SMA at or above the strike.</span></span><span class="crit-val">' + (perfection === true ? 'Yes' : perfection === false ? 'No' : '—') + '</span></div>';
     html += '</div>' + scoreSummaryHtml(score, _ccTotal, _ccGrade) + '</div>';
@@ -6168,6 +6314,13 @@ async function runCC(forceTicker, overrideExpiry) {
     var suggWarnC = [], suggGoodC = [];
     if (wideSpread) suggWarnC.push('⚠ <strong>Wide bid-ask:</strong> the ' + fmtDollar(bestStrike) + ' call is ' + fmt(spreadPct,0) + '% wide (bid ' + fmtDollar(bestBid) + ' / ask ' + fmtDollar(bestAsk) + '). The $' + fmt(bestPremium,2) + ' mid likely won\'t fill — the returns above use the mid, so treat them as optimistic and work your limit toward the bid.');
     if (thinOI) suggWarnC.push('⚠ <strong>Thin open interest:</strong> only ' + bestOI + ' contracts at the ' + fmtDollar(bestStrike) + ' strike — may be hard to fill at a fair price.');
+    if (thinExpiryOiC) suggWarnC.push('⚠ <strong>Thin expiry liquidity:</strong> only ~' + expiryTotalOiC + ' contracts of total open interest on this expiration — expect wider spreads and harder fills.');
+    if (ccOiByExpiry) {
+      var liqAltC = suggestMoreLiquidExpiry({ currentExpiry: bestExpiry, currentTotalOi: expiryTotalOiC, expirations: expirations, oiByExpiry: ccOiByExpiry, minDTE: 30, maxDTE: 45 });
+      if (liqAltC) suggWarnC.push('💡 <strong>More liquid expiry:</strong> ' + expiryDisplay(liqAltC.expiry) + ' has ~' + liqAltC.totalOi + ' total OI vs ~' + (expiryTotalOiC || 0) + ' here — still within the strict 30–45 DTE income window. Use the expiry dropdown to switch.');
+      var outsideC = noteLiquidExpiryOutsideWindow({ currentTotalOi: expiryTotalOiC, expirations: expirations, oiByExpiry: ccOiByExpiry, minDTE: 30, maxDTE: 45 });
+      if (outsideC) suggWarnC.push('ℹ️ <strong>Note:</strong> ' + expiryDisplay(outsideC.expiry) + ' (' + outsideC.dte + ' DTE) is outside 30–45 DTE but has much higher open interest (~' + outsideC.totalOi + '). Laura\'s income rule still requires 30–45 DTE.');
+    }
     if (earningsRisk && c2) {
       var eDate = nextEarnings;
       suggWarnC.push('💡 <strong>Earnings workaround:</strong> ' + ticker + ' has earnings on ' + eDate + ' inside your expiry window. Consider a shorter DTE expiring <strong>before ' + eDate + '</strong> to avoid the IV crush and gap risk.');
@@ -6182,13 +6335,17 @@ async function runCC(forceTicker, overrideExpiry) {
       suggWarnC.push('💡 <strong>Strike vs resistance:</strong> ' + fmtDollar(bestStrike) + ' is more than 3% under resistance ' + fmtDollar(pd.resistance) + '.');
     }
     if (_ccGrade === 'A') {
-      suggGoodC.push('✅ <strong>All criteria met</strong> — this is an ideal setup. Consider entering today with the recommended strike above.');
+      if (liquidityBlocksIdealEntry({ strikeOi: bestOI, expiryTotalOi: expiryTotalOiC, wideSpread: wideSpread })) {
+        suggGoodC.push('✅ <strong>Structure criteria met</strong> — MR, DTE, resistance, and earnings look good, but open interest is thin' + (wideSpread ? ' and the spread is wide' : '') + '. Size down, use patient limits, or pick a more liquid expiry before treating this as an ideal fill.');
+      } else {
+        suggGoodC.push('✅ <strong>All criteria met</strong> — this is an ideal setup. Consider entering today with the recommended strike above.');
+      }
     }
     html += renderGroupedSuggestions(suggWarnC, suggGoodC);
 
     html += '<div class="btc-note">📌 Buy back at 80–90% profit to free the shares.</div>';
 
-    html += '<div class="chain-section" style="margin-top:14px"><h3>Call Chain — '+bestExpiry+' ('+dte+' DTE)</h3>';
+    html += '<div class="chain-section" style="margin-top:14px"><h3>' + chainTableHeading('Call Chain', bestExpiry, dte, chain) + '</h3>';
     html += buildChainTable(chain, bestStrike, pd.price, false, true) + '</div>'; // true = match by strike not delta
 
     // ── Position Scenarios at Expiry (CC) ──
@@ -6937,8 +7094,8 @@ async function runSynth(forceTicker, overrideExpiry) {
     }
 
     // Browsable per-leg chains (◆ = the ATM synthetic strike)
-    html += synthLegChainHtml('Call Chain', '— ◆ = ATM synthetic strike, ' + expiryDisplay(bestExpiry) + ' (' + dte + ' DTE)', callChain, pd.price, atmStrike);
-    html += synthLegChainHtml('Put Chain', '— ◆ = ATM synthetic strike, ' + expiryDisplay(bestExpiry) + ' (' + dte + ' DTE)', putChain, pd.price, atmStrike);
+    html += synthLegChainHtml('Call Chain', '— ◆ = ATM synthetic strike, ' + expiryDisplay(bestExpiry) + ' (' + dte + ' DTE)' + ((callChain && callChain._chainAsOf) ? (' · ' + formatChainAsOfLabel(callChain._chainAsOf)) : ''), callChain, pd.price, atmStrike);
+    html += synthLegChainHtml('Put Chain', '— ◆ = ATM synthetic strike, ' + expiryDisplay(bestExpiry) + ' (' + dte + ' DTE)' + ((putChain && putChain._chainAsOf) ? (' · ' + formatChainAsOfLabel(putChain._chainAsOf)) : ''), putChain, pd.price, atmStrike);
 
     html += '<div class="scorecard"><h3>Synthetic Long — Score</h3><div class="criteria-list">';
     html += critRow(1, 'MR ≤ −2 (Deeply Oversold) — required for an A ' + wtPill('og'), c1, !isNaN(pd.meanRev) ? fmt(pd.meanRev, 2) : 'No reading');

@@ -7,6 +7,7 @@ import {
   ccNearResistance,
   ccStrikeSmaPass,
   chooseLeapsScan,
+  findBestExpiry,
   leapsExpirations,
   cspBreakevenPass,
   cspParts,
@@ -207,6 +208,16 @@ test('swing levels use the latest 2-bar pivot, then the 60-day extreme', () => {
   const ath = swingLevels([500, 505, 510], [490, 495, 498], 60, { price: 515, week52H: 530, week52L: 300 });
   assert.equal(ath.resistance, 530);
   assert.equal(ath.resistanceKind, '52-week high');
+});
+
+test('findBestExpiry with oiByExpiry picks the most liquid monthly in range', () => {
+  const now = new Date('2026-12-18T18:00:00Z');
+  const exps = ['2027-01-22', '2027-01-29'];
+  const picked = findBestExpiry(exps, 30, 45, {
+    now,
+    oiByExpiry: { '2027-01-22': 50, '2027-01-29': 1200 },
+  });
+  assert.equal(picked, '2027-01-29');
 });
 
 test('leapsExpirations drops income-window expiries and sorts farthest first', () => {
