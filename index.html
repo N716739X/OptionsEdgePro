@@ -10573,8 +10573,10 @@ function buildMiniRankings(strategy, activeTicker) {
   var sorted = loaded.slice();
   sorted.sort(byGradeSort(strategy));
 
-  // Build compact watchlist cards, marking active ticker with extra border
-  var cards = sorted.map(function(t) {
+  var top6 = sorted.slice(0, 6);
+
+  // Top 6 after grade sort — compact watchlist cards; active ticker gets extra border if present
+  var cards = top6.map(function(t) {
     var d = cardData[t];
     var isActive = t === activeTicker;
     var cardHtml = buildColCard(t, d, strategy, undefined, false, true);

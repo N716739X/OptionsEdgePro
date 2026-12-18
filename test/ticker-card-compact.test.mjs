@@ -23,10 +23,11 @@ test('compact cards merge Watch + WAIT FOR MR and fold score into grade badge', 
   assert.doesNotMatch(compact, /badge-score/);
 });
 
-test('mini rankings lists full watchlist not top 3 only', () => {
+test('mini rankings shows top 6 after byGradeSort, not full watchlist', () => {
   const block = dev.slice(dev.indexOf('function buildMiniRankings'), dev.indexOf('function renderMiniRankings'));
   assert.match(block, /Watchlist ·/);
-  assert.doesNotMatch(block, /slice\(0,\s*3\)/);
+  assert.match(block, /sorted\.slice\(0,\s*6\)/);
+  assert.doesNotMatch(block, /sorted\.map\(function\(t\)/);
 });
 
 test('index.html stays byte-identical to marketwatch-dev.html', () => {
