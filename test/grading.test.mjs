@@ -8,6 +8,7 @@ import {
   ccStrikeSmaPass,
   chooseLeapsScan,
   findBestExpiry,
+  leapsExpirations,
   cspBreakevenPass,
   cspParts,
   gradeFromParts,
@@ -217,6 +218,15 @@ test('findBestExpiry with oiByExpiry picks the most liquid monthly in range', ()
     oiByExpiry: { '2027-01-22': 50, '2027-01-29': 1200 },
   });
   assert.equal(picked, '2027-01-29');
+});
+
+test('leapsExpirations drops income-window expiries and sorts farthest first', () => {
+  const income = '2027-01-22';
+  const leapA = '2029-06-15';
+  const leapB = '2028-01-21';
+  const list = leapsExpirations([income, leapB, leapA], new Date('2026-12-18T12:00:00Z'));
+  assert.equal(list.indexOf(income), -1);
+  assert.deepEqual(list, [leapA, leapB]);
 });
 
 test('LEAPS selection keeps the furthest expiry whose ATM open interest clears 100', () => {

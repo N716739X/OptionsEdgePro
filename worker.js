@@ -2604,12 +2604,18 @@ export function backfillFromScoreCache(live, cached, mr) {
   if ((!out.synth || !out.synth.chainScored) && cached.synth && cached.synth.chainScored && cached.synth.pills === 'og') {
     out.synth = refreshCachedStrategy(cached.synth, 'synth', n);
     out.synthFromCache = true;
-    if (cached.leapsExpiry && !out.mslExpiry) out.mslExpiry = cached.leapsExpiry;
+    if (cached.leapsExpiry) {
+      if (!out.mslExpiry) out.mslExpiry = cached.leapsExpiry;
+      if (!out.synthExpiry) out.synthExpiry = cached.leapsExpiry;
+    }
     filled = true;
   }
   if ((!out.msl || !out.msl.chainScored) && cached.msl && cached.msl.chainScored && cached.msl.pills === 'og') {
     out.msl = refreshCachedStrategy(cached.msl, 'msl', n);
-    if (cached.leapsExpiry) out.mslExpiry = cached.leapsExpiry;
+    if (cached.leapsExpiry) {
+      out.mslExpiry = cached.leapsExpiry;
+      if (!out.synthExpiry) out.synthExpiry = cached.leapsExpiry;
+    }
     out.mslFromCache = true;
     filled = true;
   }
@@ -2901,13 +2907,13 @@ export async function scoreTicker(ticker, env, mrRecord) {
     price, change, changePct, week52H, week52L, meanRev, weeklyMeanRev, ethMr, sma200,
     support, resistance, supportKind, resistanceKind,
     ivRank, ivRankSource, ivSamples, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
-    atrSeries, chainScored, mslExpiry: leapsExpiry, expirations: rawExpirations, dataSources,
+    atrSeries, chainScored, mslExpiry: leapsExpiry, synthExpiry: leapsExpiry, expirations: rawExpirations, dataSources,
     ccChainOk: ccLive,
     ccExpiry, ccDte, ccStrike, ccPremium, ccPremPct, ccPerfection, ccDelta,
     put:   { score: putGraded.score, total: putGraded.total, grade: putGraded.grade, badge: putBadge, action: putFold.action, pills: 'og', support, supportKind, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7, c8: put_c8 },
     cc:    { score: ccGraded.score, total: ccGraded.total, grade: ccGraded.grade, badge: ccBadge, action: ccFold.action, pills: 'og', resist: cc_c3, perfection: ccPerfection, resistance, resistanceKind, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
     synth: { score: synthGraded.score, total: synthGraded.total, grade: synthGraded.grade, badge: synthBadge, action: synthFold.action, pills: 'og', chainScored: synthLive, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
-             leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liq: synthCh.liq, oiPick: synthCh.oiPick === true, strike: synthCh.strike, dte: synthCh.dte,
+             expiry: leapsExpiry, leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liq: synthCh.liq, oiPick: synthCh.oiPick === true, strike: synthCh.strike, dte: synthCh.dte,
              c1: synthCh.c1, c2: synthCh.c2, c3: synthCh.leaps, c4: null, c5: null, c6: null, c7: null },
     msl:   { score: mslGraded.score, total: mslGraded.total, grade: mslGraded.grade, badge: mslBadge, action: mslFold.action, pills: 'og', chainScored: mslLive, weighted: mslGraded.score, t1Pass: mslCh.t1Pass,
              mr: mslCh.mr, callRatio: mslCh.callRatio, netDebitPct: mslCh.netDebitPct, riskRatio: mslCh.riskRatio, riskVsStockPct: null, expiry: mslCh.expiry,

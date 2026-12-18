@@ -166,6 +166,8 @@ test('score_cache backfill restores CC, Synth, and MSL and refreshes MR', () => 
   assert.equal(filled.msl.c1, true);
   assert.equal(filled.chainScored, true);
   assert.equal(filled.ivRank, 41);
+  assert.equal(filled.mslExpiry, '2028-06-16');
+  assert.equal(filled.synthExpiry, '2028-06-16');
   assert.notEqual(filled.cc.c5, null);
   assert.notEqual(filled.synth.c4, null);
   assert.notEqual(filled.msl.c2, null);
