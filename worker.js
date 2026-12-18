@@ -1174,165 +1174,34 @@ export function mrPasses(mr, direction, threshold) {
   return n <= (threshold == null ? -2 : threshold);
 }
 
-// MR freshness: 4H bar closes ~12:30 PM and 3:00 PM America/Chicago on US sessions.
-export const MR_STALE_MS = 5 * 24 * 60 * 60 * 1000;
+// MR freshness: shared 4H extended-hours schedule (mr-4h-schedule.mjs).
+import {
+  MR_4H_CLOSES_ET,
+  MR_STALE_MS,
+  MR_CLOSE_GRACE_MS,
+  latestClosedUs4hBarOpenMs,
+  latestClosedUs4hBarCloseMs,
+  latestClosed4hBarCloseMs,
+  nextUs4hBarCloseMs,
+  formatMrPendingCt,
+  formatMrCandleCloseCt,
+  mrBarCloseMsFromKey,
+  isMrStale,
+} from './mr-4h-schedule.mjs';
+export {
+  MR_4H_CLOSES_ET,
+  MR_STALE_MS,
+  MR_CLOSE_GRACE_MS,
+  latestClosedUs4hBarOpenMs,
+  latestClosedUs4hBarCloseMs,
+  latestClosed4hBarCloseMs,
+  nextUs4hBarCloseMs,
+  formatMrPendingCt,
+  formatMrCandleCloseCt,
+  mrBarCloseMsFromKey,
+  isMrStale,
+};
 export const CC_MIN_OTM_PCT = 0.02;
-
-function chicagoDateParts(nowMs) {
-  const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Chicago',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', weekday: 'short', hour12: false,
-  });
-  const parts = {};
-  for (const p of dtf.formatToParts(new Date(nowMs))) {
-    if (p.type !== 'literal') parts[p.type] = p.value;
-  }
-  const h = Number(parts.hour);
-  return {
-    y: Number(parts.year),
-    m: Number(parts.month),
-    d: Number(parts.day),
-    h: h === 24 ? 0 : h,
-    mi: Number(parts.minute),
-    wd: parts.weekday,
-  };
-}
-
-function chicagoLocalToUtcMs(y, m, d, h, mi) {
-  let lo = Date.UTC(y, m - 1, d - 1, 0, 0);
-  let hi = Date.UTC(y, m - 1, d + 1, 23, 59);
-  for (let step = 0; step < 90; step++) {
-    const mid = Math.floor((lo + hi) / 2);
-    const p = chicagoDateParts(mid);
-    const cmp = p.y !== y ? p.y - y
-      : p.m !== m ? p.m - m
-        : p.d !== d ? p.d - d
-          : p.h !== h ? p.h - h
-            : p.mi - mi;
-    if (cmp === 0) {
-      let t = mid;
-      while (true) {
-        const prev = t - 1000;
-        const q = chicagoDateParts(prev);
-        if (q.y === y && q.m === m && q.d === d && q.h === h && q.mi === mi) t = prev;
-        else break;
-      }
-      return t;
-    }
-    if (cmp < 0) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  return Date.UTC(y, m - 1, d, h + 6, mi);
-}
-
-function shiftChicagoCalendar(y, m, d, deltaDays) {
-  const anchor = chicagoLocalToUtcMs(y, m, d, 12, 0);
-  const p = chicagoDateParts(anchor + deltaDays * 86400000);
-  return { y: p.y, m: p.m, d: p.d, wd: p.wd };
-}
-
-function prevChicagoTradingDay(y, m, d) {
-  let cur = shiftChicagoCalendar(y, m, d, -1);
-  while (cur.wd === 'Sat' || cur.wd === 'Sun') cur = shiftChicagoCalendar(cur.y, cur.m, cur.d, -1);
-  return cur;
-}
-
-function nextChicagoTradingDay(y, m, d) {
-  let cur = shiftChicagoCalendar(y, m, d, 1);
-  while (cur.wd === 'Sat' || cur.wd === 'Sun') cur = shiftChicagoCalendar(cur.y, cur.m, cur.d, 1);
-  return cur;
-}
-
-const US_4H_CLOSE_MIN_CT = [12 * 60 + 30, 15 * 60];
-const US_4H_OPEN_MORNING_CT = { h: 8, m: 30 };
-const US_4H_OPEN_AFTERNOON_CT = { h: 12, m: 30 };
-
-// Bar-open timestamp (ms) of the most recent 4H bar that should have closed.
-export function latestClosedUs4hBarOpenMs(nowMs) {
-  const now = nowMs == null ? Date.now() : nowMs;
-  const p = chicagoDateParts(now);
-  const mins = p.h * 60 + p.mi;
-  if (p.wd === 'Sat' || p.wd === 'Sun') {
-    const fri = prevChicagoTradingDay(p.y, p.m, p.d);
-    return chicagoLocalToUtcMs(fri.y, fri.m, fri.d, US_4H_OPEN_AFTERNOON_CT.h, US_4H_OPEN_AFTERNOON_CT.m);
-  }
-  if (mins < US_4H_CLOSE_MIN_CT[0]) {
-    const prev = prevChicagoTradingDay(p.y, p.m, p.d);
-    return chicagoLocalToUtcMs(prev.y, prev.m, prev.d, US_4H_OPEN_AFTERNOON_CT.h, US_4H_OPEN_AFTERNOON_CT.m);
-  }
-  if (mins < US_4H_CLOSE_MIN_CT[1]) {
-    return chicagoLocalToUtcMs(p.y, p.m, p.d, US_4H_OPEN_MORNING_CT.h, US_4H_OPEN_MORNING_CT.m);
-  }
-  return chicagoLocalToUtcMs(p.y, p.m, p.d, US_4H_OPEN_AFTERNOON_CT.h, US_4H_OPEN_AFTERNOON_CT.m);
-}
-
-export function latestClosedUs4hBarCloseMs(nowMs) {
-  const now = nowMs == null ? Date.now() : nowMs;
-  const p = chicagoDateParts(now);
-  const mins = p.h * 60 + p.mi;
-  if (p.wd === 'Sat' || p.wd === 'Sun') {
-    const fri = prevChicagoTradingDay(p.y, p.m, p.d);
-    return chicagoLocalToUtcMs(fri.y, fri.m, fri.d, 15, 0);
-  }
-  if (mins < US_4H_CLOSE_MIN_CT[0]) {
-    const prev = prevChicagoTradingDay(p.y, p.m, p.d);
-    return chicagoLocalToUtcMs(prev.y, prev.m, prev.d, 15, 0);
-  }
-  if (mins < US_4H_CLOSE_MIN_CT[1]) {
-    return chicagoLocalToUtcMs(p.y, p.m, p.d, 12, 30);
-  }
-  return chicagoLocalToUtcMs(p.y, p.m, p.d, 15, 0);
-}
-
-export function nextUs4hBarCloseMs(nowMs) {
-  const now = nowMs == null ? Date.now() : nowMs;
-  const p = chicagoDateParts(now);
-  if (p.wd === 'Sat' || p.wd === 'Sun') {
-    const mon = nextChicagoTradingDay(p.y, p.m, p.d);
-    return chicagoLocalToUtcMs(mon.y, mon.m, mon.d, 12, 30);
-  }
-  const mins = p.h * 60 + p.mi;
-  if (mins < US_4H_CLOSE_MIN_CT[0]) return chicagoLocalToUtcMs(p.y, p.m, p.d, 12, 30);
-  if (mins < US_4H_CLOSE_MIN_CT[1]) return chicagoLocalToUtcMs(p.y, p.m, p.d, 15, 0);
-  const nxt = nextChicagoTradingDay(p.y, p.m, p.d);
-  return chicagoLocalToUtcMs(nxt.y, nxt.m, nxt.d, 12, 30);
-}
-
-export function formatMrPendingCt(nowMs) {
-  const closeMs = nextUs4hBarCloseMs(nowMs);
-  const label = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Chicago',
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZoneName: 'short',
-  }).format(new Date(closeMs));
-  return 'MR pending — next update ~' + label;
-}
-
-export function isMrStale(mrRecord, nowMs) {
-  if (!mrRecord) return false;
-  const val = finiteMr(mrRecord.value != null ? mrRecord.value : mrRecord.mr);
-  if (val == null) return false;
-  const now = nowMs == null ? Date.now() : nowMs;
-  const updatedAt = mrRecord.updatedAt != null ? Number(mrRecord.updatedAt) : null;
-  if (updatedAt != null && Number.isFinite(updatedAt) && now - updatedAt > MR_STALE_MS) return true;
-  const barKey = mrRecord.barKey != null ? mrRecord.barKey : mrRecord.bar_key;
-  if (barKey != null && Number.isFinite(Number(barKey))) {
-    const p = chicagoDateParts(now);
-    const mins = p.h * 60 + p.mi;
-    if (p.wd !== 'Sat' && p.wd !== 'Sun' && mins < US_4H_CLOSE_MIN_CT[0]) {
-      const todayMorningOpen = chicagoLocalToUtcMs(p.y, p.m, p.d, US_4H_OPEN_MORNING_CT.h, US_4H_OPEN_MORNING_CT.m);
-      const barDay = chicagoDateParts(Number(barKey));
-      const sameChicagoDay = barDay.y === p.y && barDay.m === p.m && barDay.d === p.d;
-      if (!sameChicagoDay && Number(barKey) < todayMorningOpen) return true;
-    }
-    return Number(barKey) < latestClosedUs4hBarOpenMs(now);
-  }
-  const latestClose = latestClosedUs4hBarCloseMs(now);
-  if (updatedAt != null && Number.isFinite(updatedAt)) return updatedAt < latestClose;
-  return false;
-}
 
 export function mrEffectivePass(mr, direction, mrRecord, nowMs) {
   const n = finiteMr(mr);
