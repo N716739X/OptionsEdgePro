@@ -4,10 +4,12 @@ import { test } from 'node:test';
 import {
   buildCcYourTradeText,
   buildCspYourTradeText,
+  buildMslYourTradeText,
   liveMrScore,
   latestClosedUs4hBarOpenMs,
   gradeFromParts,
   ccParts,
+  yourTradeHeadline,
 } from '../worker.js';
 
 test('CC READY verdict and ticket when grade A and ENTRY READY', () => {
@@ -34,10 +36,14 @@ test('CC READY verdict and ticket when grade A and ENTRY READY', () => {
     buybackLo: 0.25, buybackHi: 0.5,
   });
   assert.equal(trade.verdict.key, 'READY');
-  assert.match(trade.verdict.line, /READY: place this trade/);
+  assert.equal(trade.headline, 'place the trade');
   assert.match(trade.order, /Sell to open 1 AMD/);
   assert.match(trade.order, /\$525/);
-  assert.match(trade.exit, /buy-to-close/);
+  assert.match(trade.exitShort, /buy to close/);
+  assert.equal(trade.tiles[0].strike, '$525');
+  assert.equal(trade.tiles[0].leg, 'Call');
+  assert.equal(trade.tiles[3].key, 'Collect');
+  assert.match(trade.tiles[3].amount, /\$250/);
 });
 
 test('AMD-like CC WAIT substitutes $525 when scorecard strike is under 2% OTM', () => {
@@ -55,11 +61,31 @@ test('AMD-like CC WAIT substitutes $525 when scorecard strike is under 2% OTM', 
     buybackLo: 0.18, buybackHi: 0.36,
   });
   assert.equal(trade.verdict.key, 'WAIT');
+  assert.equal(trade.headline, 'need MR +2');
+  assert.match(trade.headlineSub, /Grade B, needs A/);
+  assert.match(trade.headlineSub, /MR now \+1\.36/);
   assert.match(trade.wait, /\+2 \(deeply overbought\)/);
-  assert.match(trade.wait, /\+1\.36/);
   assert.match(trade.order, /\$525/);
   assert.doesNotMatch(trade.order, /\$515 Call/);
-  assert.match(trade.substitutionNote, /525/);
+  assert.match(trade.substitutionFootnote, /525/);
+  assert.equal(trade.tiles[0].strike, '$525');
+});
+
+test('CC WAIT headline prioritizes up day over MR', () => {
+  const hl = yourTradeHeadline({
+    verdictKey: 'WAIT',
+    strategy: 'cc',
+    hasMr: true,
+    mrStale: false,
+    mrPass: false,
+    mr: 1.1,
+    upDayFail: true,
+    grade: 'B',
+    structPct: 0.75,
+  });
+  assert.equal(hl.headline, 'need an up day');
+  assert.match(hl.sub, /yesterday/);
+  assert.match(hl.sub, /Grade B, needs A/);
 });
 
 test('CSP SKIP when structure fails badly', () => {
@@ -73,13 +99,38 @@ test('CSP SKIP when structure fails badly', () => {
     acq: false, buybackLo: 0.12, buybackHi: 0.24,
   });
   assert.equal(trade.verdict.key, 'SKIP');
+  assert.equal(trade.headline, "setup doesn't qualify");
   assert.match(trade.order, /Sell to open 1 MU/);
+  assert.equal(trade.tiles[0].leg, 'Put');
 });
 
-test('marketwatch-dev.html embeds YOUR TRADE helpers and box renderer', () => {
+test('MSL tiles include legs and net debit', () => {
+  const trade = buildMslYourTradeText({
+    ticker: 'PLTR', expiry: '2027-01-15', dte: 400,
+    callStrike: 135, callMid: 75, soldPutStrike: 105, soldPutMid: 12,
+    boughtPutStrike: 75, boughtPutMid: 3,
+    putSpreadCredit: 9, netDebit: 66, snap: {
+      grade: 'A', action: 'ENTRY READY', structPct: 1,
+      hasMr: true, mrPass: true, mrStale: false, mr: -2.5,
+    },
+  });
+  assert.equal(trade.headline, 'place the trade');
+  assert.equal(trade.tiles[0].multiline.length, 3);
+  assert.equal(trade.tiles[2].key, 'Net Debit');
+});
+
+test('marketwatch-dev.html embeds YOUR TRADE helpers and Big Numbers renderer', () => {
   const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
   assert.match(dev, /YOUR_TRADE_TICKET_FRONT_START/);
   assert.match(dev, /function renderYourTradeBoxHtml/);
   assert.match(dev, /renderYourTradeBoxHtml\(buildCcYourTradeText/);
-  assert.match(dev, /your-trade-box/);
+  assert.match(dev, /yt-box/);
+  assert.match(dev, /yt-tiles/);
+  assert.doesNotMatch(dev, /class="your-trade-box/);
+});
+
+test('index.html stays byte-identical to marketwatch-dev.html', () => {
+  const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url));
+  const idx = readFileSync(new URL('../index.html', import.meta.url));
+  assert.equal(dev.compare(idx), 0);
 });

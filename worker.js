@@ -1535,6 +1535,85 @@ export function yourTradeVerdict({ grade, action, structPct }) {
   return { key: 'WAIT', line: "WAIT: don't place it yet" };
 }
 
+/** Short headline + muted subtext for the Big Numbers YOUR TRADE header row. */
+export function yourTradeHeadline(opts) {
+  const verdictKey = opts.verdictKey;
+  if (verdictKey === 'READY') {
+    return { headline: 'place the trade', sub: '' };
+  }
+  if (verdictKey === 'SKIP') {
+    return { headline: "setup doesn't qualify", sub: 'structure below 40% pass rate' };
+  }
+  const strategy = opts.strategy;
+  const subParts = [];
+  let headline = 'hold for gates';
+
+  if (strategy === 'cc' && opts.upDayFail) {
+    headline = 'need an up day';
+    subParts.push("price above yesterday's close");
+  } else if (!opts.hasMr) {
+    headline = 'need MR reading';
+  } else if (opts.mrStale) {
+    headline = 'need fresh MR';
+    if (opts.mrPendingNote) {
+      subParts.push(String(opts.mrPendingNote).replace(/^MR pending — /, ''));
+    }
+  } else if (opts.mrPass === false && opts.mr != null) {
+    if (strategy === 'cc') headline = 'need MR +2';
+    else if (strategy === 'put' && opts.acq) headline = 'need MR −1';
+    else headline = 'need MR −2';
+    const now = strategy === 'cc' && opts.mr > 0 ? `+${opts.mr.toFixed(2)}` : opts.mr.toFixed(2);
+    subParts.push(`MR now ${now}`);
+  }
+
+  if (opts.grade && opts.grade !== 'A' && (Number(opts.structPct) || 0) >= 0.70) {
+    subParts.push(`Grade ${opts.grade}, needs A`);
+  }
+  if (headline === 'hold for gates' && opts.grade && opts.grade !== 'A' && (Number(opts.structPct) || 0) >= 0.70) {
+    headline = 'need grade A';
+  }
+
+  return { headline, sub: subParts.join(' · ') };
+}
+
+export function expiryTileParts(isoDate, dte) {
+  const disp = expiryDisplayBroker(isoDate);
+  if (!disp) return { main: '—', unit: '', year: '' };
+  const dt = new Date(`${disp}T12:00:00`);
+  const dteNum = Number(dte);
+  const dteBit = Number.isFinite(dteNum) ? ` · ${dteNum} DTE` : '';
+  return {
+    main: `${BROKER_MONTHS[dt.getMonth()]} ${dt.getDate()}`,
+    unit: dteBit.trim(),
+    year: String(dt.getFullYear()),
+  };
+}
+
+function ticketMoneyCollect(n) {
+  const v = finiteLevel(n);
+  if (v == null) return '—';
+  return '$' + Math.round(v).toLocaleString('en-US');
+}
+
+function ccSubstitutionFootnote(scoredStrike, resolvedStrike, mode) {
+  const scored = finiteLevel(scoredStrike);
+  const resolved = finiteLevel(resolvedStrike);
+  if (scored == null || resolved == null) return '';
+  if (mode === 'min_otm_resistance_low') {
+    return `Uses ${ticketStrikeMoney(resolved)} (nearest strike ≥ 2% OTM), not ${ticketStrikeMoney(scored)} — resistance is under 2% above the price`;
+  }
+  return `Uses ${ticketStrikeMoney(resolved)} (≥ 2% OTM), not ${ticketStrikeMoney(scored)}`;
+}
+
+function exitBuybackShort(lo, hi) {
+  const loV = finiteLevel(lo);
+  const hiV = finiteLevel(hi);
+  if (loV != null && hiV != null) {
+    return `Exit: buy to close at ${ticketMoney(loV)}–${ticketMoney(hiV)} (keep 80–90%)`;
+  }
+  return 'Exit: buy to close at 80–90% profit';
+}
+
 export function yourTradeWaitText(opts) {
   const verdictKey = opts.verdictKey;
   if (verdictKey === 'READY') return '';
@@ -1607,7 +1686,65 @@ export function buildCcYourTradeText({
   const exit = (lo != null && hi != null)
     ? `Then: place a buy-to-close order at ${ticketMoney(lo)}–${ticketMoney(hi)} (keep 80–90% of the premium).`
     : 'Then: buy to close at 80–90% profit when you want your shares free for another trade.';
-  return { verdict, wait, order, exit, substitutionNote: resolved.substituted ? resolved.note : '' };
+  const waitOpts = {
+    verdictKey: verdict.key,
+    strategy: 'cc',
+    hasMr: snap.hasMr,
+    mrStale: snap.mrStale,
+    mrPass: snap.mrPass,
+    mr: snap.mr,
+    mrPendingNote: snap.mrPendingNote,
+    upDayFail: snap.upDayFail,
+    strikeTooClose: snap.strikeTooClose,
+    substitutionNote: resolved.note,
+    grade: snap.grade,
+    structPct: snap.structPct,
+  };
+  const { headline, sub: headlineSub } = yourTradeHeadline(waitOpts);
+  const expTile = expiryTileParts(expiry, dte);
+  let substitutionFootnote = '';
+  if (resolved.substituted) {
+    const sugg = ccStrikeTooCloseSuggestion({ strike: scoredStrike, price: spot, resistance, strikes });
+    substitutionFootnote = ccSubstitutionFootnote(scoredStrike, resolved.strike, sugg.mode);
+  }
+  const collectAmt = premium != null ? Math.round(premium * 100) : null;
+  return {
+    verdict,
+    headline,
+    headlineSub,
+    wait,
+    order,
+    exit,
+    exitShort: exitBuybackShort(lo, hi),
+    substitutionNote: resolved.substituted ? resolved.note : '',
+    substitutionFootnote,
+    tiles: [
+      {
+        key: 'Sell',
+        strike: ticketStrikeMoney(resolved.strike),
+        leg: 'Call',
+        legCyan: true,
+        sub: `1 ${ticker} · 100 shares`,
+      },
+      {
+        key: 'Expiry',
+        dateMain: expTile.main,
+        dateUnit: expTile.unit,
+        sub: expTile.year,
+      },
+      {
+        key: 'Premium',
+        amount: ticketMoney(premium),
+        sub: 'limit, mid price',
+      },
+      {
+        key: 'Collect',
+        amount: collectAmt != null ? ticketMoneyCollect(collectAmt) : '—',
+        sub: 'if filled at mid',
+        highlight: true,
+      },
+    ],
+  };
 }
 
 export function buildCspYourTradeText({
@@ -1644,7 +1781,63 @@ export function buildCspYourTradeText({
       ? `Then: buy to close at ${ticketMoney(lo)}–${ticketMoney(hi)} (keep 80–90% of the premium).`
       : 'Then: buy to close at 80–90% profit, or let it expire if the stock stays above your strike.';
   }
-  return { verdict, wait, order, exit, substitutionNote: '' };
+  const waitOpts = {
+    verdictKey: verdict.key,
+    strategy: 'put',
+    acq,
+    hasMr: snap.hasMr,
+    mrStale: snap.mrStale,
+    mrPass: snap.mrPass,
+    mr: snap.mr,
+    mrPendingNote: snap.mrPendingNote,
+    grade: snap.grade,
+    structPct: snap.structPct,
+  };
+  const { headline, sub: headlineSub } = yourTradeHeadline(waitOpts);
+  const expTile = expiryTileParts(expiry, dte);
+  const cashLabel = cashSecured != null
+    ? `1 ${ticker} · ${ticketMoneyCollect(cashSecured)} cash secured`
+    : `1 ${ticker}`;
+  const collectAmt = premium != null ? Math.round(premium * 100) : null;
+  return {
+    verdict,
+    headline,
+    headlineSub,
+    wait,
+    order,
+    exit,
+    exitShort: acq
+      ? 'Exit: wheel — assignment or keep credit'
+      : exitBuybackShort(buybackLo, buybackHi),
+    substitutionNote: '',
+    substitutionFootnote: '',
+    tiles: [
+      {
+        key: 'Sell',
+        strike: ticketStrikeMoney(strike),
+        leg: 'Put',
+        legCyan: true,
+        sub: cashLabel,
+      },
+      {
+        key: 'Expiry',
+        dateMain: expTile.main,
+        dateUnit: expTile.unit,
+        sub: expTile.year,
+      },
+      {
+        key: 'Premium',
+        amount: ticketMoney(premium),
+        sub: 'limit, mid price',
+      },
+      {
+        key: 'Collect',
+        amount: collectAmt != null ? ticketMoneyCollect(collectAmt) : '—',
+        sub: 'if filled at mid',
+        highlight: true,
+      },
+    ],
+  };
 }
 
 export function buildSynthYourTradeText({
@@ -1676,7 +1869,60 @@ export function buildSynthYourTradeText({
     structPct: snap.structPct,
   });
   const exit = 'Exit: close both legs together (buy back the put, sell the call) when your thesis is done or risk changes — this is a leveraged margin trade.';
-  return { verdict, wait, order, exit, substitutionNote: '' };
+  const waitOpts = {
+    verdictKey: verdict.key,
+    strategy: 'bull',
+    hasMr: snap.hasMr,
+    mrStale: snap.mrStale,
+    mrPass: snap.mrPass,
+    mr: snap.mr,
+    mrPendingNote: snap.mrPendingNote,
+    grade: snap.grade,
+    structPct: snap.structPct,
+  };
+  const { headline, sub: headlineSub } = yourTradeHeadline(waitOpts);
+  const expTile = expiryTileParts(expiry, dte);
+  const netDebit = netCost != null && netCost >= 0 ? netCost : null;
+  const netCredit = netCost != null && netCost < 0 ? Math.abs(netCost) : null;
+  const contractCost = netDebit != null ? Math.round(netDebit * 100) : null;
+  return {
+    verdict,
+    headline,
+    headlineSub,
+    wait,
+    order,
+    exit,
+    exitShort: 'Exit: close both legs together',
+    substitutionNote: '',
+    substitutionFootnote: '',
+    tiles: [
+      {
+        key: 'Legs',
+        multiline: [
+          { side: 'BUY', strike: ticketStrikeMoney(strike), leg: 'Call' },
+          { side: 'SELL', strike: ticketStrikeMoney(strike), leg: 'Put' },
+        ],
+        sub: `1 ${ticker} · 2 legs`,
+      },
+      {
+        key: 'Expiry',
+        dateMain: expTile.main,
+        dateUnit: expTile.unit,
+        sub: expTile.year,
+      },
+      {
+        key: netCredit != null ? 'Net Credit' : 'Net Debit',
+        amount: netCredit != null ? ticketMoney(netCredit) : ticketMoney(netDebit),
+        sub: 'per share, mid',
+      },
+      {
+        key: 'Cost',
+        amount: contractCost != null ? ticketMoneyCollect(contractCost) : '—',
+        sub: 'per contract',
+        highlight: netDebit != null,
+      },
+    ],
+  };
 }
 
 export function buildMslYourTradeText({
@@ -1707,7 +1953,61 @@ export function buildMslYourTradeText({
     structPct: snap.structPct,
   });
   const exit = 'Hold the LEAPS thesis; exit all three legs together if the story breaks or you roll down per Laura\'s MSL rules.';
-  return { verdict, wait, order, exit, substitutionNote: '' };
+  const waitOpts = {
+    verdictKey: verdict.key,
+    strategy: 'bull',
+    hasMr: snap.hasMr,
+    mrStale: snap.mrStale,
+    mrPass: snap.mrPass,
+    mr: snap.mr,
+    mrPendingNote: snap.mrPendingNote,
+    grade: snap.grade,
+    structPct: snap.structPct,
+  };
+  const { headline, sub: headlineSub } = yourTradeHeadline(waitOpts);
+  const expTile = expiryTileParts(expiry, dte);
+  const totalDebit = netDebit != null ? Math.round(netDebit * 100) : null;
+  return {
+    verdict,
+    headline,
+    headlineSub,
+    wait,
+    order,
+    exit,
+    exitShort: 'Exit: close all 3 legs together',
+    substitutionNote: '',
+    substitutionFootnote: '',
+    tiles: [
+      {
+        key: 'Legs',
+        multiline: [
+          { side: 'BUY', strike: ticketStrikeMoney(callStrike), leg: 'Call' },
+          { side: 'SELL', strike: ticketStrikeMoney(soldPutStrike), leg: 'Put' },
+          { side: 'BUY', strike: ticketStrikeMoney(boughtPutStrike), leg: 'Put' },
+        ],
+        sub: `1 ${ticker} · 3 legs`,
+      },
+      {
+        key: 'Expiry',
+        dateMain: expTile.main,
+        dateUnit: expTile.unit,
+        sub: expTile.year,
+      },
+      {
+        key: 'Net Debit',
+        amount: ticketMoney(netDebit),
+        sub: putSpreadCredit != null
+          ? `put spread credit ${ticketMoney(putSpreadCredit)} · per share`
+          : 'per share, mid',
+      },
+      {
+        key: 'Total',
+        amount: totalDebit != null ? ticketMoneyCollect(totalDebit) : '—',
+        sub: 'net debit · 1 contract set',
+        highlight: totalDebit != null,
+      },
+    ],
+  };
 }
 
 export function fmtSignedPct(v, dec = 2) {
