@@ -1274,6 +1274,139 @@ export function ccStrikeSmaPass(strike, sma200) {
 
 // Covered call passes when the strike is within 3% under resistance, at it, or above it.
 export const CC_RESIST_BAND = 0.03;
+/** Resistance/support counts as "near" spot for 30–45 DTE income strike selection (~10% band). */
+export const CC_RESISTANCE_NEAR_PCT = 0.10;
+export const CSP_SUPPORT_NEAR_PCT = 0.10;
+/** When no nearby S/R, pick a listed strike in this OTM % band (best credit / tightest spread). */
+export const CC_OTM_FALLBACK_MIN_PCT = 0.05;
+export const CC_OTM_FALLBACK_MAX_PCT = 0.08;
+export const CSP_OTM_FALLBACK_MIN_PCT = 0.05;
+export const CSP_OTM_FALLBACK_MAX_PCT = 0.08;
+/** YOUR TRADE income gates — thin premium or wide spread blocks READY and caps letter at B. */
+export const INCOME_THIN_PREM_PCT_OF_PRICE = 0.005;
+export const INCOME_THIN_PREM_ABS = 0.25;
+export const INCOME_TRADE_WIDE_SPREAD_PCT = 25;
+
+export function levelNearAbove(price, level, nearPct) {
+  const px = finiteLevel(price);
+  const lv = finiteLevel(level);
+  if (px == null || lv == null || px <= 0) return null;
+  if (lv <= px) return false;
+  const band = nearPct == null ? CC_RESISTANCE_NEAR_PCT : Number(nearPct);
+  if (!Number.isFinite(band)) return null;
+  return lv <= px * (1 + band);
+}
+
+export function levelNearBelow(price, level, nearPct) {
+  const px = finiteLevel(price);
+  const lv = finiteLevel(level);
+  if (px == null || lv == null || px <= 0) return null;
+  if (lv >= px) return false;
+  const band = nearPct == null ? CSP_SUPPORT_NEAR_PCT : Number(nearPct);
+  if (!Number.isFinite(band)) return null;
+  return lv >= px * (1 - band);
+}
+
+export function incomePremiumThin(premium, price) {
+  const p = finiteLevel(premium);
+  const px = finiteLevel(price);
+  if (p == null || px == null || px <= 0) return null;
+  return p < INCOME_THIN_PREM_ABS || (p / px) < INCOME_THIN_PREM_PCT_OF_PRICE;
+}
+
+export function incomeSpreadWide(bid, ask, mid) {
+  const b = finiteLevel(bid);
+  const a = finiteLevel(ask);
+  const m = finiteLevel(mid);
+  if (b == null || a == null || m == null || m <= 0) return null;
+  const spreadPct = (a - b) / m * 100;
+  return spreadPct > INCOME_TRADE_WIDE_SPREAD_PCT;
+}
+
+export function incomeTradeLetterCaps({ thinPremium, wideSpread }) {
+  const caps = [];
+  if (thinPremium === true || wideSpread === true) caps.push('B');
+  return caps;
+}
+
+export function incomeTradeBlocksReady({ thinPremium, wideSpread }) {
+  return thinPremium === true || wideSpread === true;
+}
+
+export function ccPremiumReturnPct(premium, price) {
+  const p = finiteLevel(premium);
+  const px = finiteLevel(price);
+  if (p == null || px == null || px <= 0) return null;
+  return p / px * 100;
+}
+
+export function annualizeIncomeReturnPct(returnPct, dte) {
+  const r = finiteLevel(returnPct);
+  const d = Number(dte);
+  if (r == null || !Number.isFinite(d) || d <= 0) return null;
+  return r * (365 / d);
+}
+
+export function ccCalledAwayReturnPct(strike, premium, price) {
+  const k = finiteLevel(strike);
+  const p = finiteLevel(premium);
+  const px = finiteLevel(price);
+  if (k == null || p == null || px == null || px <= 0) return null;
+  return ((k - px) + p) / px * 100;
+}
+
+function spreadPctOfMid(bid, ask, mid) {
+  const b = finiteLevel(bid);
+  const a = finiteLevel(ask);
+  const m = finiteLevel(mid);
+  if (b == null || a == null || m == null || m <= 0) return null;
+  return (a - b) / m * 100;
+}
+
+function pickBestStrikeInOtmBand({
+  entries, price, minOtmPct, maxOtmPct, side, mids, bids, asks,
+}) {
+  const px = finiteLevel(price);
+  if (px == null || px <= 0 || !entries.length) return null;
+  const minP = Number(minOtmPct);
+  const maxP = Number(maxOtmPct);
+  if (!Number.isFinite(minP) || !Number.isFinite(maxP)) return null;
+  let floor;
+  let ceil;
+  if (side === 'put') {
+    floor = px * (1 - maxP);
+    ceil = px * (1 - minP);
+  } else {
+    floor = px * (1 + minP);
+    ceil = px * (1 + maxP);
+  }
+  let pool = entries.filter((e) => e.k >= floor && e.k <= ceil);
+  if (!pool.length) {
+    if (side === 'put') {
+      pool = entries.filter((e) => e.k <= ceil && e.k >= floor * 0.98).sort((a, b) => b.k - a.k);
+    } else {
+      pool = entries.filter((e) => e.k >= floor).sort((a, b) => a.k - b.k);
+    }
+    if (pool.length) pool = [pool[0]];
+  }
+  if (!pool.length) return null;
+  let best = null;
+  for (const e of pool) {
+    const mid = mids && mids[e.i] != null ? finiteLevel(mids[e.i]) : null;
+    const spread = spreadPctOfMid(
+      bids && bids[e.i],
+      asks && asks[e.i],
+      mid,
+    );
+    const spreadKey = spread != null ? spread : 1e9;
+    const premKey = mid != null ? mid : -1;
+    if (!best || spreadKey < best.spreadKey - 0.001
+        || (Math.abs(spreadKey - best.spreadKey) < 0.001 && premKey > best.premKey)) {
+      best = { e, spreadKey, premKey };
+    }
+  }
+  return best ? { idx: best.e.i, strike: best.e.k } : null;
+}
 export function ccUpDayPass(change) {
   if (change == null || change === '') return null;
   const c = Number(change);
@@ -1289,11 +1422,12 @@ export function ccStrikeTooClose(strike, price, minOtmPct) {
   return ((k - px) / px) < band;
 }
 
-export function ccLetterCaps({ mrStale, upDayFail, strikeTooClose }) {
+export function ccLetterCaps({ mrStale, upDayFail, strikeTooClose, thinPremium, wideSpread }) {
   const caps = [];
   if (mrStale) caps.push('B');
   if (upDayFail) caps.push('B');
   if (strikeTooClose) caps.push('B');
+  for (const c of incomeTradeLetterCaps({ thinPremium, wideSpread })) caps.push(c);
   return caps;
 }
 
@@ -1353,33 +1487,108 @@ export function ccNearResistance(strike, resistance) {
   return k >= r * (1 - CC_RESIST_BAND);
 }
 
-// Nearest out-of-the-money call strike to resistance (strike must be above spot).
-// With no resistance above price, the nearest OTM strike above spot.
-export function pickCoveredCallStrike(strikes, resistance, price) {
+// Nearest OTM call to nearby resistance, else best credit in the 5–8% OTM band.
+export function pickCoveredCallStrike(strikes, resistance, price, chainOpts) {
   const list = [];
   const arr = strikes || [];
   for (let i = 0; i < arr.length; i++) {
     const k = Number(arr[i]);
     if (Number.isFinite(k)) list.push({ k, i });
   }
-  if (!list.length) return { idx: -1, strike: null };
+  const empty = { idx: -1, strike: null, mode: 'none', note: '', resistanceFar: false };
+  if (!list.length) return empty;
   const px = Number(price);
   const otmOnly = (x) => !Number.isFinite(px) || x.k > px;
   const otm = list.filter(otmOnly);
-  if (Number.isFinite(px) && !otm.length) return { idx: -1, strike: null };
+  if (Number.isFinite(px) && !otm.length) return empty;
   const pool = otm.length ? otm : list.slice();
   let target = finiteLevel(resistance);
   if (target != null && Number.isFinite(px) && target <= px) target = null;
-  if (target != null) {
+  const opts = chainOpts || {};
+  const resistNear = target != null && levelNearAbove(px, target) === true;
+  if (target != null && resistNear) {
     pool.sort((a, b) => Math.abs(a.k - target) - Math.abs(b.k - target) || a.k - b.k);
-    return { idx: pool[0].i, strike: pool[0].k };
+    return {
+      idx: pool[0].i,
+      strike: pool[0].k,
+      mode: 'resistance',
+      note: '',
+      resistanceFar: false,
+    };
+  }
+  const bandPick = pickBestStrikeInOtmBand({
+    entries: pool,
+    price: px,
+    minOtmPct: CC_OTM_FALLBACK_MIN_PCT,
+    maxOtmPct: CC_OTM_FALLBACK_MAX_PCT,
+    side: 'call',
+    mids: opts.mids,
+    bids: opts.bids,
+    asks: opts.asks,
+  });
+  if (bandPick) {
+    const far = target != null && levelNearAbove(px, target) === false;
+    return {
+      ...bandPick,
+      mode: 'otm_fallback',
+      note: 'No nearby resistance — using a standard OTM strike',
+      resistanceFar: far,
+    };
   }
   pool.sort((a, b) => {
     const da = Number.isFinite(px) ? Math.abs(a.k - px) : a.k;
     const db = Number.isFinite(px) ? Math.abs(b.k - px) : b.k;
     return da - db || a.k - b.k;
   });
-  return { idx: pool[0].i, strike: pool[0].k };
+  return {
+    idx: pool[0].i,
+    strike: pool[0].k,
+    mode: 'otm_fallback',
+    note: 'No nearby resistance — using a standard OTM strike',
+    resistanceFar: target != null,
+  };
+}
+
+/** CSP put strike when support is not nearby — same OTM band picker as covered calls. */
+export function pickCashSecuredPutStrikeNearSupport(strikes, support, price, chainOpts) {
+  const list = [];
+  const arr = strikes || [];
+  for (let i = 0; i < arr.length; i++) {
+    const k = Number(arr[i]);
+    if (Number.isFinite(k)) list.push({ k, i });
+  }
+  const empty = { idx: -1, strike: null, mode: 'none', note: '', supportFar: false };
+  if (!list.length) return empty;
+  const px = Number(price);
+  const otm = list.filter((x) => !Number.isFinite(px) || x.k < px);
+  if (Number.isFinite(px) && !otm.length) return empty;
+  const pool = otm.length ? otm : list.slice();
+  const target = finiteLevel(support);
+  const supNear = target != null && levelNearBelow(px, target) === true;
+  const opts = chainOpts || {};
+  if (target != null && supNear) {
+    pool.sort((a, b) => Math.abs(a.k - target) - Math.abs(b.k - target) || b.k - a.k);
+    return { idx: pool[0].i, strike: pool[0].k, mode: 'support', note: '', supportFar: false };
+  }
+  const bandPick = pickBestStrikeInOtmBand({
+    entries: pool,
+    price: px,
+    minOtmPct: CSP_OTM_FALLBACK_MIN_PCT,
+    maxOtmPct: CSP_OTM_FALLBACK_MAX_PCT,
+    side: 'put',
+    mids: opts.mids,
+    bids: opts.bids,
+    asks: opts.asks,
+  });
+  if (bandPick) {
+    return {
+      ...bandPick,
+      mode: 'otm_fallback',
+      note: 'No nearby support — using a standard OTM strike',
+      supportFar: target != null && levelNearBelow(px, target) === false,
+    };
+  }
+  return empty;
 }
 
 /** Smallest listed call strike >= floor (sorted ascending). */
@@ -1529,8 +1738,11 @@ export function resolveCcTicketStrike({ scoredStrike, spot, resistance, strikes 
   };
 }
 
-export function yourTradeVerdict({ grade, action, structPct }) {
+export function yourTradeVerdict({ grade, action, structPct, incomeBlocked }) {
   const pct = Number(structPct) || 0;
+  if (incomeBlocked) {
+    return { key: 'WAIT', line: "WAIT: don't place it yet" };
+  }
   if (grade === 'A' && action === 'ENTRY READY') {
     return { key: 'READY', line: 'READY: place this trade' };
   }
@@ -1658,21 +1870,30 @@ export function yourTradeWaitText(opts) {
 }
 
 export function buildCcYourTradeText({
-  ticker, expiry, dte, scoredStrike, spot, resistance, strikes, mids,
-  snap, buybackLo, buybackHi,
+  ticker, expiry, dte, scoredStrike, spot, resistance, strikes, mids, bids, asks,
+  snap, buybackLo, buybackHi, strikePickNote,
 }) {
   const resolved = resolveCcTicketStrike({ scoredStrike, spot, resistance, strikes });
+  const ticketIdx = strikes && resolved.strike != null
+    ? strikes.findIndex((s) => Number(s) === Number(resolved.strike))
+    : -1;
   const premium = chainMidAtStrike(strikes, mids, resolved.strike)
     ?? chainMidAtStrike(strikes, mids, scoredStrike);
+  const ticketBid = (ticketIdx >= 0 && bids) ? finiteLevel(bids[ticketIdx]) : null;
+  const ticketAsk = (ticketIdx >= 0 && asks) ? finiteLevel(asks[ticketIdx]) : null;
+  const thinPrem = incomePremiumThin(premium, spot);
+  const wideSpr = incomeSpreadWide(ticketBid, ticketAsk, premium);
+  const incomeBlocked = incomeTradeBlocksReady({ thinPremium: thinPrem, wideSpread: wideSpr });
   const expLabel = expiryBrokerLabel(expiry);
   const verdict = yourTradeVerdict({
     grade: snap.grade,
     action: snap.action,
     structPct: snap.structPct,
+    incomeBlocked,
   });
   const order = `Sell to open 1 ${ticker} ${expLabel} ${ticketStrikeMoney(resolved.strike)} Call (${dte} DTE) — limit ~${ticketMoney(premium)} (mid). You need 100 ${ticker} shares.` +
     (premium != null ? ` You collect ~$${Math.round(premium * 100)}.` : '');
-  const wait = yourTradeWaitText({
+  let wait = yourTradeWaitText({
     verdictKey: verdict.key,
     strategy: 'cc',
     hasMr: snap.hasMr,
@@ -1713,6 +1934,24 @@ export function buildCcYourTradeText({
     substitutionFootnote = ccSubstitutionFootnote(scoredStrike, resolved.strike, sugg.mode);
   }
   const collectAmt = premium != null ? Math.round(premium * 100) : null;
+  const whyExtra = [];
+  if (strikePickNote) {
+    whyExtra.push({ label: 'Strike', text: strikePickNote });
+  }
+  if (thinPrem === true) {
+    whyExtra.push({ label: 'Warning', text: 'Premium too thin — not worth selling' });
+  }
+  if (wideSpr === true) {
+    whyExtra.push({ label: 'Warning', text: 'Spread too wide — fills will be poor' });
+  }
+  if (incomeBlocked && verdict.key === 'WAIT') {
+    let extraWait = '';
+    if (thinPrem === true) extraWait = 'Premium is too thin for a worthwhile covered call — wait for richer premium or a tighter market.';
+    else if (wideSpr === true) extraWait = 'Bid-ask spread is too wide — work toward the bid or wait for a tighter quote before selling.';
+    if (extraWait) {
+      wait = wait ? `${wait} ${extraWait}` : extraWait;
+    }
+  }
   return {
     verdict,
     headline,
@@ -1723,6 +1962,10 @@ export function buildCcYourTradeText({
     exitShort: exitBuybackShort(lo, hi),
     substitutionNote: resolved.substituted ? resolved.note : '',
     substitutionFootnote,
+    whyExtra: whyExtra.length ? whyExtra : undefined,
+    incomeBlocked,
+    thinPremium: thinPrem,
+    wideSpread: wideSpr,
     tiles: [
       {
         key: 'Sell',
@@ -1753,13 +1996,17 @@ export function buildCcYourTradeText({
 }
 
 export function buildCspYourTradeText({
-  ticker, expiry, dte, strike, premium, cashSecured, snap, acq, buybackLo, buybackHi,
+  ticker, expiry, dte, strike, premium, cashSecured, snap, acq, buybackLo, buybackHi, bid, ask,
 }) {
   const expLabel = expiryBrokerLabel(expiry);
+  const thinPrem = incomePremiumThin(premium, strike);
+  const wideSpr = incomeSpreadWide(bid, ask, premium);
+  const incomeBlocked = incomeTradeBlocksReady({ thinPremium: thinPrem, wideSpread: wideSpr });
   const verdict = yourTradeVerdict({
     grade: snap.grade,
     action: snap.action,
     structPct: snap.structPct,
+    incomeBlocked,
   });
   const order = `Sell to open 1 ${ticker} ${expLabel} ${ticketStrikeMoney(strike)} Put (${dte} DTE) — limit ~${ticketMoney(premium)} (mid).` +
     (cashSecured != null ? ` You need ~$${Math.round(cashSecured)} cash set aside (strike × 100).` : '') +
@@ -3590,21 +3837,31 @@ export async function scoreTicker(ticker, env, mrRecord) {
 
   const premPct = (bestPremium && price) ? (bestPremium / price * 100) : null;
 
-  // Covered call: the listed strike nearest resistance (not a % OTM band).
+  // Covered call: nearby resistance strike, else best credit in the 5–8% OTM band.
   let ccDte = ccExpiry ? dteFromStr(ccExpiry) : null;
   let ccEarnRisk = (ccExpiry && nextEarnings) ? (nextEarnings < ccExpiry) : null;
-  let ccStrike = null, ccDelta = null, ccPremium = null;
+  let ccStrike = null, ccDelta = null, ccPremium = null, ccStrikePickNote = '';
+  let ccBid = null, ccAsk = null;
   if (callChain && callChain.strike) {
     try {
-      const picked = pickCoveredCallStrike(callChain.strike, resistance, price);
+      const picked = pickCoveredCallStrike(callChain.strike, resistance, price, {
+        mids: callChain.mid,
+        bids: callChain.bid,
+        asks: callChain.ask,
+      });
       if (picked.idx >= 0) {
         ccStrike = picked.strike;
         ccDelta = callChain.delta ? callChain.delta[picked.idx] : null;
         ccPremium = callChain.mid ? callChain.mid[picked.idx] : null;
+        ccBid = callChain.bid ? callChain.bid[picked.idx] : null;
+        ccAsk = callChain.ask ? callChain.ask[picked.idx] : null;
+        if (picked.note) ccStrikePickNote = picked.note;
       }
     } catch (e) { /* options unavailable */ }
   }
   const ccPremPct = (ccPremium && price) ? (ccPremium / price * 100) : null;
+  const ccThinPrem = incomePremiumThin(ccPremium, price);
+  const ccWideSpr = incomeSpreadWide(ccBid, ccAsk, ccPremium);
   const ccResist = ccNearResistance(ccStrike, resistance);
   const ccPerfection = ccStrikeSmaPass(ccStrike, sma200);
   const ccUpDay = ccUpDayPass(change);
@@ -3613,6 +3870,8 @@ export async function scoreTicker(ticker, env, mrRecord) {
     mrStale: mrStaleFlag,
     upDayFail: ccUpDay === false,
     strikeTooClose: ccTooClose === true,
+    thinPremium: ccThinPrem,
+    wideSpread: ccWideSpr,
   });
 
   // Four Laura pills each. Price vs the 200 SMA is not a CSP or CC test.

@@ -27,7 +27,8 @@ test('CC READY verdict and ticket when grade A and ENTRY READY', () => {
   const trade = buildCcYourTradeText({
     ticker: 'AMD', expiry: '2027-01-22', dte: 35,
     scoredStrike: 525, spot: 511.3, resistance: 514.61,
-    strikes: [510, 515, 520, 525], mids: [1, 1, 1, 2.5],
+    strikes: [510, 515, 520, 525], mids: [1, 1, 1, 3.0],
+    bids: [1, 1, 1, 2.9], asks: [1, 1, 1, 3.1],
     snap: {
       grade: graded.grade, action: folded.action, structPct: 1,
       hasMr: true, mrPass: true, mrStale: false, mr: 2.2,
@@ -43,7 +44,7 @@ test('CC READY verdict and ticket when grade A and ENTRY READY', () => {
   assert.equal(trade.tiles[0].strike, '$525');
   assert.equal(trade.tiles[0].leg, 'Call');
   assert.equal(trade.tiles[3].key, 'Collect');
-  assert.match(trade.tiles[3].amount, /\$250/);
+  assert.match(trade.tiles[3].amount, /\$300/);
 });
 
 test('AMD-like CC WAIT substitutes $525 when scorecard strike is under 2% OTM', () => {

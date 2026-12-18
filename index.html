@@ -2199,7 +2199,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <h2>Quick start</h2>
   <ol>
     <li><strong>Dashboard signal.</strong> Scan the four columns. All tickers shows every watchlist ticker; Top 4 shows the best four. Strategy tabs show the top 6. Tap a card, or a ticker chip — it opens the strongest setup. Tickers, TV MR setup, theme, billing, and log out are in the settings menu at the top right. Refresh and A-grade alerts stay next to it. The clock and the open/closed pill on the left are status only.</li>
-    <li><strong>Analyzer setup.</strong> Strikes and expiry are filled in. Use Grade Mine or Roll / Adjust when you already hold the legs.</li>
+    <li><strong>Analyzer setup.</strong> Strikes and expiry are filled in — covered calls use nearby resistance (within ~10% of price) or a 5–8% OTM strike when resistance is far; YOUR TRADE stays on Wait if premium is skinny or the spread is wide. Use Grade Mine or Roll / Adjust when you already hold the legs.</li>
     <li><strong>Live MR.</strong> A TradingView webhook or a manual reading scores the MR pill (2 points). <strong>ENTRY READY</strong> when structure is strong, MR is fresh and passes (−2 for puts and long setups, +2 for covered calls), and covered-call entry gates (up day, strike OTM band) are clear. <strong>WAIT FOR MR</strong> when structure is strong but timing or freshness is not there yet. With no reading the badge stays <strong>CONFIRM MR</strong>. The <strong>Ideal</strong> structure badge matches that: grade <strong>A</strong> and <strong>ENTRY READY</strong> together — never Ideal beside WAIT FOR MR. Watch/Wait use structure pass rate when entry is not fully ready. Cutoffs: A≥85, B≥70, C≥55, D≥40. Scored pills are Laura OG core rules (2 points each); PERFECTION and Extras (not scored) are bonuses.</li>
   </ol>
   <div class="qs-legend">Tap a label to read it: <strong>MR</strong> mean reversion · <strong>IVR</strong> IV rank · <strong>I/E</strong> intrinsic/extrinsic · <strong>DTE</strong> days to expiry · <strong>3×</strong> reward test (strike + 3× net debit) · <strong>PERFECTION</strong> covered-call bonus.</div>
@@ -4722,6 +4722,96 @@ function ccNearResist(strike, resistance) {
   return k >= r * 0.97;
 }
 var CC_MIN_OTM_PCT = 0.02;
+var CC_RESISTANCE_NEAR_PCT = 0.10;
+var CSP_SUPPORT_NEAR_PCT = 0.10;
+var CC_OTM_FALLBACK_MIN_PCT = 0.05;
+var CC_OTM_FALLBACK_MAX_PCT = 0.08;
+var CSP_OTM_FALLBACK_MIN_PCT = 0.05;
+var CSP_OTM_FALLBACK_MAX_PCT = 0.08;
+var INCOME_THIN_PREM_PCT_OF_PRICE = 0.005;
+var INCOME_THIN_PREM_ABS = 0.25;
+var INCOME_TRADE_WIDE_SPREAD_PCT = 25;
+function levelNearAbove(price, level, nearPct) {
+  var px = finiteLevel(price), lv = finiteLevel(level);
+  if (px == null || lv == null || px <= 0) return null;
+  if (lv <= px) return false;
+  var band = nearPct == null ? CC_RESISTANCE_NEAR_PCT : Number(nearPct);
+  return isFinite(band) ? lv <= px * (1 + band) : null;
+}
+function levelNearBelow(price, level, nearPct) {
+  var px = finiteLevel(price), lv = finiteLevel(level);
+  if (px == null || lv == null || px <= 0) return null;
+  if (lv >= px) return false;
+  var band = nearPct == null ? CSP_SUPPORT_NEAR_PCT : Number(nearPct);
+  return isFinite(band) ? lv >= px * (1 - band) : null;
+}
+function incomePremiumThin(premium, price) {
+  var p = finiteLevel(premium), px = finiteLevel(price);
+  if (p == null || px == null || px <= 0) return null;
+  return p < INCOME_THIN_PREM_ABS || (p / px) < INCOME_THIN_PREM_PCT_OF_PRICE;
+}
+function incomeSpreadWide(bid, ask, mid) {
+  var b = finiteLevel(bid), a = finiteLevel(ask), m = finiteLevel(mid);
+  if (b == null || a == null || m == null || m <= 0) return null;
+  return (a - b) / m * 100 > INCOME_TRADE_WIDE_SPREAD_PCT;
+}
+function incomeTradeLetterCaps(opts) {
+  var caps = [];
+  if (opts && opts.thinPremium === true) caps.push('B');
+  if (opts && opts.wideSpread === true) caps.push('B');
+  return caps;
+}
+function incomeTradeBlocksReady(opts) {
+  return opts && (opts.thinPremium === true || opts.wideSpread === true);
+}
+function ccPremiumReturnPct(premium, price) {
+  var p = finiteLevel(premium), px = finiteLevel(price);
+  if (p == null || px == null || px <= 0) return null;
+  return p / px * 100;
+}
+function annualizeIncomeReturnPct(returnPct, dte) {
+  var r = finiteLevel(returnPct), d = Number(dte);
+  if (r == null || !isFinite(d) || d <= 0) return null;
+  return r * (365 / d);
+}
+function ccCalledAwayReturnPct(strike, premium, price) {
+  var k = finiteLevel(strike), p = finiteLevel(premium), px = finiteLevel(price);
+  if (k == null || p == null || px == null || px <= 0) return null;
+  return ((k - px) + p) / px * 100;
+}
+function spreadPctOfMidFront(bid, ask, mid) {
+  var b = finiteLevel(bid), a = finiteLevel(ask), m = finiteLevel(mid);
+  if (b == null || a == null || m == null || m <= 0) return null;
+  return (a - b) / m * 100;
+}
+function pickBestStrikeInOtmBandFront(opts) {
+  var entries = opts.entries || [], px = finiteLevel(opts.price);
+  if (px == null || px <= 0 || !entries.length) return null;
+  var minP = Number(opts.minOtmPct), maxP = Number(opts.maxOtmPct);
+  if (!isFinite(minP) || !isFinite(maxP)) return null;
+  var floor, ceil, side = opts.side || 'call';
+  if (side === 'put') { floor = px * (1 - maxP); ceil = px * (1 - minP); }
+  else { floor = px * (1 + minP); ceil = px * (1 + maxP); }
+  var pool = entries.filter(function(e) { return e.k >= floor && e.k <= ceil; });
+  if (!pool.length) {
+    if (side === 'put') pool = entries.filter(function(e) { return e.k <= ceil && e.k >= floor * 0.98; }).sort(function(a, b) { return b.k - a.k; });
+    else pool = entries.filter(function(e) { return e.k >= floor; }).sort(function(a, b) { return a.k - b.k; });
+    if (pool.length) pool = [pool[0]];
+  }
+  if (!pool.length) return null;
+  var best = null, mids = opts.mids, bids = opts.bids, asks = opts.asks;
+  for (var pi = 0; pi < pool.length; pi++) {
+    var e = pool[pi];
+    var mid = mids && mids[e.i] != null ? finiteLevel(mids[e.i]) : null;
+    var spread = spreadPctOfMidFront(bids && bids[e.i], asks && asks[e.i], mid);
+    var spreadKey = spread != null ? spread : 1e9;
+    var premKey = mid != null ? mid : -1;
+    if (!best || spreadKey < best.spreadKey - 0.001 || (Math.abs(spreadKey - best.spreadKey) < 0.001 && premKey > best.premKey)) {
+      best = { e: e, spreadKey: spreadKey, premKey: premKey };
+    }
+  }
+  return best ? { idx: best.e.i, strike: best.e.k } : null;
+}
 /* MR_4H_SCHEDULE_SHARED_START */
 // Synced from mr-4h-schedule.mjs — do not edit by hand; run scripts/sync-mr-4h-schedule.mjs
 const MR_4H_CLOSES_ET = [8, 12, 16, 20];
@@ -5344,6 +5434,7 @@ function ccLetterCapsFront(opts) {
   if (opts && opts.mrStale) caps.push('B');
   if (opts && opts.upDayFail) caps.push('B');
   if (opts && opts.strikeTooClose) caps.push('B');
+  incomeTradeLetterCaps(opts || {}).forEach(function(c) { caps.push(c); });
   return caps;
 }
 function swingHighPivotsInWindowFront(highs, lows, window) {
@@ -5383,30 +5474,48 @@ function ccFixedResistance(highs, lows, sma200, price) {
   candidates.sort(function(a, b) { return a.level - b.level; });
   return { resistance: candidates[0].level, resistanceKind: candidates[0].kind };
 }
-function pickCcStrike(strikes, resistance, price) {
+function pickCcStrike(strikes, resistance, price, chainOpts) {
   var list = [];
   var arr = strikes || [];
   for (var i = 0; i < arr.length; i++) {
     var k = Number(arr[i]);
     if (isFinite(k)) list.push({ k: k, i: i });
   }
-  if (!list.length) return { idx: -1, strike: null };
+  var empty = { idx: -1, strike: null, mode: 'none', note: '', resistanceFar: false };
+  if (!list.length) return empty;
   var px = Number(price);
   var otm = list.filter(function(x) { return !isFinite(px) || x.k > px; });
-  if (isFinite(px) && !otm.length) return { idx: -1, strike: null };
+  if (isFinite(px) && !otm.length) return empty;
   var pool = otm.length ? otm : list.slice();
   var target = finiteLevel(resistance);
   if (target != null && isFinite(px) && target <= px) target = null;
-  if (target != null) {
+  var opts = chainOpts || {};
+  var resistNear = target != null && levelNearAbove(px, target) === true;
+  if (target != null && resistNear) {
     pool.sort(function(a, b) { return Math.abs(a.k - target) - Math.abs(b.k - target) || a.k - b.k; });
-    return { idx: pool[0].i, strike: pool[0].k };
+    return { idx: pool[0].i, strike: pool[0].k, mode: 'resistance', note: '', resistanceFar: false };
+  }
+  var bandPick = pickBestStrikeInOtmBandFront({
+    entries: pool, price: px, minOtmPct: CC_OTM_FALLBACK_MIN_PCT, maxOtmPct: CC_OTM_FALLBACK_MAX_PCT,
+    side: 'call', mids: opts.mids, bids: opts.bids, asks: opts.asks
+  });
+  if (bandPick) {
+    return {
+      idx: bandPick.idx, strike: bandPick.strike, mode: 'otm_fallback',
+      note: 'No nearby resistance — using a standard OTM strike',
+      resistanceFar: target != null && levelNearAbove(px, target) === false
+    };
   }
   pool.sort(function(a, b) {
     var da = isFinite(px) ? Math.abs(a.k - px) : a.k;
     var db = isFinite(px) ? Math.abs(b.k - px) : b.k;
     return da - db || a.k - b.k;
   });
-  return { idx: pool[0].i, strike: pool[0].k };
+  return {
+    idx: pool[0].i, strike: pool[0].k, mode: 'otm_fallback',
+    note: 'No nearby resistance — using a standard OTM strike',
+    resistanceFar: target != null
+  };
 }
 function nearestListedCallStrikeAtOrAboveFront(strikes, minStrike) {
   var floor = finiteLevel(minStrike);
@@ -5528,8 +5637,11 @@ function resolveCcTicketStrike({ scoredStrike, spot, resistance, strikes }) {
   };
 }
 
-function yourTradeVerdict({ grade, action, structPct }) {
+function yourTradeVerdict({ grade, action, structPct, incomeBlocked }) {
   const pct = Number(structPct) || 0;
+  if (incomeBlocked) {
+    return { key: 'WAIT', line: "WAIT: don't place it yet" };
+  }
   if (grade === 'A' && action === 'ENTRY READY') {
     return { key: 'READY', line: 'READY: place this trade' };
   }
@@ -5657,21 +5769,30 @@ function yourTradeWaitText(opts) {
 }
 
 function buildCcYourTradeText({
-  ticker, expiry, dte, scoredStrike, spot, resistance, strikes, mids,
-  snap, buybackLo, buybackHi,
+  ticker, expiry, dte, scoredStrike, spot, resistance, strikes, mids, bids, asks,
+  snap, buybackLo, buybackHi, strikePickNote,
 }) {
   const resolved = resolveCcTicketStrike({ scoredStrike, spot, resistance, strikes });
+  const ticketIdx = strikes && resolved.strike != null
+    ? strikes.findIndex((s) => Number(s) === Number(resolved.strike))
+    : -1;
   const premium = chainMidAtStrike(strikes, mids, resolved.strike)
     ?? chainMidAtStrike(strikes, mids, scoredStrike);
+  const ticketBid = (ticketIdx >= 0 && bids) ? finiteLevel(bids[ticketIdx]) : null;
+  const ticketAsk = (ticketIdx >= 0 && asks) ? finiteLevel(asks[ticketIdx]) : null;
+  const thinPrem = incomePremiumThin(premium, spot);
+  const wideSpr = incomeSpreadWide(ticketBid, ticketAsk, premium);
+  const incomeBlocked = incomeTradeBlocksReady({ thinPremium: thinPrem, wideSpread: wideSpr });
   const expLabel = expiryBrokerLabel(expiry);
   const verdict = yourTradeVerdict({
     grade: snap.grade,
     action: snap.action,
     structPct: snap.structPct,
+    incomeBlocked,
   });
   const order = `Sell to open 1 ${ticker} ${expLabel} ${ticketStrikeMoneyFront(resolved.strike)} Call (${dte} DTE) — limit ~${ticketMoneyFront(premium)} (mid). You need 100 ${ticker} shares.` +
     (premium != null ? ` You collect ~$${Math.round(premium * 100)}.` : '');
-  const wait = yourTradeWaitText({
+  let wait = yourTradeWaitText({
     verdictKey: verdict.key,
     strategy: 'cc',
     hasMr: snap.hasMr,
@@ -5712,6 +5833,24 @@ function buildCcYourTradeText({
     substitutionFootnote = ccSubstitutionFootnote(scoredStrike, resolved.strike, sugg.mode);
   }
   const collectAmt = premium != null ? Math.round(premium * 100) : null;
+  const whyExtra = [];
+  if (strikePickNote) {
+    whyExtra.push({ label: 'Strike', text: strikePickNote });
+  }
+  if (thinPrem === true) {
+    whyExtra.push({ label: 'Warning', text: 'Premium too thin — not worth selling' });
+  }
+  if (wideSpr === true) {
+    whyExtra.push({ label: 'Warning', text: 'Spread too wide — fills will be poor' });
+  }
+  if (incomeBlocked && verdict.key === 'WAIT') {
+    let extraWait = '';
+    if (thinPrem === true) extraWait = 'Premium is too thin for a worthwhile covered call — wait for richer premium or a tighter market.';
+    else if (wideSpr === true) extraWait = 'Bid-ask spread is too wide — work toward the bid or wait for a tighter quote before selling.';
+    if (extraWait) {
+      wait = wait ? `${wait} ${extraWait}` : extraWait;
+    }
+  }
   return {
     verdict,
     headline,
@@ -5722,6 +5861,10 @@ function buildCcYourTradeText({
     exitShort: exitBuybackShort(lo, hi),
     substitutionNote: resolved.substituted ? resolved.note : '',
     substitutionFootnote,
+    whyExtra: whyExtra.length ? whyExtra : undefined,
+    incomeBlocked,
+    thinPremium: thinPrem,
+    wideSpread: wideSpr,
     tiles: [
       {
         key: 'Sell',
@@ -5752,13 +5895,17 @@ function buildCcYourTradeText({
 }
 
 function buildCspYourTradeText({
-  ticker, expiry, dte, strike, premium, cashSecured, snap, acq, buybackLo, buybackHi,
+  ticker, expiry, dte, strike, premium, cashSecured, snap, acq, buybackLo, buybackHi, bid, ask,
 }) {
   const expLabel = expiryBrokerLabel(expiry);
+  const thinPrem = incomePremiumThin(premium, strike);
+  const wideSpr = incomeSpreadWide(bid, ask, premium);
+  const incomeBlocked = incomeTradeBlocksReady({ thinPremium: thinPrem, wideSpread: wideSpr });
   const verdict = yourTradeVerdict({
     grade: snap.grade,
     action: snap.action,
     structPct: snap.structPct,
+    incomeBlocked,
   });
   const order = `Sell to open 1 ${ticker} ${expLabel} ${ticketStrikeMoneyFront(strike)} Put (${dte} DTE) — limit ~${ticketMoneyFront(premium)} (mid).` +
     (cashSecured != null ? ` You need ~$${Math.round(cashSecured)} cash set aside (strike × 100).` : '') +
@@ -6427,7 +6574,7 @@ function buildSkeletonRow(ticker) {
 var GLOSSARY = {
   'MR':    'Laura OG rule (2 points) and the A-grade gate. IA-Mean-Reversion [3.6] from your TradingView alert or a manual reading. Buy triggers at −2 (CSP, synthetic long, MSL); sell-call at +2. Unset, stale, or failing caps the letter at B and blocks Ideal. Ideal only appears with ENTRY READY. On a cash-secured put, buy divergence and confluence are chart notes, not scored.',
   'BE':    'Laura OG rule (2 points): breakeven (strike − premium) at or below support or the daily 200 SMA.',
-  'RES':   'Laura OG rule (2 points): the call strike is within 3% of resistance or above it. The daily 200 SMA at or above the strike is an unscored perfection flag.',
+  'RES':   'Laura OG rule (2 points): the call strike is within 3% of resistance or above it (resistance must be a nearby level — usually 4H first). When resistance is far above price, the app picks a standard 5–8% OTM strike instead. Daily 200 SMA at or above the strike is an unscored perfection flag.',
   'EARN':  'Laura OG rule (2 points): the option expires before earnings.',
   'DTE':   'Laura OG rule (2 points). Income puts and calls: strict 30–45 days, weekly or monthly.',
   'LEAP':  'Laura OG rule (2 points): the furthest LEAPS past one year, preferring the expiry whose at-the-money strike has open interest of at least 100.',
@@ -8115,14 +8262,17 @@ async function runCC(forceTicker, overrideExpiry) {
     setStatus('cc-status', spinner() + 'Call chain…', 'loading');
     var chain = await fetchChain(ticker, bestExpiry, 'call');
 
-    var bestStrike = null, bestDelta = null, bestPremium = null, bestIdxC = -1;
+    var bestStrike = null, bestDelta = null, bestPremium = null, bestIdxC = -1, ccStrikePickNote = '';
     if (chain && chain.strike) {
-      var pickedCc = pickCcStrike(chain.strike, pd.resistance, pd.price);
+      var pickedCc = pickCcStrike(chain.strike, pd.resistance, pd.price, {
+        mids: chain.mid, bids: chain.bid, asks: chain.ask
+      });
       if (pickedCc.idx >= 0) {
         bestIdxC = pickedCc.idx;
         bestStrike = pickedCc.strike;
         bestDelta = chain.delta ? chain.delta[pickedCc.idx] : null;
         bestPremium = chain.mid ? chain.mid[pickedCc.idx] : null;
+        if (pickedCc.note) ccStrikePickNote = pickedCc.note;
       }
     }
     // Liquidity/spread guard — a wide bid-ask means the mid (and the returns below) won't fill
@@ -8152,7 +8302,12 @@ async function runCC(forceTicker, overrideExpiry) {
     var c2 = mrCtxCc.pass;
     var upDayCc = ccUpDayPassFront(pd.change);
     var tooCloseCc = ccStrikeTooCloseFront(bestStrike, pd.price);
-    var ccCapsRun = ccLetterCapsFront({ mrStale: mrStaleCc, upDayFail: upDayCc === false, strikeTooClose: tooCloseCc === true });
+    var thinPremCc = incomePremiumThin(bestPremium, pd.price);
+    var wideSprCc = incomeSpreadWide(bestBid, bestAsk, bestPremium);
+    var ccCapsRun = ccLetterCapsFront({
+      mrStale: mrStaleCc, upDayFail: upDayCc === false, strikeTooClose: tooCloseCc === true,
+      thinPremium: thinPremCc, wideSpread: wideSprCc
+    });
     var c3 = resistOk;
     var c4 = earningsRisk === null ? null : !earningsRisk;
     var c7 = incomeDtePass(dte, bestExpiry);
@@ -8190,15 +8345,18 @@ async function runCC(forceTicker, overrideExpiry) {
     var ccMaxGainT = (ticketStrike && ticketPremium && pd.price) ? ((ticketStrike - pd.price) + ticketPremium) * 100 : null;
     var ccMaxLossT = (ticketPremium && pd.price) ? (pd.price - ticketPremium) * 100 : null;
     var ccBreakevenT = (pd.price && ticketPremium) ? pd.price - ticketPremium : null;
-    var ccCapitalT = pd.price ? pd.price * 100 : null;
-    var ccROCT = (ccMaxGainT && ccCapitalT) ? (ccMaxGainT / ccCapitalT * 100) : null;
-    var ccAnnReturnT = (ccROCT && dte) ? (ccROCT * (365 / dte)) : null;
+    var ccROCT = ccPremiumReturnPct(ticketPremium, pd.price);
+    var ccAnnReturnT = annualizeIncomeReturnPct(ccROCT, dte);
+    var ccCalledAwayPctT = ccCalledAwayReturnPct(ticketStrike, ticketPremium, pd.price);
 
     var html = priceBarHtml(ticker, pd, '4H');
     var ccTradeObj = buildCcYourTradeText({
       ticker: ticker, expiry: bestExpiry, dte: dte, scoredStrike: bestStrike, spot: pd.price,
       resistance: pd.resistance, strikes: (chain && chain.strike) ? chain.strike : [],
       mids: (chain && chain.mid) ? chain.mid : [],
+      bids: (chain && chain.bid) ? chain.bid : [],
+      asks: (chain && chain.ask) ? chain.ask : [],
+      strikePickNote: ccStrikePickNote,
       snap: analyzerTradeSnapFront(_ccFold, mrCtxCc, 'cc', {
         entryBlocked: upDayCc === false || tooCloseCc === true,
         upDayFail: upDayCc === false,
@@ -8206,18 +8364,22 @@ async function runCC(forceTicker, overrideExpiry) {
       }),
       buybackLo: ticketBuybackLo, buybackHi: ticketBuybackHi
     });
-    ccTradeObj.whyExtra = [
-      { label: 'Strategy', text: 'Sell one call per 100 shares you own at +2 MR, strike near resistance, 30–45 DTE. Never sell naked.' },
+    var ccWhyExtra = ccTradeObj.whyExtra ? ccTradeObj.whyExtra.slice() : [];
+    ccWhyExtra.unshift(
+      { label: 'Strategy', text: 'Sell one call per 100 shares you own at +2 MR. Strike at nearby 4H/daily resistance when it is within ~10% of price; otherwise use a standard 5–8% OTM strike. Skip skinny premium and wide spreads. 30–45 DTE. Never sell naked.' }
+    );
+    ccWhyExtra.push(
       { label: 'Perfection', text: perfectionTicket === true ? 'Daily 200 SMA is at or above the ticket strike (unscored bonus).' : (perfectionTicket === false && pd.sma200 && ticketStrike ? 'Daily 200 SMA ' + fmtDollar(pd.sma200) + ' is below ticket strike ' + fmtDollar(ticketStrike) + ' (unscored).' : '—') },
       { label: 'Buy-back rule', text: ticketBuybackLo != null ? ('Pin buy-to-close at $' + fmt(ticketBuybackLo, 2) + '–$' + fmt(ticketBuybackHi, 2) + ' — keep 80–90% of the credit.') : 'Buy to close at 80–90% profit when you want shares free.' }
-    ];
+    );
+    ccTradeObj.whyExtra = ccWhyExtra;
     html += renderYourTradeBoxHtml(ccTradeObj);
     html += renderCompactNumbersRow(
-      compactNumCell('Upside if called', ticketUpside !== null ? fmtSignedPct(ticketUpside, 2) : '—', '', 'up') +
-      compactNumCell('Max gain', ccMaxGainT ? '$' + fmt(ccMaxGainT, 2) : '—', ccMaxLossT ? 'max loss $' + fmt(ccMaxLossT, 0) : '', 'up') +
+      compactNumCell('If called away', ccCalledAwayPctT !== null ? fmt(ccCalledAwayPctT, 2) + '%' : '—', ticketUpside !== null ? 'upside ' + fmtSignedPct(ticketUpside, 2) : '', 'up') +
+      compactNumCell('Max gain (assigned)', ccMaxGainT ? '$' + fmt(ccMaxGainT, 2) : '—', ccMaxLossT ? 'max loss $' + fmt(ccMaxLossT, 0) : '', 'up') +
       compactNumCell('Breakeven', ccBreakevenT ? fmtDollar(ccBreakevenT) : '—', ticketCalledAway ? 'if called ' + fmtDollar(ticketCalledAway) : '') +
-      compactNumCell('Return %', ccROCT !== null ? fmt(ccROCT, 2) + '%' : '—', '') +
-      compactNumCell('Annualized', ccAnnReturnT !== null ? fmt(ccAnnReturnT, 1) + '%' : '—', '') +
+      compactNumCell('Return %', ccROCT !== null ? fmt(ccROCT, 2) + '%' : '—', 'premium ÷ stock price') +
+      compactNumCell('Annualized', ccAnnReturnT !== null ? fmt(ccAnnReturnT, 1) + '%' : '—', 'on premium') +
       compactNumCell('Bid / Ask', (ticketBid != null && ticketAsk != null) ? fmtDollar(ticketBid) + ' / ' + fmtDollar(ticketAsk) : '—', ticketSpreadPct !== null ? fmt(ticketSpreadPct, 0) + '% spread' : '', ticketWideSpread ? 'down' : ''),
       expirySelectHtml(expirations, bestExpiry, "runCC('" + ticker + "', this.value)")
     );
@@ -8259,9 +8421,13 @@ async function runCC(forceTicker, overrideExpiry) {
       suggWarnC.push('💡 <strong>Earnings risk:</strong> ' + ticker + ' has earnings on ' + eDate + ' inside your expiry window — gap and IV-crush risk. Consider expiring <strong>before ' + eDate + '</strong>.');
     }
     pushMrStaleAnalyzerNeed(suggWarnC, mrCtxCc, structStrongCc);
-    if (!c3Ticket && pd.resistance != null && ticketStrike) {
+    if (ccStrikePickNote) {
+      suggWarnC.push('💡 <strong>Strike selection:</strong> ' + ccStrikePickNote + (pd.resistance != null ? ' (nearest resistance ' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ', ' + pd.resistanceKind : '') + ' is too far above price).' : '.'));
+    } else if (!c3Ticket && pd.resistance != null && ticketStrike) {
       suggWarnC.push('💡 <strong>Strike vs resistance:</strong> ticket ' + fmtDollar(ticketStrike) + ' is more than 3% under resistance ' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ' (' + pd.resistanceKind + ')' : '') + '.');
     }
+    if (incomePremiumThin(ticketPremium, pd.price) === true) suggWarnC.push('⚠ <strong>Thin premium:</strong> credit is below Laura\'s income floor — not worth selling at this strike.');
+    if (incomeSpreadWide(ticketBid, ticketAsk, ticketPremium) === true) suggWarnC.push('⚠ <strong>Wide spread:</strong> bid-ask is over 25% of mid — YOUR TRADE stays on Wait.');
     if (_ccGrade === 'A') {
       if (liquidityBlocksIdealEntry({ strikeOi: ticketOI, expiryTotalOi: expiryTotalOiC, wideSpread: ticketWideSpread })) {
         suggGoodC.push('✅ <strong>Structure criteria met</strong> — MR, DTE, resistance, and earnings look good, but open interest is thin' + (ticketWideSpread ? ' and the spread is wide' : '') + '. Size down or pick a more liquid expiry before treating this as an ideal fill.');
