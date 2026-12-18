@@ -20,9 +20,9 @@ import {
 } from '../worker.js';
 
 test('stale MR from an earlier 4H bar fails MR pass and caps an A at B', () => {
-  // Friday 2025-12-12 10:00 AM CT — latest closed bar is Thursday afternoon (12:30 open).
+  // Friday 2025-12-12 10:00 AM CT — latest settled close is Thursday 20:00 ET (16–20 bar).
   const friMorning = chicagoLocalToUtcMs(2025, 12, 12, 10, 0);
-  const thuAfternoonOpen = chicagoLocalToUtcMs(2025, 12, 11, 12, 30);
+  const thuAfternoonOpen = chicagoLocalToUtcMs(2025, 12, 11, 16, 0, 'America/New_York');
   const rec = { value: 2.06, updatedAt: thuAfternoonOpen + 60000, barKey: thuAfternoonOpen };
   assert.equal(isMrStale(rec, friMorning), true);
   assert.equal(mrEffectivePass(2.06, 'call', rec, friMorning), false);
@@ -41,7 +41,7 @@ test('stale MR from an earlier 4H bar fails MR pass and caps an A at B', () => {
 
 test('fresh MR after the latest 4H close can earn ENTRY READY and grade A', () => {
   const monAfterFirstClose = chicagoLocalToUtcMs(2025, 12, 15, 13, 0);
-  const monMorningOpen = chicagoLocalToUtcMs(2025, 12, 15, 8, 30);
+  const monMorningOpen = chicagoLocalToUtcMs(2025, 12, 15, 8, 0, 'America/New_York');
   const rec = { value: 2.1, updatedAt: monAfterFirstClose, barKey: monMorningOpen };
   assert.equal(isMrStale(rec, monAfterFirstClose), false);
   assert.equal(mrEffectivePass(2.1, 'call', rec, monAfterFirstClose), true);
@@ -96,9 +96,11 @@ test('up day and too-close strike caps block an A without adding pills', () => {
 });
 
 test('next 4H close label mentions Chicago timezone', () => {
-  const note = formatMrPendingCt(chicagoLocalToUtcMs(2025, 12, 18, 10, 0));
+  const thu10ct = chicagoLocalToUtcMs(2025, 12, 18, 10, 0);
+  const note = formatMrPendingCt(thu10ct);
   assert.match(note, /MR pending — next update ~/);
-  const nextClose = nextUs4hBarCloseMs(chicagoLocalToUtcMs(2025, 12, 18, 10, 0));
+  assert.match(note, /11:00/);
+  const nextClose = nextUs4hBarCloseMs(thu10ct);
   assert.ok(Number.isFinite(nextClose));
 });
 
@@ -115,12 +117,12 @@ test('opening the CC analyzer from a card forces the card expiry (not a fresh li
   assert.match(nav, /runCC\(ticker\)/);
 });
 
-function chicagoLocalToUtcMs(y, m, d, h, mi) {
+function chicagoLocalToUtcMs(y, m, d, h, mi, timeZone = 'America/Chicago') {
   let lo = Date.UTC(y, m - 1, d - 1, 0, 0);
   let hi = Date.UTC(y, m - 1, d + 1, 23, 59);
   for (let step = 0; step < 90; step++) {
     const mid = Math.floor((lo + hi) / 2);
-    const p = chicagoParts(mid);
+    const p = tzParts(mid, timeZone);
     const cmp = p.y !== y ? p.y - y : p.m !== m ? p.m - m : p.d !== d ? p.d - d : p.h !== h ? p.h - h : p.mi - mi;
     if (cmp === 0) return mid;
     if (cmp < 0) lo = mid + 1;
@@ -129,9 +131,9 @@ function chicagoLocalToUtcMs(y, m, d, h, mi) {
   return Date.UTC(y, m - 1, d, h + 6, mi);
 }
 
-function chicagoParts(nowMs) {
+function tzParts(nowMs, timeZone) {
   const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Chicago',
+    timeZone,
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hour12: false,
   });
@@ -139,12 +141,12 @@ function chicagoParts(nowMs) {
   for (const p of dtf.formatToParts(new Date(nowMs))) {
     if (p.type !== 'literal') parts[p.type] = p.value;
   }
-  const h = Number(parts.hour);
+  const hour = Number(parts.hour);
   return {
     y: Number(parts.year),
     m: Number(parts.month),
     d: Number(parts.day),
-    h: h === 24 ? 0 : h,
+    h: hour === 24 ? 0 : hour,
     mi: Number(parts.minute),
   };
 }

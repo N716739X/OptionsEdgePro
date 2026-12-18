@@ -29,7 +29,7 @@ test('IDEAL badge requires grade A and ENTRY READY — not structure-only', () =
 
 test('stale MR → WAIT FOR MR and no IDEAL badge', () => {
   const friMorning = chicagoLocalToUtcMs(2025, 12, 12, 10, 0);
-  const thuAfternoonOpen = chicagoLocalToUtcMs(2025, 12, 11, 12, 30);
+  const thuAfternoonOpen = chicagoLocalToUtcMs(2025, 12, 11, 16, 0, 'America/New_York');
   const rec = { value: 2.06, updatedAt: thuAfternoonOpen + 60000, barKey: thuAfternoonOpen };
   assert.equal(isMrStale(rec, friMorning), true);
   const folded = liveMrScore({
@@ -85,7 +85,7 @@ test('too-close CC strike → WAIT FOR MR and no IDEAL', () => {
 
 test('all pass → ENTRY READY and IDEAL badge', () => {
   const monAfterFirstClose = chicagoLocalToUtcMs(2025, 12, 15, 13, 0);
-  const monMorningOpen = chicagoLocalToUtcMs(2025, 12, 15, 8, 30);
+  const monMorningOpen = chicagoLocalToUtcMs(2025, 12, 15, 8, 0, 'America/New_York');
   const rec = { value: 2.1, updatedAt: monAfterFirstClose, barKey: monMorningOpen };
   assert.equal(isMrStale(rec, monAfterFirstClose), false);
   const folded = liveMrScore({
@@ -115,12 +115,12 @@ test('all pass → ENTRY READY and IDEAL badge', () => {
   );
 });
 
-function chicagoLocalToUtcMs(y, m, d, h, mi) {
+function chicagoLocalToUtcMs(y, m, d, h, mi, timeZone = 'America/Chicago') {
   let lo = Date.UTC(y, m - 1, d - 1, 0, 0);
   let hi = Date.UTC(y, m - 1, d + 1, 23, 59);
   for (let step = 0; step < 90; step++) {
     const mid = Math.floor((lo + hi) / 2);
-    const p = chicagoParts(mid);
+    const p = tzParts(mid, timeZone);
     const cmp = p.y !== y ? p.y - y : p.m !== m ? p.m - m : p.d !== d ? p.d - d : p.h !== h ? p.h - h : p.mi - mi;
     if (cmp === 0) return mid;
     if (cmp < 0) lo = mid + 1;
@@ -129,9 +129,9 @@ function chicagoLocalToUtcMs(y, m, d, h, mi) {
   return Date.UTC(y, m - 1, d, h + 6, mi);
 }
 
-function chicagoParts(nowMs) {
+function tzParts(nowMs, timeZone) {
   const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Chicago',
+    timeZone,
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', hour12: false,
   });
@@ -139,12 +139,12 @@ function chicagoParts(nowMs) {
   for (const p of dtf.formatToParts(new Date(nowMs))) {
     if (p.type !== 'literal') parts[p.type] = p.value;
   }
-  const h = Number(parts.hour);
+  const hour = Number(parts.hour);
   return {
     y: Number(parts.year),
     m: Number(parts.month),
     d: Number(parts.day),
-    h: h === 24 ? 0 : h,
+    h: hour === 24 ? 0 : hour,
     mi: Number(parts.minute),
   };
 }
