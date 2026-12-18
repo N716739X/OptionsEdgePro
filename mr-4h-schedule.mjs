@@ -10,18 +10,30 @@ export const MR_CLOSE_GRACE_MS = 15 * 60 * 1000;
 const TZ_NY = 'America/New_York';
 const TZ_CT = 'America/Chicago';
 
+let NY_DTF = null;
+function nyDtf() {
+  if (!NY_DTF) {
+    NY_DTF = new Intl.DateTimeFormat('en-US', {
+      timeZone: TZ_NY,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', weekday: 'short', hour12: false,
+    });
+  }
+  return NY_DTF;
+}
+
+const NY_PARTS_CACHE = new Map();
 export function nyDateParts(nowMs) {
-  const dtf = new Intl.DateTimeFormat('en-US', {
-    timeZone: TZ_NY,
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', weekday: 'short', hour12: false,
-  });
+  // Minute-level cache: one Intl formatter, reused (creating formatters is very slow in browsers).
+  const minuteKey = Math.floor(Number(nowMs) / 60000);
+  const hit = NY_PARTS_CACHE.get(minuteKey);
+  if (hit) return hit;
   const parts = {};
-  for (const p of dtf.formatToParts(new Date(nowMs))) {
+  for (const p of nyDtf().formatToParts(new Date(nowMs))) {
     if (p.type !== 'literal') parts[p.type] = p.value;
   }
   const h = Number(parts.hour);
-  return {
+  const out = {
     y: Number(parts.year),
     m: Number(parts.month),
     d: Number(parts.day),
@@ -29,33 +41,23 @@ export function nyDateParts(nowMs) {
     mi: Number(parts.minute),
     wd: parts.weekday,
   };
+  if (NY_PARTS_CACHE.size > 5000) NY_PARTS_CACHE.clear();
+  NY_PARTS_CACHE.set(minuteKey, out);
+  return out;
 }
 
+/** NY wall-clock time to UTC ms using the zone offset (two passes handle DST edges). */
 export function nyLocalToUtcMs(y, m, d, h, mi) {
-  let lo = Date.UTC(y, m - 1, d - 1, 0, 0);
-  let hi = Date.UTC(y, m - 1, d + 1, 23, 59);
-  for (let step = 0; step < 90; step++) {
-    const mid = Math.floor((lo + hi) / 2);
-    const p = nyDateParts(mid);
-    const cmp = p.y !== y ? p.y - y
-      : p.m !== m ? p.m - m
-        : p.d !== d ? p.d - d
-          : p.h !== h ? p.h - h
-            : p.mi - mi;
-    if (cmp === 0) {
-      let t = mid;
-      while (true) {
-        const prev = t - 1000;
-        const q = nyDateParts(prev);
-        if (q.y === y && q.m === m && q.d === d && q.h === h && q.mi === mi) t = prev;
-        else break;
-      }
-      return t;
-    }
-    if (cmp < 0) lo = mid + 1;
-    else hi = mid - 1;
+  const wall = Date.UTC(y, m - 1, d, h, mi);
+  let t = wall + 5 * 3600000;
+  for (let i = 0; i < 3; i++) {
+    const p = nyDateParts(t);
+    const seen = Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi);
+    const diff = wall - seen;
+    if (diff === 0) return t;
+    t += diff;
   }
-  return Date.UTC(y, m - 1, d, h + 5, mi);
+  return t;
 }
 
 function shiftNyCalendar(y, m, d, deltaDays) {
