@@ -4078,8 +4078,11 @@ async function fetchPriceData(ticker, tf) {
   var resistanceKind = (ind && ind.resistanceKind) || null;
   if (ind && ind.highs && ind.highs.length && ind.lows && ind.lows.length && isFinite(price)) {
     var lvl = swingLevels(ind.highs, ind.lows, 60, { price: price, week52H: week52H, week52L: week52L });
-    support = lvl.support; resistance = lvl.resistance;
-    supportKind = lvl.supportKind; resistanceKind = lvl.resistanceKind;
+    support = lvl.support;
+    supportKind = lvl.supportKind;
+    var ccRes = ccFixedResistance(ind.highs, ind.lows, sma200, price);
+    resistance = ccRes.resistance != null ? ccRes.resistance : lvl.resistance;
+    resistanceKind = ccRes.resistanceKind || lvl.resistanceKind;
   }
   if (!ind) {
     try {
@@ -4394,6 +4397,176 @@ function ccNearResist(strike, resistance) {
   if (k == null || r == null || r <= 0) return null;
   return k >= r * 0.97;
 }
+var MR_STALE_MS = 5 * 24 * 60 * 60 * 1000;
+var CC_MIN_OTM_PCT = 0.02;
+function chicagoDatePartsFront(nowMs) {
+  var dtf = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', weekday: 'short', hour12: false
+  });
+  var parts = {};
+  dtf.formatToParts(new Date(nowMs)).forEach(function(p) { if (p.type !== 'literal') parts[p.type] = p.value; });
+  var h = Number(parts.hour);
+  return { y: Number(parts.year), m: Number(parts.month), d: Number(parts.day), h: h === 24 ? 0 : h, mi: Number(parts.minute), wd: parts.weekday };
+}
+function chicagoLocalToUtcMsFront(y, m, d, h, mi) {
+  var lo = Date.UTC(y, m - 1, d - 1, 0, 0), hi = Date.UTC(y, m - 1, d + 1, 23, 59);
+  for (var step = 0; step < 90; step++) {
+    var mid = Math.floor((lo + hi) / 2);
+    var p = chicagoDatePartsFront(mid);
+    var cmp = p.y !== y ? p.y - y : p.m !== m ? p.m - m : p.d !== d ? p.d - d : p.h !== h ? p.h - h : p.mi - mi;
+    if (cmp === 0) {
+      var t = mid;
+      while (true) {
+        var prev = t - 1000, q = chicagoDatePartsFront(prev);
+        if (q.y === y && q.m === m && q.d === d && q.h === h && q.mi === mi) t = prev; else break;
+      }
+      return t;
+    }
+    if (cmp < 0) lo = mid + 1; else hi = mid - 1;
+  }
+  return Date.UTC(y, m - 1, d, h + 6, mi);
+}
+function shiftChicagoCalendarFront(y, m, d, delta) {
+  var p = chicagoDatePartsFront(chicagoLocalToUtcMsFront(y, m, d, 12, 0) + delta * 86400000);
+  return { y: p.y, m: p.m, d: p.d, wd: p.wd };
+}
+function prevChicagoTradingDayFront(y, m, d) {
+  var cur = shiftChicagoCalendarFront(y, m, d, -1);
+  while (cur.wd === 'Sat' || cur.wd === 'Sun') cur = shiftChicagoCalendarFront(cur.y, cur.m, cur.d, -1);
+  return cur;
+}
+function nextChicagoTradingDayFront(y, m, d) {
+  var cur = shiftChicagoCalendarFront(y, m, d, 1);
+  while (cur.wd === 'Sat' || cur.wd === 'Sun') cur = shiftChicagoCalendarFront(cur.y, cur.m, cur.d, 1);
+  return cur;
+}
+var US_4H_CLOSE_MIN_CT = [12 * 60 + 30, 15 * 60];
+function latestClosedUs4hBarOpenMsFront(nowMs) {
+  var now = nowMs == null ? Date.now() : nowMs;
+  var p = chicagoDatePartsFront(now), mins = p.h * 60 + p.mi;
+  if (p.wd === 'Sat' || p.wd === 'Sun') {
+    var fri = prevChicagoTradingDayFront(p.y, p.m, p.d);
+    return chicagoLocalToUtcMsFront(fri.y, fri.m, fri.d, 12, 30);
+  }
+  if (mins < US_4H_CLOSE_MIN_CT[0]) {
+    var prev = prevChicagoTradingDayFront(p.y, p.m, p.d);
+    return chicagoLocalToUtcMsFront(prev.y, prev.m, prev.d, 12, 30);
+  }
+  if (mins < US_4H_CLOSE_MIN_CT[1]) return chicagoLocalToUtcMsFront(p.y, p.m, p.d, 8, 30);
+  return chicagoLocalToUtcMsFront(p.y, p.m, p.d, 12, 30);
+}
+function latestClosedUs4hBarCloseMsFront(nowMs) {
+  var now = nowMs == null ? Date.now() : nowMs;
+  var p = chicagoDatePartsFront(now), mins = p.h * 60 + p.mi;
+  if (p.wd === 'Sat' || p.wd === 'Sun') {
+    var fri = prevChicagoTradingDayFront(p.y, p.m, p.d);
+    return chicagoLocalToUtcMsFront(fri.y, fri.m, fri.d, 15, 0);
+  }
+  if (mins < US_4H_CLOSE_MIN_CT[0]) {
+    var prev = prevChicagoTradingDayFront(p.y, p.m, p.d);
+    return chicagoLocalToUtcMsFront(prev.y, prev.m, prev.d, 15, 0);
+  }
+  if (mins < US_4H_CLOSE_MIN_CT[1]) return chicagoLocalToUtcMsFront(p.y, p.m, p.d, 12, 30);
+  return chicagoLocalToUtcMsFront(p.y, p.m, p.d, 15, 0);
+}
+function nextUs4hBarCloseMsFront(nowMs) {
+  var now = nowMs == null ? Date.now() : nowMs;
+  var p = chicagoDatePartsFront(now);
+  if (p.wd === 'Sat' || p.wd === 'Sun') {
+    var mon = nextChicagoTradingDayFront(p.y, p.m, p.d);
+    return chicagoLocalToUtcMsFront(mon.y, mon.m, mon.d, 12, 30);
+  }
+  var mins = p.h * 60 + p.mi;
+  if (mins < US_4H_CLOSE_MIN_CT[0]) return chicagoLocalToUtcMsFront(p.y, p.m, p.d, 12, 30);
+  if (mins < US_4H_CLOSE_MIN_CT[1]) return chicagoLocalToUtcMsFront(p.y, p.m, p.d, 15, 0);
+  var nxt = nextChicagoTradingDayFront(p.y, p.m, p.d);
+  return chicagoLocalToUtcMsFront(nxt.y, nxt.m, nxt.d, 12, 30);
+}
+function formatMrPendingCtFront(nowMs) {
+  var closeMs = nextUs4hBarCloseMsFront(nowMs);
+  var label = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(closeMs));
+  return 'MR pending — next update ~' + label;
+}
+function isMrStaleFront(mrRecord, nowMs) {
+  if (!mrRecord) return false;
+  var val = mrRecord.value;
+  if (val == null || val === '' || !isFinite(Number(val))) return false;
+  var now = nowMs == null ? Date.now() : nowMs;
+  var updatedAt = mrRecord.updatedAt != null ? Number(mrRecord.updatedAt) : null;
+  if (updatedAt != null && isFinite(updatedAt) && now - updatedAt > MR_STALE_MS) return true;
+  var barKey = mrRecord.barKey != null ? mrRecord.barKey : mrRecord.bar_key;
+  if (barKey != null && isFinite(Number(barKey))) {
+    var p = chicagoDatePartsFront(now);
+    var mins = p.h * 60 + p.mi;
+    if (p.wd !== 'Sat' && p.wd !== 'Sun' && mins < US_4H_CLOSE_MIN_CT[0]) {
+      var todayMorningOpen = chicagoLocalToUtcMsFront(p.y, p.m, p.d, 8, 30);
+      var barDay = chicagoDatePartsFront(Number(barKey));
+      var sameChicagoDay = barDay.y === p.y && barDay.m === p.m && barDay.d === p.d;
+      if (!sameChicagoDay && Number(barKey) < todayMorningOpen) return true;
+    }
+    return Number(barKey) < latestClosedUs4hBarOpenMsFront(now);
+  }
+  var latestClose = latestClosedUs4hBarCloseMsFront(now);
+  if (updatedAt != null && isFinite(updatedAt)) return updatedAt < latestClose;
+  return false;
+}
+function ccUpDayPassFront(change) {
+  if (change == null || change === '') return null;
+  var c = Number(change);
+  return isFinite(c) ? c > 0 : null;
+}
+function ccStrikeTooCloseFront(strike, price, minOtmPct) {
+  var k = finiteLevel(strike), px = finiteLevel(price);
+  if (k == null || px == null || px <= 0) return null;
+  var band = minOtmPct == null ? CC_MIN_OTM_PCT : Number(minOtmPct);
+  return isFinite(band) ? ((k - px) / px) < band : null;
+}
+function ccLetterCapsFront(opts) {
+  var caps = [];
+  if (opts && opts.mrStale) caps.push('B');
+  if (opts && opts.upDayFail) caps.push('B');
+  if (opts && opts.strikeTooClose) caps.push('B');
+  return caps;
+}
+function swingHighPivotsInWindowFront(highs, lows, window) {
+  var n = Math.min((highs && highs.length) || 0, (lows && lows.length) || 0);
+  if (!n) return { pivots: [], periodHigh: null };
+  var start = Math.max(0, n - window), h = [], l = [], i;
+  for (i = start; i < n; i++) {
+    if (isFinite(Number(highs[i])) && isFinite(Number(lows[i]))) { h.push(Number(highs[i])); l.push(Number(lows[i])); }
+  }
+  if (!h.length) return { pivots: [], periodHigh: null };
+  var wing = 2, pivots = [], hi;
+  for (i = wing; i < h.length - wing; i++) {
+    var isHigh = true, k;
+    for (k = 1; k <= wing; k++) { if (!(h[i] > h[i - k] && h[i] > h[i + k])) { isHigh = false; break; } }
+    if (isHigh) pivots.push(h[i]);
+  }
+  var periodHigh = -Infinity;
+  for (i = 0; i < h.length; i++) if (h[i] > periodHigh) periodHigh = h[i];
+  return { pivots: pivots, periodHigh: isFinite(periodHigh) ? periodHigh : null };
+}
+function ccFixedResistance(highs, lows, sma200, price) {
+  var px = Number(price);
+  if (!isFinite(px)) return { resistance: null, resistanceKind: null };
+  var candidates = [];
+  function add(level, kind) {
+    var v = finiteLevel(level);
+    if (v != null && v > px) candidates.push({ level: v, kind: kind });
+  }
+  add(sma200, '200 SMA');
+  var w20 = swingHighPivotsInWindowFront(highs, lows, 20);
+  var w60 = swingHighPivotsInWindowFront(highs, lows, 60);
+  w20.pivots.forEach(function(v) { add(v, '20d swing high'); });
+  w60.pivots.forEach(function(v) { add(v, '60d swing high'); });
+  add(w20.periodHigh, '20-day high');
+  add(w60.periodHigh, '60-day high');
+  if (!candidates.length) return { resistance: null, resistanceKind: null };
+  candidates.sort(function(a, b) { return a.level - b.level; });
+  return { resistance: candidates[0].level, resistanceKind: candidates[0].kind };
+}
 function pickCcStrike(strikes, resistance, price) {
   var list = [];
   var arr = strikes || [];
@@ -4462,8 +4635,10 @@ function liveMrValue(d, strategy) {
   if (mr == null || mr === '' || !isFinite(Number(mr))) return null;
   return Number(mr);
 }
-function mrCriterionPasses(mr, strategy) {
+function mrCriterionPasses(mr, strategy, d) {
   if (mr == null) return null;
+  var em = (d && d.ethMr) ? d.ethMr : (d ? { value: mr, updatedAt: d.mrUpdatedAt } : { value: mr });
+  if (isMrStaleFront(em, Date.now())) return false;
   return strategy === 'cc' ? mr >= 2 : mr <= -2;
 }
 function mslCapsFor(d) {
@@ -4476,7 +4651,9 @@ function gradeSnapshot(d, strategy) {
   var empty = { score: 0, total: 0, grade: '', structScore: 0, structTotal: 0, mrPass: null, hasMr: false, structureStrong: false };
   if (!d) return empty;
   var mr = liveMrValue(d, strategy);
-  var mrPass = mrCriterionPasses(mr, strategy);
+  var mrRec = d.ethMr || (mr != null ? { value: mr } : null);
+  var mrStale = mr != null && mrRec && isMrStaleFront(mrRec, Date.now());
+  var mrPass = mrCriterionPasses(mr, strategy, d);
   var parts = [], caps = [];
   if (strategy === 'put') {
     var be = (d.put_c8 === true || d.put_c8 === false) ? d.put_c8 : cspBePass(d.bestStrike, d.bestPremium, d.sma200, d.support);
@@ -4485,6 +4662,11 @@ function gradeSnapshot(d, strategy) {
     ];
   } else if (strategy === 'cc') {
     var resist = (d.cc_c3 === true || d.cc_c3 === false) ? d.cc_c3 : ccNearResist(d.ccStrike, d.resistance);
+    var upDay = d.ccUpDay != null ? d.ccUpDay : ccUpDayPassFront(d.change);
+    var strikeClose = d.ccStrikeTooClose === true || d.ccStrikeTooClose === false
+      ? d.ccStrikeTooClose
+      : ccStrikeTooCloseFront(d.ccStrike, d.price);
+    caps = ccLetterCapsFront({ mrStale: mrStale, upDayFail: upDay === false, strikeTooClose: strikeClose === true });
     parts = [
       flagPoint(mrPass, OG, true), flagPoint(resist, OG), flagPoint(d.cc_c4, OG), flagPoint(d.cc_c7, OG)
     ];
@@ -4504,6 +4686,10 @@ function gradeSnapshot(d, strategy) {
   var g = letterFromParts(parts, mrPass, caps);
   var structPct = g.structTotal > 0 ? g.structScore / g.structTotal : 0;
   var structureStrong = structPct >= 0.70;
+  var upDayCc = strategy === 'cc' ? (d.ccUpDay != null ? d.ccUpDay : ccUpDayPassFront(d.change)) : null;
+  var strikeCloseCc = strategy === 'cc' ? (d.ccStrikeTooClose === true || d.ccStrikeTooClose === false
+    ? d.ccStrikeTooClose : ccStrikeTooCloseFront(d.ccStrike, d.price)) : null;
+  var entryBlocked = strategy === 'cc' && (mrStale || upDayCc === false || strikeCloseCc === true);
   var show = d.phase >= 2;
   if (strategy === 'synth' && d.synthChainIncomplete && !d.synthChainStale) show = false;
   if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale) show = false;
@@ -4511,7 +4697,9 @@ function gradeSnapshot(d, strategy) {
   return {
     score: g.score, total: g.total, grade: show ? g.grade : '',
     structScore: g.structScore, structTotal: g.structTotal, structPct: structPct,
-    mrPass: mrPass, hasMr: mr != null, structureStrong: structureStrong
+    mrPass: mrPass, hasMr: mr != null, structureStrong: structureStrong,
+    mrStale: mrStale, mrPendingNote: mrStale && mrRec ? (mrRec.pendingNote || formatMrPendingCtFront(Date.now())) : null,
+    entryBlocked: entryBlocked
   };
 }
 function mslLetterGrade(d, phase) {
@@ -4762,8 +4950,8 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
   var mrTag = '';
   var mrBadgeCls = 'badge-mr';
   if (!hasLiveMr) { mrTag = 'CONFIRM MR'; mrBadgeCls = 'badge-mr'; }
-  else if (structureStrong && mrPass) { mrTag = 'ENTRY READY'; mrBadgeCls = 'badge-entry'; }
-  else if (structureStrong && !mrPass) { mrTag = 'WAIT FOR MR'; mrBadgeCls = 'badge-waitmr'; }
+  else if (structureStrong && mrPass && !snap.mrStale && !snap.entryBlocked) { mrTag = 'ENTRY READY'; mrBadgeCls = 'badge-entry'; }
+  else if (structureStrong && (!mrPass || snap.mrStale || snap.entryBlocked)) { mrTag = 'WAIT FOR MR'; mrBadgeCls = 'badge-waitmr'; }
 
   var mr      = strategy === 'msl' ? (d.mslMR != null ? d.mslMR : d.meanRev) :
                 (strategy === 'synth') ? (d.weeklyMeanRev != null ? d.weeklyMeanRev : d.meanRev) : d.meanRev;
@@ -4839,7 +5027,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
     var ccResDisp = ccRes === true ? '✓' : ccRes === false ? '✗' : (d.phase < 2 ? '…' : '—');
     var ccEarnDisp = cx.c4 === true ? 'OK' : cx.c4 === false ? 'RISK' : (d.phase < 2 ? '…' : '—');
     var ccDteDisp  = (d.ccDte !== null && d.ccDte !== undefined) ? d.ccDte + 'd' : (d.phase < 2 ? '…' : '—');
-    var resTip = 'Laura OG rule (2 points): strike within 3% of resistance or above it'
+    var resTip = 'Laura OG rule (2 points): strike within 3% of fixed resistance or above it'
       + (d.resistance != null ? ' (' + fmtDollar(d.resistance) + (d.resistanceKind ? ', ' + d.resistanceKind : '') + ')' : '') + '.';
     criteriaHtml =
       mb('RES', ccRes, ccResDisp, resTip) +
@@ -4883,6 +5071,12 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
     if (perfect) _pills += '<span class="card-badge badge-ideal"' + glossAttr(GLOSSARY.PERFECTION) + '>Perfection</span>';
     if (badgeStale) _pills += '<span class="card-badge badge-stale">Stale</span>';
     scoreHtml = '<span class="card-badges">' + _pills + '</span>';
+    if (strategy === 'cc' && snap.mrPendingNote) {
+      scoreHtml += '<span style="display:block;font-size:11px;color:var(--text-muted);margin-top:4px;padding:0 2px">' + snap.mrPendingNote + '</span>';
+    }
+    if (strategy === 'cc' && snap.entryBlocked && !snap.mrStale && d.change != null && Number(d.change) <= 0) {
+      scoreHtml += '<span style="display:block;font-size:11px;color:var(--text-muted);margin-top:2px">Wait for an up day (price above prior close).</span>';
+    }
   }
 
   var cardGlowCls = badgeCls === 'badge-ideal' ? ' card-ideal' : badgeCls === 'badge-notready' ? ' card-notrade' : '';
@@ -5569,6 +5763,8 @@ function applyServerScores(s) {
     earningsRisk:s.earningsRisk,
     ccExpiry:    s.ccExpiry,
     ccDte:       s.ccDte,
+    ccUpDay:     s.cc ? s.cc.upDayPass : null,
+    ccStrikeTooClose: s.cc ? s.cc.strikeTooClose : null,
     ccStrike:    s.ccStrike,
     ccPremium:   s.ccPremium,
     ccPremPct:   s.ccPremPct,
@@ -6249,16 +6445,24 @@ async function runCC(forceTicker, overrideExpiry) {
     var ccBuybackHi = bestPremium != null ? bestPremium * 0.20 : null; // 80% profit
     var calledAway  = (bestStrike && bestPremium) ? bestStrike + bestPremium : null; // effective sale if called
 
-    var c2 = !isNaN(pd.meanRev) ? pd.meanRev >= 2 : null;
+    var mrRecCc = (cardData[ticker] || {}).ethMr || { value: pd.meanRev };
+    var mrStaleCc = isMrStaleFront(mrRecCc, Date.now());
+    var c2 = mrCriterionPasses(isNaN(pd.meanRev) ? null : pd.meanRev, 'cc', { ethMr: mrRecCc });
+    var upDayCc = ccUpDayPassFront(pd.change);
+    var tooCloseCc = ccStrikeTooCloseFront(bestStrike, pd.price);
+    var ccCapsRun = ccLetterCapsFront({ mrStale: mrStaleCc, upDayFail: upDayCc === false, strikeTooClose: tooCloseCc === true });
     var c3 = resistOk;
     var c4 = earningsRisk === null ? null : !earningsRisk;
     var c7 = incomeDtePass(dte, bestExpiry);
     var _ccFold = letterFromParts([
       flagPoint(c2, OG, true), flagPoint(c3, OG), flagPoint(c4, OG), flagPoint(c7, OG)
-    ], c2, []);
+    ], c2, ccCapsRun);
     var score = _ccFold.score;
     var _ccTotal = _ccFold.total;
     var _ccGrade = _ccFold.grade;
+    var structStrongCc = _ccFold.structTotal > 0 && _ccFold.structScore / _ccFold.structTotal >= 0.70;
+    var ccMrTag = mrStaleCc || !c2 || upDayCc === false || tooCloseCc === true;
+    var ccActionNote = mrStaleCc ? (mrRecCc.pendingNote || formatMrPendingCtFront(Date.now())) : '';
 
     setStatus('cc-status', 'Done', 'ok');
 
@@ -6303,7 +6507,9 @@ async function runCC(forceTicker, overrideExpiry) {
 
     html += '<div class="scorecard"><h3>Covered Call — Score</h3><div class="criteria-list">';
     html += critRow(1, 'MR ≥ +2 (Deeply Overbought) — required for an A ' + wtPill('og'), c2, !isNaN(pd.meanRev) ? fmt(pd.meanRev, 2) : 'No reading');
-    html += critRow(2, 'Strike at or near resistance' + (pd.resistance != null ? ' (' + fmtDollar(pd.resistance) + ')' : '') + ' ' + wtPill('og'), c3, bestStrike ? fmtDollar(bestStrike) : 'N/A');
+    if (mrStaleCc && ccActionNote) html += '<div class="btc-note" style="margin:6px 0;font-size:11.5px;color:var(--text-muted)">' + ccActionNote + '</div>';
+    html += critRow(2, 'Strike at or near resistance' + (pd.resistance != null ? ' (' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ', ' + pd.resistanceKind : '') + ')' : '') + ' ' + wtPill('og'), c3, bestStrike ? fmtDollar(bestStrike) : 'N/A');
+    html += '<div class="criterion" style="border-left:3px solid var(--border2)"><span class="rank-pip" style="background:transparent">↑</span><div class="' + (upDayCc === true ? 'badge-pass' : upDayCc === false ? 'badge-fail' : 'badge-na') + '">' + (upDayCc === true ? '✓' : upDayCc === false ? '✗' : '—') + '</div><span class="crit-label"><strong>Up day</strong> <span style="color:var(--text-muted);font-weight:400">— unscored. Laura sells calls on up days when premiums are rich.</span></span><span class="crit-val">' + (pd.change != null && isFinite(pd.change) ? (pd.change >= 0 ? '+' : '') + fmt(pd.change, 2) : '—') + '</span></div>';
     html += critRow(3,'Expires before earnings ' + wtPill('og'), c4, earningsRisk === true ? ('Earnings: ' + formatEarningsDateLabel(nextEarnings, earningsEst)) : earningsRisk === null ? '⚠ Verify — no date' : 'Clear');
     html += critRow(4, 'Duration 30–45 DTE ' + wtPill('og'), c7, dte+' days');
     html += '<div class="criterion" style="border-left:3px solid var(--border2)"><span class="rank-pip" style="background:transparent">★</span><div class="badge-na">i</div><span class="crit-label"><strong>Perfection</strong> <span style="color:var(--text-muted);font-weight:400">— unscored. Daily 200 SMA at or above the strike.</span></span><span class="crit-val">' + (perfection === true ? 'Yes' : perfection === false ? 'No' : '—') + '</span></div>';
@@ -6332,8 +6538,15 @@ async function runCC(forceTicker, overrideExpiry) {
       suggWarnC.push('ℹ️ <strong>Perfection flag is off</strong> (not scored): the daily 200 SMA ' + fmtDollar(pd.sma200) + ' is below the ' + fmtDollar(bestStrike) + ' strike.');
     }
     if (!c3 && pd.resistance != null && bestStrike) {
-      suggWarnC.push('💡 <strong>Strike vs resistance:</strong> ' + fmtDollar(bestStrike) + ' is more than 3% under resistance ' + fmtDollar(pd.resistance) + '.');
+      suggWarnC.push('💡 <strong>Strike vs resistance:</strong> ' + fmtDollar(bestStrike) + ' is more than 3% under resistance ' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ' (' + pd.resistanceKind + ')' : '') + '.');
     }
+    if (tooCloseCc === true && pd.resistance != null && chain && chain.strike) {
+      var altPick = pickCcStrike(chain.strike, pd.resistance, pd.price);
+      var altStr = altPick.strike != null ? fmtDollar(altPick.strike) + ' at resistance' : 'the next OTM strike at resistance';
+      suggWarnC.push('⚠ <strong>Strike too close:</strong> $' + fmt(bestStrike, 2) + ' is under ' + (CC_MIN_OTM_PCT * 100) + '% OTM — prefer ' + altStr + ' for a safer covered call.');
+    }
+    if (upDayCc === false) suggWarnC.push('⏳ <strong>Wait for an up day:</strong> the stock is not above the prior close — Laura sells calls on up days when premiums are richer.');
+    if (mrStaleCc && structStrongCc) suggWarnC.push('⏳ <strong>' + (ccActionNote || 'MR pending') + '</strong> — structure may look ready but the 4H MR reading is from an earlier candle.');
     if (_ccGrade === 'A') {
       if (liquidityBlocksIdealEntry({ strikeOi: bestOI, expiryTotalOi: expiryTotalOiC, wideSpread: wideSpread })) {
         suggGoodC.push('✅ <strong>Structure criteria met</strong> — MR, DTE, resistance, and earnings look good, but open interest is thin' + (wideSpread ? ' and the spread is wide' : '') + '. Size down, use patient limits, or pick a more liquid expiry before treating this as an ideal fill.');
@@ -9569,9 +9782,10 @@ function navigateToAnalyzer(ticker, strategy) {
   document.getElementById(inputId).value = ticker;
 
   var cd = cardData[(ticker || '').toUpperCase()] || cardData[ticker];
-  if (cd && (tabId === 'synth' || tabId === 'msl')) {
-    var cardExp = cardExpiryValue(cd, tabId);
-    if (cardExp) _forcedExpiry = { ticker: ticker, strategy: tabId, expiry: cardExp };
+  if (cd) {
+    var stratKey = tabId === 'put' ? 'put' : tabId;
+    var cardExp = cardExpiryValue(cd, stratKey);
+    if (cardExp) _forcedExpiry = { ticker: ticker, strategy: stratKey, expiry: cardExp };
   }
 
   // Auto-run analysis
