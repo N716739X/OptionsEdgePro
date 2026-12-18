@@ -1421,14 +1421,122 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
   color: var(--text-muted);
 }
 .mini-rankings-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 900px) {
+  .mini-rankings-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
+  .mini-rankings-cards { grid-template-columns: minmax(0, 1fr); }
 }
 /* Active card highlight (currently selected ticker) */
 .mini-card-active {
   border-color: var(--accent) !important;
-  box-shadow: 0 0 0 1px var(--accent), 0 0 12px rgba(119,0,255,0.25) !important;
+  box-shadow: 0 0 0 1px var(--accent), 0 0 12px rgba(0, 255, 204, 0.35) !important;
+}
+
+/* Compact watchlist cards on strategy tabs */
+.col-card-compact {
+  padding: 10px 10px 8px;
+  cursor: pointer;
+}
+.col-card-compact .card-ticker { font-size: 17px; }
+.col-card-compact .card-strat-lbl {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.cc-row-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.cc-head-left { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+.grade-score-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.2;
+}
+.grade-score-badge.grade-A { color: var(--grade-a); background: rgba(0,255,204,0.12); }
+.grade-score-badge.grade-B { color: var(--grade-b); background: rgba(68,255,136,0.10); }
+.grade-score-badge.grade-C { color: var(--grade-c); background: rgba(255,204,0,0.10); }
+.grade-score-badge.grade-D { color: var(--grade-d); background: rgba(255,136,0,0.10); }
+.grade-score-badge.grade-F { color: var(--grade-f); background: rgba(255,34,102,0.10); }
+.grade-score-badge.grade-  { color: var(--text-muted); background: transparent; border-color: var(--border); }
+.cc-row-price {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+.cc-price-left { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.col-card-compact .card-price { font-size: 17px; }
+.col-card-compact .card-chg { font-size: 11px; }
+.cc-expiry-wrap { flex-shrink: 0; max-width: 58%; }
+.col-card-compact .expiry-select {
+  width: auto;
+  max-width: 100%;
+  margin: 0;
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 4px;
+}
+.col-card-compact .range-row { margin-bottom: 5px; }
+.col-card-compact .range-labels { font-size: 7px; margin-bottom: 1px; }
+.col-card-compact .range-labels .range-52w { font-size: 7px; color: var(--text-muted); }
+.col-card-compact .range-track { height: 3px; }
+.col-card-compact .range-dot { width: 6px; height: 6px; }
+.col-card-compact .criteria-row { margin-bottom: 5px; gap: 3px; }
+.col-card-compact .mini-box { padding: 2px 1px; border-radius: 3px; }
+.col-card-compact .mini-box .mini-label { font-size: 8px; margin-bottom: 1px; }
+.col-card-compact .mini-box .mini-val { font-size: 10px; }
+.cc-row-vol {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9px;
+  color: var(--text-muted);
+  min-height: 18px;
+}
+.cc-vol-spark { display: flex; align-items: center; gap: 4px; flex-shrink: 0; min-width: 0; }
+.cc-status-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  justify-content: flex-end;
+  margin: 0 !important;
+}
+.col-card-compact .card-badge {
+  font-size: 8px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  letter-spacing: 0.2px;
+}
+.col-card-compact .cc-note {
+  display: block;
+  font-size: 9px;
+  color: var(--text-muted);
+  margin-top: 4px;
+  line-height: 1.3;
+}
+.mini-rankings-cards .col-card.mini-rank-loading {
+  opacity: 0.45;
+  pointer-events: none;
+  cursor: default;
 }
 
 /* ── Auth overlay ── */
@@ -2090,9 +2198,9 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <button type="button" class="qs-x" onclick="dismissQuickStart()" aria-label="Dismiss quick start">×</button>
   <h2>Quick start</h2>
   <ol>
-    <li><strong>Dashboard signal.</strong> Scan the four columns. Every watchlist ticker is listed. Tap a card, or a ticker chip — it opens the strongest setup. Tickers, TV MR setup, theme, billing, and log out are in the settings menu at the top right. Refresh and A-grade alerts stay next to it. The clock and the open/closed pill on the left are status only.</li>
+    <li><strong>Dashboard signal.</strong> Scan the four columns. All tickers shows every watchlist ticker; Top 4 shows the best four. Strategy tabs show the top 6. Tap a card, or a ticker chip — it opens the strongest setup. Tickers, TV MR setup, theme, billing, and log out are in the settings menu at the top right. Refresh and A-grade alerts stay next to it. The clock and the open/closed pill on the left are status only.</li>
     <li><strong>Analyzer setup.</strong> Strikes and expiry are filled in. Use Grade Mine or Roll / Adjust when you already hold the legs.</li>
-    <li><strong>Live MR.</strong> A TradingView webhook or a manual reading scores the MR pill (2 points). <strong>ENTRY READY</strong> when structure is strong, MR is fresh and passes (−2 to buy, +2 to sell calls), and covered-call entry gates (up day, strike OTM band) are clear. <strong>WAIT FOR MR</strong> when structure is strong but timing or freshness is not there yet. With no reading the badge stays <strong>CONFIRM MR</strong>. The <strong>Ideal</strong> structure badge matches that: grade <strong>A</strong> and <strong>ENTRY READY</strong> together — never Ideal beside WAIT FOR MR. Watch/Wait use structure pass rate when entry is not fully ready. Cutoffs: A≥85, B≥70, C≥55, D≥40. Every pill is a Laura OG rule (2 points).</li>
+    <li><strong>Live MR.</strong> A TradingView webhook or a manual reading scores the MR pill (2 points). <strong>ENTRY READY</strong> when structure is strong, MR is fresh and passes (−2 for puts and long setups, +2 for covered calls), and covered-call entry gates (up day, strike OTM band) are clear. <strong>WAIT FOR MR</strong> when structure is strong but timing or freshness is not there yet. With no reading the badge stays <strong>CONFIRM MR</strong>. The <strong>Ideal</strong> structure badge matches that: grade <strong>A</strong> and <strong>ENTRY READY</strong> together — never Ideal beside WAIT FOR MR. Watch/Wait use structure pass rate when entry is not fully ready. Cutoffs: A≥85, B≥70, C≥55, D≥40. Scored pills are Laura OG core rules (2 points each); PERFECTION and Extras (not scored) are bonuses.</li>
   </ol>
   <div class="qs-legend">Tap a label to read it: <strong>MR</strong> mean reversion · <strong>IVR</strong> IV rank · <strong>I/E</strong> intrinsic/extrinsic · <strong>DTE</strong> days to expiry · <strong>3×</strong> reward test (strike + 3× net debit) · <strong>PERFECTION</strong> covered-call bonus.</div>
 </div>
@@ -3007,7 +3115,7 @@ document.querySelectorAll('.tab').forEach(function(tab) {
     // Render mini rankings when switching to an analyzer tab
     var tid = tab.dataset.tab;
     if (tid === 'put' || tid === 'cc' || tid === 'synth' || tid === 'msl') {
-      renderMiniRankings(tid, null);
+      scheduleMiniRankingsRefresh();
     }
     if (tid === 'msl-adjust') { renderMslPositions(); checkMslRollStatus(false); } // show saved MSLs + refresh flags if stale
     if (tid === 'collar') { renderCollarPositions(); checkCollarStatus(false); } // show tracked collars + refresh flags if stale
@@ -3426,6 +3534,7 @@ function applyLocalMr(ticker, rec) {
     d.put_c2 = n <= -2; d.cc_c2 = n >= 2; d.synth_c1 = n <= -2; d.msl_c1 = n <= -2;
   }
   try { renderColumns(); } catch (e) {}
+  scheduleMiniRankingsRefresh();
 }
 async function saveManualMr(ticker) {
   var input = document.getElementById('mr-input-' + ticker);
@@ -6384,8 +6493,12 @@ function wireQsLegend() {
   });
 }
 
-// Build a full rich card for a dashboard column
-function buildColCard(ticker, d, strategy, rank, isBestTrade) {
+function strategyShortLabel(strategy) {
+  return { put: 'CSP', cc: 'CC', synth: 'SL', msl: 'MSL' }[strategy] || (strategy || '').toUpperCase();
+}
+
+// Build a full rich card for a dashboard column (compact layout on strategy-tab watchlists)
+function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
   var isScored = (strategy === 'put');
   // Grade is recomputed from the flags (and the live MR), not from the stored score,
   // so saving or clearing a manual reading updates the letter, badge, and pill immediately.
@@ -6526,6 +6639,78 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
 
   var cardGlowCls = badgeCls === 'badge-ideal' ? ' card-ideal' : badgeCls === 'badge-notready' ? ' card-notrade' : '';
 
+  if (compact) {
+    var gradeCombo = badgeScore ? ((grade || '—') + ' · ' + scoreLbl) : (grade || '—');
+  var expiryCtrl = expiryCardControl(ticker, d, strategy);
+  var compactPills;
+  if (d.phase < 2) {
+    compactPills = '<span class="score-text">Loading <span class="loading-dot"></span></span>';
+  } else {
+    var structTipC = badgeTxt === 'Ideal' ? GLOSSARY.IDEAL : '';
+    var pillParts = '';
+    var showStructC = badgeTxt && badgeTxt !== 'Scoring…' && badgeTxt !== 'No chain data';
+    var mergedWaitMr = showStructC && badgeTxt === 'Watch' && mrTag === 'WAIT FOR MR';
+    if (mergedWaitMr) {
+      pillParts += '<span class="card-badge badge-waitmr"' + glossAttr(GLOSSARY['WAIT FOR MR']) + '>WAIT FOR MR</span>';
+    } else {
+      if (showStructC) {
+        pillParts += '<span class="card-badge ' + badgeCls + '"' + glossAttr(structTipC) + '>' + badgeTxt + '</span>';
+      }
+      if (badgeMr && mrTag) {
+        var mrTipC = mrTag === 'WAIT FOR MR' ? GLOSSARY['WAIT FOR MR'] : (mrTag === 'ENTRY READY' ? GLOSSARY['ENTRY READY'] : GLOSSARY.MR);
+        pillParts += '<span class="card-badge ' + mrBadgeCls + '"' + glossAttr(mrTipC) + '>' + mrTag + '</span>';
+      }
+    }
+    var perfectC = strategy === 'cc' && ((d.ccPerfection === true) || (d.ccPerfection !== false && ccKSmaPass(d.ccStrike, d.sma200) === true));
+    if (perfectC) pillParts += '<span class="card-badge badge-ideal"' + glossAttr(GLOSSARY.PERFECTION) + '>Perfection</span>';
+    if (badgeStale) pillParts += '<span class="card-badge badge-stale">Stale</span>';
+    compactPills = '<span class="card-badges cc-status-pills">' + pillParts + '</span>';
+  }
+  var volSpark = (d.atrSeries && d.atrSeries.length >= 3)
+    ? sparklineSVG(d.atrSeries, 48, 14)
+    : '<span style="opacity:0.4">—</span>';
+  var compactNotes = '';
+  if (d.phase >= 2 && strategy === 'cc' && snap.mrPendingNote) {
+    compactNotes += '<span class="cc-note">' + snap.mrPendingNote + '</span>';
+  }
+  if (d.phase >= 2 && strategy === 'cc' && snap.entryBlocked && !snap.mrStale && d.change != null && Number(d.change) <= 0) {
+    compactNotes += '<span class="cc-note">Wait for an up day (price above prior close).</span>';
+  }
+  return '<div class="col-card col-card-compact' + cardGlowCls + '" id="colrow-' + ticker + '-' + strategy + '" onclick="navigateToAnalyzer(\'' + ticker + '\',\'' + strategy + '\')">' +
+    '<div class="cc-row-head">' +
+      '<div class="cc-head-left">' +
+        '<span class="card-ticker">' + (isBestTrade ? '<span class="top3-star">★</span>' : '') + ticker + '</span>' +
+        '<span class="card-strat-lbl">' + strategyShortLabel(strategy) + '</span>' +
+      '</div>' +
+      '<div class="grade-score-badge grade-' + grade + '">' + gradeCombo + '</div>' +
+    '</div>' +
+    '<div class="cc-row-price">' +
+      '<div class="cc-price-left">' +
+        '<span class="card-price ' + priceColor + '">' + priceDisp + '</span>' +
+        '<span class="card-chg ' + chgColor + '">' + chgDisp + '</span>' +
+      '</div>' +
+      '<div class="cc-expiry-wrap">' + expiryCtrl + '</div>' +
+    '</div>' +
+    '<div class="range-row">' +
+      '<div class="range-labels">' +
+        '<span>' + (d.week52L ? fmtDollar(d.week52L) : '—') + '</span>' +
+        '<span class="range-52w">52W</span>' +
+        '<span>' + (d.week52H ? fmtDollar(d.week52H) : '—') + '</span>' +
+      '</div>' +
+      '<div class="range-track">' +
+        '<div class="range-fill" style="width:' + rangePos + '%"></div>' +
+        '<div class="range-dot" style="left:' + rangePos + '%"></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="criteria-row criteria-' + pillCount + '">' + criteriaHtml + '</div>' +
+    '<div class="cc-row-vol">' +
+      '<span class="cc-vol-spark">VOL 30D ' + volSpark + '</span>' +
+      compactPills +
+    '</div>' +
+    compactNotes +
+  '</div>';
+  }
+
   return '<div class="col-card' + cardGlowCls + '" id="colrow-' + ticker + '-' + strategy + '" onclick="navigateToAnalyzer(\'' + ticker + '\',\'' + strategy + '\')">' +
     '<div class="card-header">' +
       '<div>' +
@@ -6651,13 +6836,6 @@ function renderColumns() {
 
   // Trigger full phase 3 analysis once all tickers are loaded
   triggerPhase3();
-
-  // Refresh mini rankings for ALL analyzer tabs (panels are hidden but DOM exists)
-  ['put', 'cc', 'synth', 'msl'].forEach(function(tid) {
-    var activeInput = document.getElementById(tid + '-ticker');
-    var activeTicker = activeInput ? (activeInput.value || null) : null;
-    renderMiniRankings(tid, activeTicker);
-  });
 
   checkGradeAlerts();
 }
@@ -6997,7 +7175,7 @@ async function runSynthPhase3(ticker) {
       d.synthChainIncomplete = true;
     }
     renderColumns();
-    renderMiniRankings('synth');
+    scheduleMiniRankingsRefresh();
   } catch(e) { /* silently skip */ }
 }
 
@@ -7129,7 +7307,7 @@ async function runMslPhase3(ticker) {
     snapshotMsl(d); // remember a good client MSL score for carry-forward
     console.log('[MSLp3]', ticker, 'DONE weighted=', d.mslWeighted, 't1Pass=', d.mslT1Pass);
     renderColumns();
-    renderMiniRankings('msl');
+    scheduleMiniRankingsRefresh();
   } catch(e) { console.warn('[MSLp3]', ticker, 'threw:', e && e.message); }
 }
 
@@ -7174,7 +7352,7 @@ function _runPhase3Pass(list, round) {
         restoreStaleSynth(cardData[t]); // carry a good Synth score forward too (marked stale)
         if (!restoreStaleMsl(cardData[t])) cardData[t].phase3Failed = true;
       });
-      renderColumns(); renderMiniRankings('msl'); renderMiniRankings('synth');
+      renderColumns(); scheduleMiniRankingsRefresh();
     }
   }
   function next() {
@@ -7337,7 +7515,7 @@ function autoSeedIvRank() {
           if (d) {
             if (res.ivSamples != null) d.ivSamples = res.ivSamples;
             if (res.ivRankSource === 'true' && res.ivRank != null) { d.ivRank = res.ivRank; d.ivRankSource = 'true'; d.synth_c2 = res.ivRank <= 50; }
-            renderColumns(); renderMiniRankings('synth');
+            renderColumns(); scheduleMiniRankingsRefresh();
           }
         }
       })
@@ -7370,11 +7548,17 @@ function refreshDashboard(forceRefresh) {
     // Update tier from server response
     if (data.tier) { _userTier = data.tier; applyTierUI(); }
     (data.scores || []).forEach(function(s) {
-      if (s.error) { console.warn(s.ticker + ':', s.error); return; }
+      if (s.error) {
+        console.warn(s.ticker + ':', s.error);
+        cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 0, error: String(s.error).substring(0, 80) };
+        return;
+      }
       applyServerScores(s);
     });
+    renderColumns();
     // Trigger phase 3 for top LEAPS/Synth tickers
     triggerPhase3();
+    scheduleMiniRankingsRefresh();
   })
   .catch(function(err) { console.error('Scores fetch failed:', err); });
 }
@@ -10554,6 +10738,7 @@ function updateCard(ticker) {
   // In 4-column layout, just re-render all columns (fast enough with 14 tickers)
   renderColumns();
   renderTickerStrip();
+  scheduleMiniRankingsRefresh();
 }
 
 // Re-render strip when dashboard refreshes
@@ -10619,49 +10804,90 @@ updateAlertBtn();
 // ═══════════════════════════════════════════════════════
 
 // ═══════════════════════════════════════════════════════
-// MINI RANKINGS — Top 6 under each analyzer
+// MINI RANKINGS — Top 6 watchlist picks under each analyzer
 // ═══════════════════════════════════════════════════════
+var MINI_RANKINGS_SLOTS = 6;
+
+function resolveMiniActiveTicker(strategy, activeTicker) {
+  if (activeTicker) return activeTicker;
+  var inp = document.getElementById(strategy + '-ticker');
+  if (!inp || !inp.value) return null;
+  return inp.value.trim().toUpperCase() || null;
+}
+
+function miniRankingReady(t) {
+  var d = cardData[t];
+  return d && !d.loading && d.phase >= 1;
+}
+
+function miniRankingPending(t) {
+  var d = cardData[t];
+  return !d || !!d.loading || (d.phase != null && d.phase < 1);
+}
+
+function buildMiniLoadingCard(ticker) {
+  return '<div class="col-card col-card-compact col-loading mini-rank-loading" role="status" aria-busy="true">' +
+    '<div class="card-header">' +
+      '<div><div class="card-ticker">' + ticker + '</div><div class="card-name">Loading…</div></div>' +
+      '<div class="grade-box grade-">—</div>' +
+    '</div>' +
+  '</div>';
+}
+
 function buildMiniRankings(strategy, activeTicker) {
   // strategy: 'put' | 'cc' | 'leaps' | 'synth'
+  activeTicker = resolveMiniActiveTicker(strategy, activeTicker);
 
-  // Get tickers with loaded data
-  var loaded = tickers.filter(function(t) {
-    return cardData[t] && !cardData[t].loading && cardData[t].phase >= 1;
-  });
+  var loaded = tickers.filter(miniRankingReady);
+  var pending = tickers.filter(miniRankingPending);
+  if (!loaded.length && !pending.length) return '';
 
-  if (loaded.length === 0) return ''; // data not ready yet
-
-  // Sort with the SAME shared helpers as the dashboard columns (structure-only, MR never a key)
+  var slots = Math.min(MINI_RANKINGS_SLOTS, tickers.length);
   var sorted = loaded.slice();
   sorted.sort(byGradeSort(strategy));
+  var topLoaded = sorted.slice(0, slots);
 
-  var top3 = sorted.slice(0, 3);
-
-  // Build rich cards, marking active ticker with extra border
-  var cards = top3.map(function(t) {
+  // Top slots after grade sort — compact watchlist cards; active ticker gets extra border if present
+  var cards = topLoaded.map(function(t) {
     var d = cardData[t];
     var isActive = t === activeTicker;
-    var cardHtml = buildColCard(t, d, strategy);
-    // Wrap in a relative container so we can add active ring without touching buildColCard
+    var cardHtml = buildColCard(t, d, strategy, undefined, false, true);
     if (isActive) {
-      cardHtml = cardHtml.replace('class="col-card"', 'class="col-card mini-card-active"');
+      cardHtml = cardHtml.replace('class="col-card col-card-compact', 'class="col-card col-card-compact mini-card-active');
     }
     return cardHtml;
-  }).join('');
+  });
+
+  if (cards.length < slots && pending.length) {
+    var need = Math.min(slots - cards.length, pending.length);
+    for (var pi = 0; pi < need; pi++) {
+      cards.push(buildMiniLoadingCard(pending[pi]));
+    }
+  }
 
   var stratLabel = { put: 'Cash-Secured Put', cc: 'Covered Call', synth: 'Synthetic Long', msl: 'MSL — Modified Synthetic Long' }[strategy];
 
   return '<div class="mini-rankings-header">' +
-    '<span class="mini-rankings-title">Top 3 · ' + stratLabel + '</span>' +
+    '<span class="mini-rankings-title">Watchlist · ' + stratLabel + '</span>' +
   '</div>' +
-  '<div class="mini-rankings-cards">' + cards + '</div>';
+  '<div class="mini-rankings-cards">' + cards.join('') + '</div>';
+}
+
+var _miniRankingsTimer = null;
+function scheduleMiniRankingsRefresh() {
+  if (_miniRankingsTimer) clearTimeout(_miniRankingsTimer);
+  _miniRankingsTimer = setTimeout(function() {
+    _miniRankingsTimer = null;
+    ['put', 'cc', 'synth', 'msl'].forEach(function(tid) {
+      renderMiniRankings(tid);
+    });
+  }, 32);
 }
 
 function renderMiniRankings(strategy, activeTicker) {
   var el = document.getElementById('mini-rankings-' + strategy);
   if (!el) return;
-  var html = buildMiniRankings(strategy, activeTicker);
-  el.innerHTML = html;
+  el.innerHTML = buildMiniRankings(strategy, activeTicker);
 }
 
 // ═══════════════════════════════════════════════════════
@@ -11544,6 +11770,7 @@ function navigateToAnalyzer(ticker, strategy) {
     document.getElementById('panel-dashboard').classList.add('active');
   }
   renderTickerStrip();
+  scheduleMiniRankingsRefresh();
 })();
 
 </script>
