@@ -737,17 +737,40 @@ export async function handleWebhook(req, env, opts = {}) {
 // Cloudflare Workers keep isolates alive for seconds to minutes between
 // requests, so high-traffic periods get excellent cache hit rates.
 const CACHE_TTL_STOCK = 5 * 60 * 1000;   // 5 minutes for stock quotes/MR
-const CACHE_TTL_OPTIONS = 15 * 60 * 1000; // 15 minutes for options chains/expirations
+const CACHE_TTL_OPTIONS_MARKET = 5 * 60 * 1000; // option chains/expirations while US options trade (CT)
+const CACHE_TTL_OPTIONS_OFF = 15 * 60 * 1000; // off-hours: save MarketData quota
 const CACHE_TTL_CANDLES = 4 * 60 * 60 * 1000; // daily candles: SMA-200 + ATR, 1 credit
-const CACHE_TTL_EARNINGS = 12 * 60 * 60 * 1000;
+const CACHE_TTL_EARNINGS = 24 * 60 * 60 * 1000;
 const responseCache = new Map(); // key -> { data, contentType, status, expires }
 
-function ttlForUrl(proxyUrl) {
+// Mon–Fri 8:30 AM – 3:00 PM Central (same window the dashboard clock uses).
+export function isOptionsMarketHoursCT(now = new Date()) {
+  const offset = (() => {
+    const month = now.getUTCMonth() + 1;
+    return (month > 3 && month < 11) ? -5 : -6; // CDT : CST
+  })();
+  const ct = new Date(now.getTime() + offset * 3600000);
+  const dow = ct.getUTCDay();
+  if (dow === 0 || dow === 6) return false;
+  const mins = ct.getUTCHours() * 60 + ct.getUTCMinutes();
+  return mins >= 8 * 60 + 30 && mins < 15 * 60;
+}
+
+export function optionsDataCacheTtl(now = new Date()) {
+  return isOptionsMarketHoursCT(now) ? CACHE_TTL_OPTIONS_MARKET : CACHE_TTL_OPTIONS_OFF;
+}
+
+export function optionsChainCacheTtl(now = new Date()) {
+  return optionsDataCacheTtl(now);
+}
+
+function ttlForUrl(proxyUrl, now = new Date()) {
   let path = String(proxyUrl || '');
   try { path = new URL(proxyUrl).pathname; } catch { /* keep raw */ }
   if (path.includes('/stocks/candles/')) return CACHE_TTL_CANDLES;
   if (path.includes('/stocks/earnings') || path.endsWith('/earnings') || path.endsWith('/earnings_calendar')) return CACHE_TTL_EARNINGS;
-  if (path.includes('/options/')) return CACHE_TTL_OPTIONS;
+  if (path.includes('/options/chain/')) return optionsChainCacheTtl(now);
+  if (path.includes('/options/')) return optionsDataCacheTtl(now);
   return CACHE_TTL_STOCK;
 }
 const MAX_STALE = 24 * 60 * 60 * 1000; // serve stale-on-quota up to 24h old, then give up
@@ -917,16 +940,17 @@ export async function handleProxy(req, env) {
 
 // TwelveData API key — provided via env.TD_KEY (Cloudflare secret)
 
-// Hardcoded earnings dates — update periodically
-const EARNINGS = {
-  TSLA: '2026-04-22', NVDA: '2026-05-28', PLTR: '2026-05-05',
-  AAPL: '2026-04-30', MSFT: '2026-04-29', AMZN: '2026-04-30',
-  GOOG: '2026-04-29', META: '2026-04-23', AMD: '2026-04-29',
-  COIN: '2026-05-08', MSTR: '2026-07-30', SQ: '2026-05-01',
-  SNOW: '2026-05-28', SHOP: '2026-05-01', NET: '2026-05-01',
-  CRWD: '2026-06-03', DDOG: '2026-05-06', SOFI: '2026-04-28',
-  MRVL: '2026-05-28', ALAB: '2026-05-05', AVGO: '2026-06-04',
-  MU: '2026-06-24',
+// Hardcoded upcoming earnings — last resort when APIs fail (estimated unless noted).
+export const EARNINGS_FALLBACK = {
+  TSLA: { date: '2027-01-27', estimated: true },
+  NVDA: { date: '2027-02-24', estimated: true },
+  AMD: { date: '2027-02-02', estimated: true },
+  MRVL: { date: '2027-03-04', estimated: true },
+  PLTR: { date: '2027-02-01', estimated: true },
+  ALAB: { date: '2027-02-09', estimated: true },
+  AVGO: { date: '2027-03-03', estimated: false },
+  MU: { date: '2027-03-24', estimated: true },
+  GOOG: { date: '2027-02-03', estimated: true },
 };
 
 // Run an async fn over items with a bounded concurrency (keeps the dashboard
@@ -1042,9 +1066,24 @@ export function incomeDtePass(dte, _expiry) {
 
 // Expirations outside [minDTE, maxDTE] are ignored. A 3rd-Friday monthly that is
 // already inside the window is preferred; it does not widen the window.
+function pickExpiryByLiquidity(candidates, oiByExpiry) {
+  if (!candidates.length) return null;
+  if (!oiByExpiry || typeof oiByExpiry !== 'object') return candidates[0];
+  const scored = candidates.slice().sort((a, b) => {
+    const oa = Number(oiByExpiry[a]);
+    const ob = Number(oiByExpiry[b]);
+    const na = Number.isFinite(oa) ? oa : -1;
+    const nb = Number.isFinite(ob) ? ob : -1;
+    if (nb !== na) return nb - na;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  return scored[0];
+}
+
 export function findBestExpiry(expirations, minDTE, maxDTE, opts) {
   const list = Array.isArray(expirations) ? expirations : [];
   const now = opts && opts.now != null ? opts.now : undefined;
+  const oiByExpiry = opts && opts.oiByExpiry;
   const dteOf = (e) => dteFromStr(e, now);
   const inRange = (e, lo, hi) => {
     const d = dteOf(e);
@@ -1052,22 +1091,23 @@ export function findBestExpiry(expirations, minDTE, maxDTE, opts) {
   };
   const candidates = list.filter(e => inRange(e, minDTE, maxDTE));
   const monthly = candidates.filter(isMonthlyOpex);
-  if (monthly.length > 0) return monthly[0];
-  if (candidates.length > 0) return candidates[0];
+  if (monthly.length > 0) return pickExpiryByLiquidity(monthly, oiByExpiry);
+  if (candidates.length > 0) return pickExpiryByLiquidity(candidates, oiByExpiry);
   return null;
 }
 
 // true = earnings before expiry, false = confident next earnings is after expiry,
 // null = UNKNOWN (no date, or the stored date is already in the past → next one unknown).
-// null must NOT read as "clear" — the hardcoded table goes stale, so unknown means "verify".
-function earningsBeforeExpiry(ticker, expiryStr) {
-  const eDate = EARNINGS[ticker];
-  if (!eDate) return null;
-  const earningsDate = new Date(eDate);
-  const expiryDate = new Date(expiryStr);
-  const today = new Date();
-  if (!(earningsDate > today)) return null; // stored date is stale → next one unknown
-  return earningsDate < expiryDate;
+function earningsBeforeExpiry(ticker, expiryStr, todayStr) {
+  const row = EARNINGS_FALLBACK[String(ticker || '').toUpperCase()];
+  if (!row || !row.date) return null;
+  const eDate = row.date;
+  if (todayStr && eDate < todayStr) return null;
+  if (!todayStr) {
+    const today = ymdUTC(new Date());
+    if (eDate < today) return null;
+  }
+  return eDate < expiryStr;
 }
 
 // Letter cutoffs match the dashboard: A≥85 B≥70 C≥55 D≥40.
@@ -1333,6 +1373,70 @@ function countTrue(flags) {
 // Wide bid-ask (>15% of mid) or thin open interest (<100). Same guard CSP and covered calls use.
 export const LIQ_WIDE_SPREAD_PCT = 15;
 export const LIQ_THIN_OI = 100;
+export const LIQ_THIN_EXPIRY_TOTAL = 500;
+
+export function chainTotalOpenInterest(chain) {
+  if (!chain || !Array.isArray(chain.openInterest) || !chain.openInterest.length) return null;
+  let sum = 0;
+  let any = false;
+  for (const v of chain.openInterest) {
+    if (v == null || isNaN(Number(v))) continue;
+    any = true;
+    sum += Number(v);
+  }
+  return any ? sum : null;
+}
+
+export function liquidityBlocksIdealEntry({ strikeOi, expiryTotalOi, wideSpread }) {
+  const thinStrike = strikeOi != null && Number(strikeOi) < LIQ_THIN_OI;
+  const thinExpiry = expiryTotalOi != null && Number(expiryTotalOi) < LIQ_THIN_EXPIRY_TOTAL;
+  return !!(wideSpread || thinStrike || thinExpiry);
+}
+
+export function suggestMoreLiquidExpiry({
+  currentExpiry, currentTotalOi, expirations, oiByExpiry, minDTE, maxDTE, now,
+}) {
+  if (!currentExpiry || !oiByExpiry || typeof oiByExpiry !== 'object') return null;
+  const cur = Number(currentTotalOi);
+  const curOi = Number.isFinite(cur) ? cur : 0;
+  const dteOf = (e) => dteFromStr(e, now);
+  const inWindow = (e) => {
+    const d = dteOf(e);
+    return d !== null && d >= minDTE && d <= maxDTE;
+  };
+  let best = null;
+  for (const exp of (expirations || [])) {
+    if (exp === currentExpiry || !inWindow(exp)) continue;
+    const oi = Number(oiByExpiry[exp]);
+    if (!Number.isFinite(oi) || oi <= curOi) continue;
+    const qualifies = (curOi < LIQ_THIN_OI && oi >= 500) || (curOi > 0 && oi >= curOi * 5) || (curOi === 0 && oi >= 500);
+    if (!qualifies) continue;
+    if (!best || oi > best.totalOi) best = { expiry: exp, totalOi: oi };
+  }
+  return best;
+}
+
+export function noteLiquidExpiryOutsideWindow({
+  currentTotalOi, expirations, oiByExpiry, minDTE, maxDTE, now,
+}) {
+  if (!oiByExpiry || typeof oiByExpiry !== 'object') return null;
+  const cur = Number(currentTotalOi);
+  const curOi = Number.isFinite(cur) ? cur : 0;
+  const dteOf = (e) => dteFromStr(e, now);
+  let best = null;
+  for (const exp of (expirations || [])) {
+    const d = dteOf(exp);
+    if (d == null || (d >= minDTE && d <= maxDTE)) continue;
+    const oi = Number(oiByExpiry[exp]);
+    if (!Number.isFinite(oi)) continue;
+    if (curOi < LIQ_THIN_OI && oi >= 500) { /* ok */ }
+    else if (curOi > 0 && oi < curOi * 5) continue;
+    else if (curOi === 0 && oi < 500) continue;
+    if (!best || oi > best.totalOi) best = { expiry: exp, totalOi: oi, dte: d };
+  }
+  return best;
+}
+
 export function legLiquidity(bid, ask, mid, oi) {
   const spreadPct = (bid != null && ask != null && mid != null && mid > 0)
     ? ((ask - bid) / mid * 100) : null;
@@ -2025,9 +2129,9 @@ function tdEarningsEntries(data) {
 }
 
 export function hardcodedEarningsDate(ticker, todayStr) {
-  const e = EARNINGS[String(ticker || '').toUpperCase()];
-  if (!e || e < todayStr) return null;
-  return e;
+  const row = EARNINGS_FALLBACK[String(ticker || '').toUpperCase()];
+  if (!row || !row.date || row.date < todayStr) return null;
+  return row;
 }
 
 export async function resolveEarningsDate(ticker, env, opts = {}) {
@@ -2078,7 +2182,7 @@ export async function resolveEarningsDate(ticker, env, opts = {}) {
   }
 
   const hard = hardcodedEarningsDate(symbol, todayStr);
-  if (hard) return { date: hard, source: 'hardcoded', estimated: false };
+  if (hard) return { date: hard.date, source: 'hardcoded', estimated: !!hard.estimated };
   return { date: null, source: 'none', estimated: false };
 }
 
