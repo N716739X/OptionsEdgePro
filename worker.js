@@ -852,7 +852,7 @@ function classifyMdPath(raw) {
   if (opt) return '/v1/options/' + opt[1] + '/' + opt[2].toUpperCase() + '/';
   const quote = raw.match(/^stocks\/quotes\/([A-Za-z0-9.\-]{1,15})\/?$/);
   if (quote) return '/v1/stocks/quotes/' + quote[1].toUpperCase() + '/';
-  const candle = raw.match(/^stocks\/candles\/(D|W|M|H|1D|1W|1M)\/([A-Za-z0-9.\-]{1,15})\/?$/);
+  const candle = raw.match(/^stocks\/candles\/(D|W|M|H|1D|1W|1M|1H|4H|\d+H)\/([A-Za-z0-9.\-]{1,15})\/?$/);
   if (candle) return '/v1/stocks/candles/' + candle[1] + '/' + candle[2].toUpperCase() + '/';
   const earn = raw.match(/^stocks\/earnings\/([A-Za-z0-9.\-]{1,15})\/?$/);
   if (earn) return '/v1/stocks/earnings/' + earn[1].toUpperCase() + '/';
@@ -1188,6 +1188,11 @@ import {
   mrBarCloseMsFromKey,
   isMrStale,
 } from './mr-4h-schedule.mjs';
+import {
+  emaFromCloses,
+  loadFourHourExtendedCandles,
+  resolveLauraLevels,
+} from './support-resistance.mjs';
 export {
   MR_4H_CLOSES_ET,
   MR_STALE_MS,
@@ -2801,8 +2806,10 @@ export function indicatorsFromCandles(raw) {
     atrSeries = wilderAtrSeries(h, l, c, 14).slice(-30);
   }
   const swings = (h.length === c.length && l.length === c.length) ? swingLevels(h, l, 60) : swingLevels([], [], 60);
+  const ema50 = c.length >= 50 ? emaFromCloses(c, 50) : NaN;
+  const ema100 = c.length >= 100 ? emaFromCloses(c, 100) : NaN;
   return {
-    sma200, atrSeries,
+    sma200, atrSeries, ema50, ema100, closes: c.slice(),
     support: swings.support, resistance: swings.resistance,
     supportKind: swings.supportKind, resistanceKind: swings.resistanceKind,
     highs: h.length === c.length && l.length === c.length ? h : [],
@@ -2818,7 +2825,8 @@ export async function loadCandleIndicators(ticker, env, opts = {}) {
       const raw = await getJson('https://api.marketdata.app/v1/stocks/candles/D/' + symbol + '/?countback=260&token=' + env.MD_TOKEN);
       const ind = indicatorsFromCandles(raw);
       if (ind) return {
-        sma200: ind.sma200, atrSeries: ind.atrSeries, source: 'marketdata',
+        sma200: ind.sma200, atrSeries: ind.atrSeries, ema50: ind.ema50, ema100: ind.ema100,
+        closes: ind.closes, source: 'marketdata',
         support: ind.support, resistance: ind.resistance,
         supportKind: ind.supportKind, resistanceKind: ind.resistanceKind,
         highs: ind.highs, lows: ind.lows,
@@ -3433,9 +3441,10 @@ export async function scoreTicker(ticker, env, mrRecord) {
     stale: mrStaleFlag,
     pendingNote: mrStaleFlag ? formatMrPendingCt(scoreNow) : null,
   };
-  const [quote, candles] = await Promise.all([
+  const [quote, candles, fourHour] = await Promise.all([
     loadQuote(ticker, env, { getJson: cachedFetch }),
     loadCandleIndicators(ticker, env, { getJson: cachedFetch }),
+    loadFourHourExtendedCandles(ticker, cachedFetch, env).catch(() => null),
   ]);
   dataSources.quote = quote.source;
   dataSources.candles = candles.source;
@@ -3447,17 +3456,48 @@ export async function scoreTicker(ticker, env, mrRecord) {
   const week52L = quote.week52L;
   const sma200 = candles.sma200;
   const atrSeries = candles.atrSeries || [];
-  let support = candles.support != null ? candles.support : null;
-  let resistance = candles.resistance != null ? candles.resistance : null;
-  let supportKind = candles.supportKind || null;
-  let resistanceKind = candles.resistanceKind || null;
-  if (candles.highs && candles.highs.length && candles.lows && candles.lows.length && Number.isFinite(price)) {
-    const adj = swingLevels(candles.highs, candles.lows, 60, { price, week52H, week52L });
-    support = adj.support;
-    supportKind = adj.supportKind;
-    const ccResFixed = ccFixedResistance(candles.highs, candles.lows, sma200, price);
-    resistance = ccResFixed.resistance != null ? ccResFixed.resistance : adj.resistance;
-    resistanceKind = ccResFixed.resistanceKind || adj.resistanceKind;
+  let support = null;
+  let resistance = null;
+  let supportKind = null;
+  let resistanceKind = null;
+  let support2 = null;
+  let resistance2 = null;
+  let support2Kind = null;
+  let resistance2Kind = null;
+  let supportStrong = false;
+  let resistanceStrong = false;
+  let support2Strong = false;
+  let resistance2Strong = false;
+  let srSource = 'none';
+  if (Number.isFinite(price)) {
+    const lvl = resolveLauraLevels({
+      price,
+      fourHour,
+      sma200,
+      ema50: candles.ema50,
+      ema100: candles.ema100,
+      week52H,
+      week52L,
+      dailyHighs: candles.highs,
+      dailyLows: candles.lows,
+      swingLevelsFn: swingLevels,
+      ccFixedResistanceFn: ccFixedResistance,
+    });
+    support = lvl.support;
+    resistance = lvl.resistance;
+    supportKind = lvl.supportKind;
+    resistanceKind = lvl.resistanceKind;
+    support2 = lvl.support2;
+    resistance2 = lvl.resistance2;
+    support2Kind = lvl.support2Kind;
+    resistance2Kind = lvl.resistance2Kind;
+    supportStrong = !!lvl.supportStrong;
+    resistanceStrong = !!lvl.resistanceStrong;
+    support2Strong = !!lvl.support2Strong;
+    resistance2Strong = !!lvl.resistance2Strong;
+    srSource = lvl.source || lvl.fourHourVia || 'none';
+    if (fourHour && fourHour.via) dataSources.sr4h = fourHour.via;
+    dataSources.supportResistance = srSource;
   }
 
   // Phase 2: expirations. ATR already came off the daily candles.
@@ -3716,6 +3756,9 @@ export async function scoreTicker(ticker, env, mrRecord) {
     ticker,
     price, change, changePct, week52H, week52L, meanRev, weeklyMeanRev, ethMr, sma200,
     support, resistance, supportKind, resistanceKind,
+    support2, resistance2, support2Kind, resistance2Kind,
+    supportStrong, resistanceStrong, support2Strong, resistance2Strong,
+    srSource,
     ivRank, ivRankSource, ivSamples, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
     atrSeries, chainScored, mslExpiry: leapsExpiry, synthExpiry: leapsExpiry, expirations: rawExpirations, dataSources,
     ccChainOk: ccLive,
