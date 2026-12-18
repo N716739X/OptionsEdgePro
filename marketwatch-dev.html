@@ -1933,7 +1933,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <ol>
     <li><strong>Dashboard signal.</strong> Scan the four columns. Every watchlist ticker is listed. Tap a card, or a ticker chip — it opens the strongest setup. Tickers, TV MR setup, theme, billing, and log out are in the settings menu at the top right. Refresh and A-grade alerts stay next to it. The clock and the open/closed pill on the left are status only.</li>
     <li><strong>Analyzer setup.</strong> Strikes and expiry are filled in. Use Grade Mine or Roll / Adjust when you already hold the legs.</li>
-    <li><strong>Live MR.</strong> A TradingView webhook or a manual reading scores the MR pill (2 points). <strong>ENTRY READY</strong> when the structure badge is Ideal and MR passes (−2 to buy, +2 to sell calls). <strong>WAIT FOR MR</strong> when the structure is Ideal but MR has not reached that line. With no reading the badge stays <strong>CONFIRM MR</strong>. The letter is capped at <strong>B</strong> until MR passes, so Ideal + B + WAIT FOR MR means the structure is ready and the entry is not. Ideal/Watch/Wait is the structure only. Cutoffs: A≥85, B≥70, C≥55, D≥40. Every pill is a Laura OG rule (2 points).</li>
+    <li><strong>Live MR.</strong> A TradingView webhook or a manual reading scores the MR pill (2 points). <strong>ENTRY READY</strong> when structure is strong, MR is fresh and passes (−2 to buy, +2 to sell calls), and covered-call entry gates (up day, strike OTM band) are clear. <strong>WAIT FOR MR</strong> when structure is strong but timing or freshness is not there yet. With no reading the badge stays <strong>CONFIRM MR</strong>. The <strong>Ideal</strong> structure badge matches that: grade <strong>A</strong> and <strong>ENTRY READY</strong> together — never Ideal beside WAIT FOR MR. Watch/Wait use structure pass rate when entry is not fully ready. Cutoffs: A≥85, B≥70, C≥55, D≥40. Every pill is a Laura OG rule (2 points).</li>
   </ol>
   <div class="qs-legend">Tap a label to read it: <strong>MR</strong> mean reversion · <strong>IVR</strong> IV rank · <strong>I/E</strong> intrinsic/extrinsic · <strong>DTE</strong> days to expiry · <strong>3×</strong> reward test (strike + 3× net debit) · <strong>PERFECTION</strong> covered-call bonus.</div>
 </div>
@@ -4644,9 +4644,20 @@ function mrCriterionPasses(mr, strategy, d) {
 function mslCapsFor(d) {
   return (d && d.msl3xFail === true) ? ['B'] : [];
 }
-// Letter grade, structure badge inputs, and the MR action all come from the same flags.
-// Ideal/Watch/Wait uses structure points only. The letter includes MR and is capped at B
-// until a passing reading exists. Recomputed on every render, so a manual MR save updates it.
+function mrActionLabelFront(snap) {
+  if (!snap || !snap.hasMr) return 'CONFIRM MR';
+  if (snap.structureStrong && snap.mrPass && !snap.mrStale && !snap.entryBlocked) return 'ENTRY READY';
+  if (snap.structureStrong && (!snap.mrPass || snap.mrStale || snap.entryBlocked)) return 'WAIT FOR MR';
+  return '';
+}
+function structureBadgeBandFront(snap, grade, action) {
+  var s = snap.structScore || 0, t = snap.structTotal || 0;
+  var pct = t > 0 ? s / t : 0;
+  if (grade === 'A' && action === 'ENTRY READY') return { cls: 'badge-ideal', txt: 'Ideal' };
+  if (pct >= 0.40) return { cls: 'badge-watch', txt: 'Watch' };
+  return { cls: 'badge-notready', txt: 'Wait' };
+}
+// Letter grade, structure badge, and MR action share one snapshot — Ideal only at grade A + ENTRY READY.
 function gradeSnapshot(d, strategy) {
   var empty = { score: 0, total: 0, grade: '', structScore: 0, structTotal: 0, mrPass: null, hasMr: false, structureStrong: false };
   if (!d) return empty;
@@ -4694,13 +4705,15 @@ function gradeSnapshot(d, strategy) {
   if (strategy === 'synth' && d.synthChainIncomplete && !d.synthChainStale) show = false;
   if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale) show = false;
   if (strategy === 'synth' && d.phase < 3 && !d.synthChainStale) show = false;
-  return {
+  var snapCore = {
     score: g.score, total: g.total, grade: show ? g.grade : '',
     structScore: g.structScore, structTotal: g.structTotal, structPct: structPct,
     mrPass: mrPass, hasMr: mr != null, structureStrong: structureStrong,
     mrStale: mrStale, mrPendingNote: mrStale && mrRec ? (mrRec.pendingNote || formatMrPendingCtFront(Date.now())) : null,
     entryBlocked: entryBlocked
   };
+  snapCore.action = mrActionLabelFront(snapCore);
+  return snapCore;
 }
 function mslLetterGrade(d, phase) {
   void phase;
@@ -4862,7 +4875,7 @@ function buildSkeletonRow(ticker) {
 
 // Plain-English tooltips for the dashboard mini-box abbreviations (Laura's framing)
 var GLOSSARY = {
-  'MR':    'Laura OG rule (2 points) and the A-grade gate. IA-Mean-Reversion [3.6] from your TradingView alert or a manual reading. Buy triggers at −2 (CSP, synthetic long, MSL); sell-call at +2. Unset or failing caps the letter at B. The Ideal/Watch/Wait badge ignores MR. On a cash-secured put, buy divergence and confluence are chart notes, not scored.',
+  'MR':    'Laura OG rule (2 points) and the A-grade gate. IA-Mean-Reversion [3.6] from your TradingView alert or a manual reading. Buy triggers at −2 (CSP, synthetic long, MSL); sell-call at +2. Unset, stale, or failing caps the letter at B and blocks Ideal. Ideal only appears with ENTRY READY. On a cash-secured put, buy divergence and confluence are chart notes, not scored.',
   'BE':    'Laura OG rule (2 points): breakeven (strike − premium) at or below support or the daily 200 SMA.',
   'RES':   'Laura OG rule (2 points): the call strike is within 3% of resistance or above it. The daily 200 SMA at or above the strike is an unscored perfection flag.',
   'EARN':  'Laura OG rule (2 points): the option expires before earnings.',
@@ -4876,7 +4889,7 @@ var GLOSSARY = {
   '3X':    'Laura OG rule (2 points): the stock must be able to reach the call strike + 3 × net debit (example: a 240 call with a $75 debit needs 465). Above the 52-week high fails the pill and caps the letter at B.',
   'IVR':   'IV Rank — where today\'s implied volatility sits in its own 52-week high/low (Barchart seed, or the app\'s own history once that is long enough). Low IV is the better time to buy LEAPS. "est" means this ticker has no seed yet. Not a scored pill.',
   'PERFECTION': 'Bonus: the daily 200-day average is at or above your strike. Laura calls this perfection. Does not change the score.',
-  'IDEAL': 'Structure badge (Ideal): scored criteria are at least 70% pass without counting MR. Watch is 40–69%; Wait is below 40%.',
+  'IDEAL': 'Structure badge (Ideal): letter grade A with ENTRY READY — every scored pill passes, MR is fresh (not a prior 4H candle), and no entry gate is active (covered-call up day, strike too close, stale MR, etc.). Watch is structure 40%+ without full entry readiness; Wait is below 40%.',
   'WAIT FOR MR': 'Structure is Ideal but live MR has not reached the entry line (+2 to sell calls, −2 to buy). The letter stays capped at B until MR passes.',
   'ENTRY READY': 'Structure is Ideal and live MR has passed the entry line. The setup and the timing line up for Laura\'s entry rules.'
 };
@@ -4947,20 +4960,14 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
   var _mslHasWidth = (d.msl_c10 === true || d.msl_c10 === false);
   var _mslHasBe = (d.msl_c11 === true || d.msl_c11 === false);
 
-  var mrTag = '';
-  var mrBadgeCls = 'badge-mr';
-  if (!hasLiveMr) { mrTag = 'CONFIRM MR'; mrBadgeCls = 'badge-mr'; }
-  else if (structureStrong && mrPass && !snap.mrStale && !snap.entryBlocked) { mrTag = 'ENTRY READY'; mrBadgeCls = 'badge-entry'; }
-  else if (structureStrong && (!mrPass || snap.mrStale || snap.entryBlocked)) { mrTag = 'WAIT FOR MR'; mrBadgeCls = 'badge-waitmr'; }
+  var mrTag = snap.action || '';
+  var mrBadgeCls = mrTag === 'ENTRY READY' ? 'badge-entry' : mrTag === 'WAIT FOR MR' ? 'badge-waitmr' : 'badge-mr';
 
   var mr      = strategy === 'msl' ? (d.mslMR != null ? d.mslMR : d.meanRev) :
                 (strategy === 'synth') ? (d.weeklyMeanRev != null ? d.weeklyMeanRev : d.meanRev) : d.meanRev;
   var mrHtml  = mrFooterHtml(ticker, mr);
 
-  // Badge reflects structure (Ideal / Watch / Wait). The letter reflects the MR gate.
-  // Ideal next to B and WAIT FOR MR means the setup is ready and the entry is not.
   var badgeCls, badgeTxt, badgeStale = false, badgeScore = true, badgeMr = true;
-  var pctScore = snap.structPct || 0;
   var scoreLbl = fmtPts(score) + '/' + fmtPts(totalCriteria);
   if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale && d.phase3Failed) {
     badgeCls = 'badge-notready'; badgeTxt = 'No chain data'; badgeScore = false; badgeMr = false;
@@ -4968,12 +4975,9 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade) {
     badgeCls = 'badge-watch'; badgeTxt = 'Scoring…'; badgeScore = false; badgeMr = false;
   } else if (strategy === 'synth' && d.synthChainIncomplete && !d.synthChainStale) {
     badgeCls = 'badge-notready'; badgeTxt = 'No chain data'; badgeScore = false; badgeMr = false;
-  } else if (pctScore >= 0.70) {
-    badgeCls = 'badge-ideal'; badgeTxt = 'Ideal';
-  } else if (pctScore >= 0.40) {
-    badgeCls = 'badge-watch'; badgeTxt = 'Watch';
   } else {
-    badgeCls = 'badge-notready'; badgeTxt = 'Wait';
+    var band = structureBadgeBandFront(snap, grade, mrTag);
+    badgeCls = band.cls; badgeTxt = band.txt;
   }
   if (strategy === 'synth' && d.synthChainStale) badgeStale = true;
   if (strategy === 'msl' && d.mslChainStale) badgeStale = true;

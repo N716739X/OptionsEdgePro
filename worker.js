@@ -1120,14 +1120,31 @@ export function scoreToGrade(score, total) {
   return 'F';
 }
 
-function badgeInfo(score, total, isScored) {
-  const pct = total > 0 ? (score / total) * 100 : 0;
-  // Structure badge bands match the dashboard Ideal (≥70) / Watch (≥40) / Wait.
-  // isScored is retained for callers. The letter grade is separate and MR-gated.
-  void isScored;
-  if (pct >= 70) return { cls: 'badge-ideal', txt: 'IDEAL \u00b7 ' + score + '/' + total };
-  if (pct >= 40) return { cls: 'badge-watch', txt: 'WATCH \u00b7 ' + score + '/' + total };
-  return { cls: 'badge-notready', txt: 'WAIT \u00b7 ' + score + '/' + total };
+// MR pill label — keep in sync with the dashboard gradeSnapshot / buildColCard logic.
+export function mrActionLabel({
+  structureStrong, mrPass, hasMr, mrStale, entryBlocked,
+}) {
+  if (!hasMr) return 'CONFIRM MR';
+  const blocked = !!entryBlocked;
+  if (structureStrong && mrPass && !mrStale && !blocked) return 'ENTRY READY';
+  if (structureStrong && (mrStale || !mrPass || blocked)) return 'WAIT FOR MR';
+  return null;
+}
+
+// Ideal only when the letter is A and timing/entry gates say ENTRY READY (never structure-only).
+export function structureBadgeBand({
+  structScore, structTotal, grade, action, score, total,
+}) {
+  const s = Math.max(0, Number(structScore) || 0);
+  const t = Math.max(0, Number(structTotal) || 0);
+  const pct = t > 0 ? s / t : 0;
+  const foldedScore = score != null ? score : s;
+  const foldedTotal = total != null ? total : t;
+  if (grade === 'A' && action === 'ENTRY READY') {
+    return { cls: 'badge-ideal', txt: 'IDEAL \u00b7 ' + foldedScore + '/' + foldedTotal };
+  }
+  if (pct >= 0.40) return { cls: 'badge-watch', txt: 'WATCH \u00b7 ' + s + '/' + t };
+  return { cls: 'badge-notready', txt: 'WAIT \u00b7 ' + s + '/' + t };
 }
 
 // Every scored pill is one Laura OG rule (2 points). App quality checks are not
@@ -1594,10 +1611,13 @@ export function liveMrScore({
   ];
   const graded = gradeFromParts(parts, mrPass, []);
   const blocked = !!(entryBlocked && (entryBlocked.upDayFail || entryBlocked.strikeTooClose));
-  let action = null;
-  if (n == null) action = 'CONFIRM MR';
-  else if (structureStrong && mrPass && !stale && !blocked) action = 'ENTRY READY';
-  else if (structureStrong && (stale || !mrPass || blocked)) action = 'WAIT FOR MR';
+  const action = mrActionLabel({
+    structureStrong,
+    mrPass,
+    hasMr: n != null,
+    mrStale: stale,
+    entryBlocked: blocked,
+  });
   return {
     score: graded.score,
     total: graded.total,
@@ -3165,10 +3185,26 @@ export async function scoreTicker(ticker, env, mrRecord) {
   // Structure badge stays Ideal/Watch/Wait (MR excluded). `action` is the MR pill:
   // ENTRY READY, WAIT FOR MR, or CONFIRM MR when no webhook/manual reading exists yet.
   // The letter grade includes MR and is capped at B until MR passes.
-  const putBadge = badgeInfo(putStruct.score, putStruct.total, true);
-  const ccBadge = badgeInfo(ccStruct.score, ccStruct.total, true);
-  const synthBadge = badgeInfo(synthStruct.score, synthStruct.total, false);
-  const mslBadge = badgeInfo(mslStruct.score, mslStruct.total, false);
+  const putBadge = structureBadgeBand({
+    structScore: putStruct.score, structTotal: putStruct.total,
+    grade: putGraded.grade, action: putFold.action,
+    score: putGraded.score, total: putGraded.total,
+  });
+  const ccBadge = structureBadgeBand({
+    structScore: ccStruct.score, structTotal: ccStruct.total,
+    grade: ccGraded.grade, action: ccFold.action,
+    score: ccGraded.score, total: ccGraded.total,
+  });
+  const synthBadge = structureBadgeBand({
+    structScore: synthStruct.score, structTotal: synthStruct.total,
+    grade: synthGraded.grade, action: synthFold.action,
+    score: synthGraded.score, total: synthGraded.total,
+  });
+  const mslBadge = structureBadgeBand({
+    structScore: mslStruct.score, structTotal: mslStruct.total,
+    grade: mslGraded.grade, action: mslFold.action,
+    score: mslGraded.score, total: mslGraded.total,
+  });
 
   const ccLive = !!(callChain && Array.isArray(callChain.strike) && callChain.strike.length);
   const synthLive = !!synthCh.chainScored;
