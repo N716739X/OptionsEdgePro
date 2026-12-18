@@ -123,7 +123,8 @@ test('marketwatch-dev.html embeds YOUR TRADE helpers and Big Numbers renderer', 
   const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
   assert.match(dev, /YOUR_TRADE_TICKET_FRONT_START/);
   assert.match(dev, /function renderYourTradeBoxHtml/);
-  assert.match(dev, /renderYourTradeBoxHtml\(buildCcYourTradeText/);
+  assert.match(dev, /buildCcYourTradeText\(/);
+  assert.match(dev, /renderYourTradeBoxHtml\(ccTradeObj\)/);
   assert.match(dev, /yt-box/);
   assert.match(dev, /yt-tiles/);
   assert.doesNotMatch(dev, /class="your-trade-box/);
