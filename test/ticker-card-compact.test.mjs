@@ -14,7 +14,7 @@ test('strategy-tab watchlist uses responsive grid and compact card markup', () =
 
 test('compact cards merge Watch + WAIT FOR MR and fold score into grade badge', () => {
   const fn = dev.slice(dev.indexOf('function buildColCard'), dev.indexOf('// Sort by the same MR-aware letter'));
-  const mini = dev.slice(dev.indexOf('function buildMiniRankings'), dev.indexOf('function renderMiniRankings'));
+  const mini = dev.slice(dev.indexOf('function buildMiniRankings'), dev.indexOf('var _miniRankingsTimer'));
   assert.match(fn, /mergedWaitMr/);
   assert.match(fn, /gradeCombo/);
   assert.match(mini, /buildColCard\(t, d, strategy, undefined, false, true\)/);
@@ -23,11 +23,23 @@ test('compact cards merge Watch + WAIT FOR MR and fold score into grade badge', 
   assert.doesNotMatch(compact, /badge-score/);
 });
 
-test('mini rankings shows top 6 after byGradeSort, not full watchlist', () => {
-  const block = dev.slice(dev.indexOf('function buildMiniRankings'), dev.indexOf('function renderMiniRankings'));
+test('mini rankings shows top six after byGradeSort with loading placeholders', () => {
+  const section = dev.slice(dev.indexOf('var MINI_RANKINGS_SLOTS = 6'), dev.indexOf('var _miniRankingsTimer'));
+  const block = section.slice(section.indexOf('function buildMiniRankings'));
   assert.match(block, /Watchlist ·/);
-  assert.match(block, /sorted\.slice\(0,\s*6\)/);
+  assert.match(section, /var MINI_RANKINGS_SLOTS = 6/);
+  assert.match(block, /sorted\.slice\(0, slots\)/);
+  assert.match(section, /function buildMiniLoadingCard/);
+  assert.match(block, /buildMiniLoadingCard\(pending\[pi\]\)/);
+  assert.match(dev, /function scheduleMiniRankingsRefresh/);
   assert.doesNotMatch(block, /sorted\.map\(function\(t\)/);
+});
+
+test('mini rankings refresh when card data and dashboard scores update', () => {
+  assert.match(dev, /function updateCard\(ticker\)[\s\S]*?scheduleMiniRankingsRefresh\(\)/);
+  const refresh = dev.slice(dev.indexOf('function refreshDashboard'), dev.indexOf('// Initial load'));
+  assert.match(refresh, /scheduleMiniRankingsRefresh\(\)/);
+  assert.match(dev, /RESTORE LAST TAB ON LOAD[\s\S]*scheduleMiniRankingsRefresh\(\)/);
 });
 
 test('index.html stays byte-identical to marketwatch-dev.html', () => {

@@ -1518,6 +1518,11 @@ input[type=number] { -moz-appearance: textfield; appearance: textfield; }
   margin-top: 4px;
   line-height: 1.3;
 }
+.mini-rankings-cards .col-card.mini-rank-loading {
+  opacity: 0.45;
+  pointer-events: none;
+  cursor: default;
+}
 
 /* ── Auth overlay ── */
 #auth-overlay {
@@ -3095,7 +3100,7 @@ document.querySelectorAll('.tab').forEach(function(tab) {
     // Render mini rankings when switching to an analyzer tab
     var tid = tab.dataset.tab;
     if (tid === 'put' || tid === 'cc' || tid === 'synth' || tid === 'msl') {
-      renderMiniRankings(tid, null);
+      scheduleMiniRankingsRefresh();
     }
     if (tid === 'msl-adjust') { renderMslPositions(); checkMslRollStatus(false); } // show saved MSLs + refresh flags if stale
     if (tid === 'collar') { renderCollarPositions(); checkCollarStatus(false); } // show tracked collars + refresh flags if stale
@@ -3509,6 +3514,7 @@ function applyLocalMr(ticker, rec) {
     d.put_c2 = n <= -2; d.cc_c2 = n >= 2; d.synth_c1 = n <= -2; d.msl_c1 = n <= -2;
   }
   try { renderColumns(); } catch (e) {}
+  scheduleMiniRankingsRefresh();
 }
 async function saveManualMr(ticker) {
   var input = document.getElementById('mr-input-' + ticker);
@@ -6793,13 +6799,6 @@ function renderColumns() {
   // Trigger full phase 3 analysis once all tickers are loaded
   triggerPhase3();
 
-  // Refresh mini rankings for ALL analyzer tabs (panels are hidden but DOM exists)
-  ['put', 'cc', 'synth', 'msl'].forEach(function(tid) {
-    var activeInput = document.getElementById(tid + '-ticker');
-    var activeTicker = activeInput ? (activeInput.value || null) : null;
-    renderMiniRankings(tid, activeTicker);
-  });
-
   checkGradeAlerts();
 }
 
@@ -7138,7 +7137,7 @@ async function runSynthPhase3(ticker) {
       d.synthChainIncomplete = true;
     }
     renderColumns();
-    renderMiniRankings('synth');
+    scheduleMiniRankingsRefresh();
   } catch(e) { /* silently skip */ }
 }
 
@@ -7270,7 +7269,7 @@ async function runMslPhase3(ticker) {
     snapshotMsl(d); // remember a good client MSL score for carry-forward
     console.log('[MSLp3]', ticker, 'DONE weighted=', d.mslWeighted, 't1Pass=', d.mslT1Pass);
     renderColumns();
-    renderMiniRankings('msl');
+    scheduleMiniRankingsRefresh();
   } catch(e) { console.warn('[MSLp3]', ticker, 'threw:', e && e.message); }
 }
 
@@ -7315,7 +7314,7 @@ function _runPhase3Pass(list, round) {
         restoreStaleSynth(cardData[t]); // carry a good Synth score forward too (marked stale)
         if (!restoreStaleMsl(cardData[t])) cardData[t].phase3Failed = true;
       });
-      renderColumns(); renderMiniRankings('msl'); renderMiniRankings('synth');
+      renderColumns(); scheduleMiniRankingsRefresh();
     }
   }
   function next() {
@@ -7478,7 +7477,7 @@ function autoSeedIvRank() {
           if (d) {
             if (res.ivSamples != null) d.ivSamples = res.ivSamples;
             if (res.ivRankSource === 'true' && res.ivRank != null) { d.ivRank = res.ivRank; d.ivRankSource = 'true'; d.synth_c2 = res.ivRank <= 50; }
-            renderColumns(); renderMiniRankings('synth');
+            renderColumns(); scheduleMiniRankingsRefresh();
           }
         }
       })
@@ -7511,11 +7510,17 @@ function refreshDashboard(forceRefresh) {
     // Update tier from server response
     if (data.tier) { _userTier = data.tier; applyTierUI(); }
     (data.scores || []).forEach(function(s) {
-      if (s.error) { console.warn(s.ticker + ':', s.error); return; }
+      if (s.error) {
+        console.warn(s.ticker + ':', s.error);
+        cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 0, error: String(s.error).substring(0, 80) };
+        return;
+      }
       applyServerScores(s);
     });
+    renderColumns();
     // Trigger phase 3 for top LEAPS/Synth tickers
     triggerPhase3();
+    scheduleMiniRankingsRefresh();
   })
   .catch(function(err) { console.error('Scores fetch failed:', err); });
 }
@@ -10492,6 +10497,7 @@ function updateCard(ticker) {
   // In 4-column layout, just re-render all columns (fast enough with 14 tickers)
   renderColumns();
   renderTickerStrip();
+  scheduleMiniRankingsRefresh();
 }
 
 // Re-render strip when dashboard refreshes
@@ -10557,26 +10563,51 @@ updateAlertBtn();
 // ═══════════════════════════════════════════════════════
 
 // ═══════════════════════════════════════════════════════
-// MINI RANKINGS — Top 6 under each analyzer
+// MINI RANKINGS — Top 6 watchlist picks under each analyzer
 // ═══════════════════════════════════════════════════════
+var MINI_RANKINGS_SLOTS = 6;
+
+function resolveMiniActiveTicker(strategy, activeTicker) {
+  if (activeTicker) return activeTicker;
+  var inp = document.getElementById(strategy + '-ticker');
+  if (!inp || !inp.value) return null;
+  return inp.value.trim().toUpperCase() || null;
+}
+
+function miniRankingReady(t) {
+  var d = cardData[t];
+  return d && !d.loading && d.phase >= 1;
+}
+
+function miniRankingPending(t) {
+  var d = cardData[t];
+  return !d || !!d.loading || (d.phase != null && d.phase < 1);
+}
+
+function buildMiniLoadingCard(ticker) {
+  return '<div class="col-card col-card-compact col-loading mini-rank-loading" role="status" aria-busy="true">' +
+    '<div class="card-header">' +
+      '<div><div class="card-ticker">' + ticker + '</div><div class="card-name">Loading…</div></div>' +
+      '<div class="grade-box grade-">—</div>' +
+    '</div>' +
+  '</div>';
+}
+
 function buildMiniRankings(strategy, activeTicker) {
   // strategy: 'put' | 'cc' | 'leaps' | 'synth'
+  activeTicker = resolveMiniActiveTicker(strategy, activeTicker);
 
-  // Get tickers with loaded data
-  var loaded = tickers.filter(function(t) {
-    return cardData[t] && !cardData[t].loading && cardData[t].phase >= 1;
-  });
+  var loaded = tickers.filter(miniRankingReady);
+  var pending = tickers.filter(miniRankingPending);
+  if (!loaded.length && !pending.length) return '';
 
-  if (loaded.length === 0) return ''; // data not ready yet
-
-  // Sort with the SAME shared helpers as the dashboard columns (structure-only, MR never a key)
+  var slots = Math.min(MINI_RANKINGS_SLOTS, tickers.length);
   var sorted = loaded.slice();
   sorted.sort(byGradeSort(strategy));
+  var topLoaded = sorted.slice(0, slots);
 
-  var top6 = sorted.slice(0, 6);
-
-  // Top 6 after grade sort — compact watchlist cards; active ticker gets extra border if present
-  var cards = top6.map(function(t) {
+  // Top slots after grade sort — compact watchlist cards; active ticker gets extra border if present
+  var cards = topLoaded.map(function(t) {
     var d = cardData[t];
     var isActive = t === activeTicker;
     var cardHtml = buildColCard(t, d, strategy, undefined, false, true);
@@ -10584,21 +10615,38 @@ function buildMiniRankings(strategy, activeTicker) {
       cardHtml = cardHtml.replace('class="col-card col-card-compact', 'class="col-card col-card-compact mini-card-active');
     }
     return cardHtml;
-  }).join('');
+  });
+
+  if (cards.length < slots && pending.length) {
+    var need = Math.min(slots - cards.length, pending.length);
+    for (var pi = 0; pi < need; pi++) {
+      cards.push(buildMiniLoadingCard(pending[pi]));
+    }
+  }
 
   var stratLabel = { put: 'Cash-Secured Put', cc: 'Covered Call', synth: 'Synthetic Long', msl: 'MSL — Modified Synthetic Long' }[strategy];
 
   return '<div class="mini-rankings-header">' +
     '<span class="mini-rankings-title">Watchlist · ' + stratLabel + '</span>' +
   '</div>' +
-  '<div class="mini-rankings-cards">' + cards + '</div>';
+  '<div class="mini-rankings-cards">' + cards.join('') + '</div>';
+}
+
+var _miniRankingsTimer = null;
+function scheduleMiniRankingsRefresh() {
+  if (_miniRankingsTimer) clearTimeout(_miniRankingsTimer);
+  _miniRankingsTimer = setTimeout(function() {
+    _miniRankingsTimer = null;
+    ['put', 'cc', 'synth', 'msl'].forEach(function(tid) {
+      renderMiniRankings(tid);
+    });
+  }, 32);
 }
 
 function renderMiniRankings(strategy, activeTicker) {
   var el = document.getElementById('mini-rankings-' + strategy);
   if (!el) return;
-  var html = buildMiniRankings(strategy, activeTicker);
-  el.innerHTML = html;
+  el.innerHTML = buildMiniRankings(strategy, activeTicker);
 }
 
 // ═══════════════════════════════════════════════════════
@@ -11481,6 +11529,7 @@ function navigateToAnalyzer(ticker, strategy) {
     document.getElementById('panel-dashboard').classList.add('active');
   }
   renderTickerStrip();
+  scheduleMiniRankingsRefresh();
 })();
 
 </script>
