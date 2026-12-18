@@ -1127,23 +1127,66 @@ tbody td:first-child { text-align:left; }
 /* Notice */
 .notice { background:rgba(255,204,0,0.10);border:1px solid var(--yellow);border-radius:8px;padding:10px 14px;font-size:12px;color:var(--yellow);margin-bottom:14px; }
 .btc-note { font-size:11px;color:var(--text-muted);background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:7px 12px;margin-top:8px; }
-.your-trade-box {
+/* YOUR TRADE — Big Numbers layout */
+.yt-box {
   margin: 0 0 14px;
-  padding: 14px 16px;
-  border-radius: 10px;
-  border: 2px solid var(--accent);
-  background: linear-gradient(135deg, rgba(0, 212, 255, 0.08) 0%, rgba(0, 0, 0, 0.35) 100%);
-  box-shadow: 0 0 20px rgba(0, 212, 255, 0.12);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #0a0d1f 0%, #080918 100%);
+  padding: 16px 20px 16px;
+  border: 2px solid #01fafb;
+  box-shadow: 0 0 16px rgba(1, 250, 251, 0.12);
 }
-.your-trade-box.your-trade-ready { border-color: var(--green); box-shadow: 0 0 18px rgba(0, 230, 118, 0.15); }
-.your-trade-box.your-trade-wait { border-color: var(--yellow); box-shadow: 0 0 18px rgba(255, 193, 7, 0.12); }
-.your-trade-box.your-trade-skip { border-color: var(--red); box-shadow: 0 0 18px rgba(255, 82, 82, 0.12); }
-.your-trade-title { font-size: 11px; font-weight: 900; letter-spacing: 1.2px; color: var(--accent); text-transform: uppercase; margin-bottom: 6px; }
-.your-trade-verdict { font-size: 16px; font-weight: 800; color: var(--text); margin-bottom: 8px; }
-.your-trade-wait { font-size: 12px; color: var(--yellow); margin-bottom: 10px; line-height: 1.45; }
-.your-trade-order { font-size: 13px; line-height: 1.5; color: var(--text); margin-bottom: 8px; }
-.your-trade-note { font-size: 11.5px; color: var(--text-muted); margin-bottom: 8px; font-style: italic; line-height: 1.4; }
-.your-trade-exit { font-size: 12px; color: var(--text-muted); line-height: 1.45; }
+.yt-box.yt-wait { border-color: #ffcc00; box-shadow: 0 0 16px rgba(255, 204, 0, 0.22), inset 0 0 30px rgba(255, 204, 0, 0.03); }
+.yt-box.yt-ready { border-color: #1fe58a; box-shadow: 0 0 16px rgba(31, 229, 138, 0.22), inset 0 0 30px rgba(31, 229, 138, 0.03); }
+.yt-box.yt-skip { border-color: #ff6b8a; box-shadow: 0 0 16px rgba(255, 107, 138, 0.22), inset 0 0 30px rgba(255, 107, 138, 0.03); }
+.yt-lbl { font-size: 11.5px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: #01fafb; }
+.yt-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 10px 0 14px; }
+.yt-pill { display: inline-flex; align-items: center; gap: 7px; border-radius: 999px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; font-size: 16px; padding: 6px 16px; }
+.yt-pill-w { background: rgba(255, 204, 0, 0.14); border: 1.5px solid #ffcc00; color: #ffcc00; }
+.yt-pill-g { background: rgba(31, 229, 138, 0.14); border: 1.5px solid #1fe58a; color: #1fe58a; }
+.yt-pill-r { background: rgba(255, 107, 138, 0.14); border: 1.5px solid #ff6b8a; color: #ff6b8a; }
+.yt-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
+.yt-hsep { color: #7a5aa8; font-size: 26px; font-weight: 300; line-height: 1; }
+.yt-htext { font-size: clamp(20px, 4vw, 27px); font-weight: 800; letter-spacing: -0.01em; flex: 1 1 auto; min-width: 0; }
+.yt-box.yt-wait .yt-htext { color: #ffcc00; }
+.yt-box.yt-ready .yt-htext { color: #1fe58a; }
+.yt-box.yt-skip .yt-htext { color: #ff6b8a; }
+.yt-hsub { font-size: 12.5px; color: #a08cc8; margin-left: auto; flex: 1 1 100%; max-width: 100%; line-height: 1.35; }
+@media (min-width: 700px) {
+  .yt-hsub { flex: 0 1 auto; max-width: 46%; text-align: right; }
+}
+.yt-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+@media (max-width: 699px) {
+  .yt-tiles { grid-template-columns: repeat(2, 1fr); }
+}
+.yt-t { background: #120a26; border: 1px solid #3a1d66; border-radius: 10px; padding: 12px 16px; min-width: 0; }
+.yt-t-hi { border-color: rgba(31, 229, 138, 0.45); background: rgba(31, 229, 138, 0.06); }
+.yt-k { font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #a07fd6; margin-bottom: 6px; }
+.yt-big { font-size: clamp(22px, 3.5vw, 32px); font-weight: 800; color: #f4efff; line-height: 1.05; }
+.yt-big-legs { font-size: clamp(16px, 2.5vw, 22px); line-height: 1.25; }
+.yt-big-legs > div + div { margin-top: 4px; }
+.yt-u { font-size: 0.5em; font-weight: 600; color: #b9a6dd; vertical-align: baseline; }
+.yt-big-legs .yt-u { font-size: 0.85em; }
+.yt-cyan { color: #01fafb; }
+.yt-green { color: #1fe58a; }
+.yt-side { font-size: 0.55em; font-weight: 700; letter-spacing: 0.06em; color: #9664c9; margin-right: 2px; }
+.yt-ts { font-size: 12px; color: #a08cc8; margin-top: 6px; line-height: 1.3; }
+.yt-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 13px; }
+.yt-why { font-size: 13px; }
+.yt-why summary {
+  list-style: none; cursor: pointer; font-weight: 700; color: #01fafb;
+  border: 1px solid rgba(1, 250, 251, 0.4); border-radius: 999px; padding: 3px 12px; white-space: nowrap;
+}
+.yt-why summary::-webkit-details-marker { display: none; }
+.yt-why[open] summary { border-color: rgba(1, 250, 251, 0.7); }
+.yt-why-body { font-size: 12.5px; color: var(--text-muted); line-height: 1.45; margin-top: 8px; padding: 0 4px 4px; max-width: 100%; }
+.yt-why-body p { margin: 0 0 8px; }
+.yt-fnote { font-size: 12.5px; font-style: italic; flex: 1 1 200px; min-width: 0; line-height: 1.35; }
+.yt-muted { color: #9664c9; }
+.yt-exit { margin-left: auto; font-size: 13px; color: #7f9bf0; white-space: nowrap; flex-shrink: 0; }
+@media (max-width: 699px) {
+  .yt-exit { margin-left: 0; white-space: normal; width: 100%; }
+}
 
 /* Hide native number-input spinner arrows for a cleaner look */
 input[type=number]::-webkit-inner-spin-button,
@@ -4848,6 +4891,85 @@ function yourTradeVerdict({ grade, action, structPct }) {
   return { key: 'WAIT', line: "WAIT: don't place it yet" };
 }
 
+/** Short headline + muted subtext for the Big Numbers YOUR TRADE header row. */
+function yourTradeHeadline(opts) {
+  const verdictKey = opts.verdictKey;
+  if (verdictKey === 'READY') {
+    return { headline: 'place the trade', sub: '' };
+  }
+  if (verdictKey === 'SKIP') {
+    return { headline: "setup doesn't qualify", sub: 'structure below 40% pass rate' };
+  }
+  const strategy = opts.strategy;
+  const subParts = [];
+  let headline = 'hold for gates';
+
+  if (strategy === 'cc' && opts.upDayFail) {
+    headline = 'need an up day';
+    subParts.push("price above yesterday's close");
+  } else if (!opts.hasMr) {
+    headline = 'need MR reading';
+  } else if (opts.mrStale) {
+    headline = 'need fresh MR';
+    if (opts.mrPendingNote) {
+      subParts.push(String(opts.mrPendingNote).replace(/^MR pending — /, ''));
+    }
+  } else if (opts.mrPass === false && opts.mr != null) {
+    if (strategy === 'cc') headline = 'need MR +2';
+    else if (strategy === 'put' && opts.acq) headline = 'need MR −1';
+    else headline = 'need MR −2';
+    const now = strategy === 'cc' && opts.mr > 0 ? `+${opts.mr.toFixed(2)}` : opts.mr.toFixed(2);
+    subParts.push(`MR now ${now}`);
+  }
+
+  if (opts.grade && opts.grade !== 'A' && (Number(opts.structPct) || 0) >= 0.70) {
+    subParts.push(`Grade ${opts.grade}, needs A`);
+  }
+  if (headline === 'hold for gates' && opts.grade && opts.grade !== 'A' && (Number(opts.structPct) || 0) >= 0.70) {
+    headline = 'need grade A';
+  }
+
+  return { headline, sub: subParts.join(' · ') };
+}
+
+function expiryTileParts(isoDate, dte) {
+  const disp = expiryDisplayBroker(isoDate);
+  if (!disp) return { main: '—', unit: '', year: '' };
+  const dt = new Date(`${disp}T12:00:00`);
+  const dteNum = Number(dte);
+  const dteBit = Number.isFinite(dteNum) ? ` · ${dteNum} DTE` : '';
+  return {
+    main: `${BROKER_MONTHS[dt.getMonth()]} ${dt.getDate()}`,
+    unit: dteBit.trim(),
+    year: String(dt.getFullYear()),
+  };
+}
+
+function ticketMoneyCollect(n) {
+  const v = finiteLevel(n);
+  if (v == null) return '—';
+  return '$' + Math.round(v).toLocaleString('en-US');
+}
+
+function ccSubstitutionFootnote(scoredStrike, resolvedStrike, mode) {
+  const scored = finiteLevel(scoredStrike);
+  const resolved = finiteLevel(resolvedStrike);
+  if (scored == null || resolved == null) return '';
+  if (mode === 'min_otm_resistance_low') {
+    return `Uses ${ticketStrikeMoneyFront(resolved)} (nearest strike ≥ 2% OTM), not ${ticketStrikeMoneyFront(scored)} — resistance is under 2% above the price`;
+  }
+  return `Uses ${ticketStrikeMoneyFront(resolved)} (≥ 2% OTM), not ${ticketStrikeMoneyFront(scored)}`;
+}
+
+function exitBuybackShort(lo, hi) {
+  const loV = finiteLevel(lo);
+  const hiV = finiteLevel(hi);
+  if (loV != null && hiV != null) {
+    return `Exit: buy to close at ${ticketMoneyFront(loV)}–${ticketMoneyFront(hiV)} (keep 80–90%)`;
+  }
+  return 'Exit: buy to close at 80–90% profit';
+}
+
 function yourTradeWaitText(opts) {
   const verdictKey = opts.verdictKey;
   if (verdictKey === 'READY') return '';
@@ -4920,7 +5042,65 @@ function buildCcYourTradeText({
   const exit = (lo != null && hi != null)
     ? `Then: place a buy-to-close order at ${ticketMoneyFront(lo)}–${ticketMoneyFront(hi)} (keep 80–90% of the premium).`
     : 'Then: buy to close at 80–90% profit when you want your shares free for another trade.';
-  return { verdict, wait, order, exit, substitutionNote: resolved.substituted ? resolved.note : '' };
+  const waitOpts = {
+    verdictKey: verdict.key,
+    strategy: 'cc',
+    hasMr: snap.hasMr,
+    mrStale: snap.mrStale,
+    mrPass: snap.mrPass,
+    mr: snap.mr,
+    mrPendingNote: snap.mrPendingNote,
+    upDayFail: snap.upDayFail,
+    strikeTooClose: snap.strikeTooClose,
+    substitutionNote: resolved.note,
+    grade: snap.grade,
+    structPct: snap.structPct,
+  };
+  const { headline, sub: headlineSub } = yourTradeHeadline(waitOpts);
+  const expTile = expiryTileParts(expiry, dte);
+  let substitutionFootnote = '';
+  if (resolved.substituted) {
+    const sugg = ccStrikeTooCloseSuggestionFront({ strike: scoredStrike, price: spot, resistance, strikes });
+    substitutionFootnote = ccSubstitutionFootnote(scoredStrike, resolved.strike, sugg.mode);
+  }
+  const collectAmt = premium != null ? Math.round(premium * 100) : null;
+  return {
+    verdict,
+    headline,
+    headlineSub,
+    wait,
+    order,
+    exit,
+    exitShort: exitBuybackShort(lo, hi),
+    substitutionNote: resolved.substituted ? resolved.note : '',
+    substitutionFootnote,
+    tiles: [
+      {
+        key: 'Sell',
+        strike: ticketStrikeMoneyFront(resolved.strike),
+        leg: 'Call',
+        legCyan: true,
+        sub: `1 ${ticker} · 100 shares`,
+      },
+      {
+        key: 'Expiry',
+        dateMain: expTile.main,
+        dateUnit: expTile.unit,
+        sub: expTile.year,
+      },
+      {
+        key: 'Premium',
+        amount: ticketMoneyFront(premium),
+        sub: 'limit, mid price',
+      },
+      {
+        key: 'Collect',
+        amount: collectAmt != null ? ticketMoneyCollect(collectAmt) : '—',
+        sub: 'if filled at mid',
+        highlight: true,
+      },
+    ],
+  };
 }
 
 function buildCspYourTradeText({
@@ -4957,7 +5137,63 @@ function buildCspYourTradeText({
       ? `Then: buy to close at ${ticketMoneyFront(lo)}–${ticketMoneyFront(hi)} (keep 80–90% of the premium).`
       : 'Then: buy to close at 80–90% profit, or let it expire if the stock stays above your strike.';
   }
-  return { verdict, wait, order, exit, substitutionNote: '' };
+  const waitOpts = {
+    verdictKey: verdict.key,
+    strategy: 'put',
+    acq,
+    hasMr: snap.hasMr,
+    mrStale: snap.mrStale,
+    mrPass: snap.mrPass,
+    mr: snap.mr,
+    mrPendingNote: snap.mrPendingNote,
+    grade: snap.grade,
+    structPct: snap.structPct,
+  };
+  const { headline, sub: headlineSub } = yourTradeHeadline(waitOpts);
+  const expTile = expiryTileParts(expiry, dte);
+  const cashLabel = cashSecured != null
+    ? `1 ${ticker} · ${ticketMoneyCollect(cashSecured)} cash secured`
+    : `1 ${ticker}`;
+  const collectAmt = premium != null ? Math.round(premium * 100) : null;
+  return {
+    verdict,
+    headline,
+    headlineSub,
+    wait,
+    order,
+    exit,
+    exitShort: acq
+      ? 'Exit: wheel — assignment or keep credit'
+      : exitBuybackShort(buybackLo, buybackHi),
+    substitutionNote: '',
+    substitutionFootnote: '',
+    tiles: [
+      {
+        key: 'Sell',
+        strike: ticketStrikeMoneyFront(strike),
+        leg: 'Put',
+        legCyan: true,
+        sub: cashLabel,
+      },
+      {
+        key: 'Expiry',
+        dateMain: expTile.main,
+        dateUnit: expTile.unit,
+        sub: expTile.year,
+      },
+      {
+        key: 'Premium',
+        amount: ticketMoneyFront(premium),
+        sub: 'limit, mid price',
+      },
+      {
+        key: 'Collect',
+        amount: collectAmt != null ? ticketMoneyCollect(collectAmt) : '—',
+        sub: 'if filled at mid',
+        highlight: true,
+      },
+    ],
+  };
 }
 
 function buildSynthYourTradeText({
@@ -4989,7 +5225,60 @@ function buildSynthYourTradeText({
     structPct: snap.structPct,
   });
   const exit = 'Exit: close both legs together (buy back the put, sell the call) when your thesis is done or risk changes — this is a leveraged margin trade.';
-  return { verdict, wait, order, exit, substitutionNote: '' };
+  const waitOpts = {
+    verdictKey: verdict.key,
+    strategy: 'bull',
+    hasMr: snap.hasMr,
+    mrStale: snap.mrStale,
+    mrPass: snap.mrPass,
+    mr: snap.mr,
+    mrPendingNote: snap.mrPendingNote,
+    grade: snap.grade,
+    structPct: snap.structPct,
+  };
+  const { headline, sub: headlineSub } = yourTradeHeadline(waitOpts);
+  const expTile = expiryTileParts(expiry, dte);
+  const netDebit = netCost != null && netCost >= 0 ? netCost : null;
+  const netCredit = netCost != null && netCost < 0 ? Math.abs(netCost) : null;
+  const contractCost = netDebit != null ? Math.round(netDebit * 100) : null;
+  return {
+    verdict,
+    headline,
+    headlineSub,
+    wait,
+    order,
+    exit,
+    exitShort: 'Exit: close both legs together',
+    substitutionNote: '',
+    substitutionFootnote: '',
+    tiles: [
+      {
+        key: 'Legs',
+        multiline: [
+          { side: 'BUY', strike: ticketStrikeMoneyFront(strike), leg: 'Call' },
+          { side: 'SELL', strike: ticketStrikeMoneyFront(strike), leg: 'Put' },
+        ],
+        sub: `1 ${ticker} · 2 legs`,
+      },
+      {
+        key: 'Expiry',
+        dateMain: expTile.main,
+        dateUnit: expTile.unit,
+        sub: expTile.year,
+      },
+      {
+        key: netCredit != null ? 'Net Credit' : 'Net Debit',
+        amount: netCredit != null ? ticketMoneyFront(netCredit) : ticketMoneyFront(netDebit),
+        sub: 'per share, mid',
+      },
+      {
+        key: 'Cost',
+        amount: contractCost != null ? ticketMoneyCollect(contractCost) : '—',
+        sub: 'per contract',
+        highlight: netDebit != null,
+      },
+    ],
+  };
 }
 
 function buildMslYourTradeText({
@@ -5020,7 +5309,61 @@ function buildMslYourTradeText({
     structPct: snap.structPct,
   });
   const exit = 'Hold the LEAPS thesis; exit all three legs together if the story breaks or you roll down per Laura\'s MSL rules.';
-  return { verdict, wait, order, exit, substitutionNote: '' };
+  const waitOpts = {
+    verdictKey: verdict.key,
+    strategy: 'bull',
+    hasMr: snap.hasMr,
+    mrStale: snap.mrStale,
+    mrPass: snap.mrPass,
+    mr: snap.mr,
+    mrPendingNote: snap.mrPendingNote,
+    grade: snap.grade,
+    structPct: snap.structPct,
+  };
+  const { headline, sub: headlineSub } = yourTradeHeadline(waitOpts);
+  const expTile = expiryTileParts(expiry, dte);
+  const totalDebit = netDebit != null ? Math.round(netDebit * 100) : null;
+  return {
+    verdict,
+    headline,
+    headlineSub,
+    wait,
+    order,
+    exit,
+    exitShort: 'Exit: close all 3 legs together',
+    substitutionNote: '',
+    substitutionFootnote: '',
+    tiles: [
+      {
+        key: 'Legs',
+        multiline: [
+          { side: 'BUY', strike: ticketStrikeMoneyFront(callStrike), leg: 'Call' },
+          { side: 'SELL', strike: ticketStrikeMoneyFront(soldPutStrike), leg: 'Put' },
+          { side: 'BUY', strike: ticketStrikeMoneyFront(boughtPutStrike), leg: 'Put' },
+        ],
+        sub: `1 ${ticker} · 3 legs`,
+      },
+      {
+        key: 'Expiry',
+        dateMain: expTile.main,
+        dateUnit: expTile.unit,
+        sub: expTile.year,
+      },
+      {
+        key: 'Net Debit',
+        amount: ticketMoneyFront(netDebit),
+        sub: putSpreadCredit != null
+          ? `put spread credit ${ticketMoneyFront(putSpreadCredit)} · per share`
+          : 'per share, mid',
+      },
+      {
+        key: 'Total',
+        amount: totalDebit != null ? ticketMoneyCollect(totalDebit) : '—',
+        sub: 'net debit · 1 contract set',
+        highlight: totalDebit != null,
+      },
+    ],
+  };
 }
 
 
@@ -5043,16 +5386,57 @@ function analyzerTradeSnapFront(fold, mrCtx, strategy, extra) {
   snap.action = mrActionLabelFront(snap);
   return snap;
 }
+function yourTradeEscHtml(s) {
+  if (!s) return '';
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function renderYourTradeTileFront(t) {
+  var h = '<div class="yt-t' + (t.highlight ? ' yt-t-hi' : '') + '">';
+  h += '<div class="yt-k">' + yourTradeEscHtml(t.key) + '</div>';
+  if (t.multiline) {
+    h += '<div class="yt-big yt-big-legs">';
+    for (var i = 0; i < t.multiline.length; i++) {
+      var ln = t.multiline[i];
+      h += '<div><span class="yt-side">' + ln.side + '</span> <span class="yt-cyan">' + ln.strike + '</span> <span class="yt-u">' + ln.leg + '</span></div>';
+    }
+    h += '</div>';
+  } else if (t.strike) {
+    h += '<div class="yt-big"><span class="yt-cyan">' + t.strike + '</span> <span class="yt-u">' + t.leg + '</span></div>';
+  } else if (t.dateMain) {
+    h += '<div class="yt-big">' + t.dateMain + (t.dateUnit ? ' <span class="yt-u">' + t.dateUnit + '</span>' : '') + '</div>';
+  } else {
+    h += '<div class="yt-big' + (t.highlight ? ' yt-green' : '') + '">' + (t.amount || '—') + '</div>';
+  }
+  h += '<div class="yt-ts">' + yourTradeEscHtml(t.sub || '') + '</div></div>';
+  return h;
+}
 function renderYourTradeBoxHtml(trade) {
   if (!trade || !trade.order) return '';
-  var vCls = trade.verdict.key === 'READY' ? 'your-trade-ready' : (trade.verdict.key === 'SKIP' ? 'your-trade-skip' : 'your-trade-wait');
-  var h = '<div class="your-trade-box ' + vCls + '">' +
-    '<div class="your-trade-title">YOUR TRADE</div>' +
-    '<div class="your-trade-verdict">' + trade.verdict.line + '</div>';
-  if (trade.wait) h += '<div class="your-trade-wait">' + trade.wait + '</div>';
-  h += '<div class="your-trade-order"><strong>Order:</strong> ' + trade.order + '</div>';
-  if (trade.substitutionNote) h += '<div class="your-trade-note">' + trade.substitutionNote + '</div>';
-  h += '<div class="your-trade-exit"><strong>Exit:</strong> ' + trade.exit + '</div></div>';
+  var vk = trade.verdict.key;
+  var vCls = vk === 'READY' ? 'yt-ready' : (vk === 'SKIP' ? 'yt-skip' : 'yt-wait');
+  var pillCls = vk === 'READY' ? 'yt-pill-g' : (vk === 'SKIP' ? 'yt-pill-r' : 'yt-pill-w');
+  var pillLabel = vk === 'READY' ? 'Ready' : (vk === 'SKIP' ? 'Skip' : 'Wait');
+  var headline = trade.headline || 'place the trade';
+  var whyBody = '';
+  if (trade.wait) whyBody += '<p>' + trade.wait + '</p>';
+  whyBody += '<p><strong>Order:</strong> ' + trade.order + '</p>';
+  if (trade.substitutionNote) whyBody += '<p class="yt-muted">' + trade.substitutionNote + '</p>';
+  whyBody += '<p>' + trade.exit + '</p>';
+
+  var h = '<div class="yt-box ' + vCls + '">';
+  h += '<div class="yt-lbl">Your Trade</div>';
+  h += '<div class="yt-head"><span class="yt-pill ' + pillCls + '"><span class="yt-dot"></span>' + pillLabel + '</span>';
+  h += '<span class="yt-hsep">·</span><span class="yt-htext">' + yourTradeEscHtml(headline) + '</span>';
+  if (trade.headlineSub) h += '<span class="yt-hsub">' + yourTradeEscHtml(trade.headlineSub) + '</span>';
+  h += '</div><div class="yt-tiles">';
+  if (trade.tiles) {
+    for (var ti = 0; ti < trade.tiles.length; ti++) h += renderYourTradeTileFront(trade.tiles[ti]);
+  }
+  h += '</div><div class="yt-foot">';
+  h += '<details class="yt-why"><summary>Why? ▸</summary><div class="yt-why-body">' + whyBody + '</div></details>';
+  if (trade.substitutionFootnote) h += '<span class="yt-fnote yt-muted">' + trade.substitutionFootnote + '</span>';
+  h += '<span class="yt-exit">' + (trade.exitShort || trade.exit) + '</span>';
+  h += '</div></div>';
   return h;
 }
 /* YOUR_TRADE_TICKET_FRONT_END */

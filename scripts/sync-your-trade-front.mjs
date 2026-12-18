@@ -22,6 +22,7 @@ chunk = chunk.replace(/\bccStrikeTooCloseSuggestion\(/g, 'ccStrikeTooCloseSugges
 chunk = chunk.replace(/\bpickCoveredCallStrike\(/g, 'pickCcStrike(');
 chunk = chunk.replace(/\bnearestListedCallStrikeAtOrAbove\(/g, 'nearestListedCallStrikeAtOrAboveFront(');
 
+// Plain string — not a template literal (would interpolate ${...} from chunk neighbors if ever merged wrongly).
 const extra = `
 function analyzerTradeSnapFront(fold, mrCtx, strategy, extra) {
   extra = extra || {};
@@ -42,31 +43,76 @@ function analyzerTradeSnapFront(fold, mrCtx, strategy, extra) {
   snap.action = mrActionLabelFront(snap);
   return snap;
 }
+function yourTradeEscHtml(s) {
+  if (!s) return '';
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function renderYourTradeTileFront(t) {
+  var h = '<div class="yt-t' + (t.highlight ? ' yt-t-hi' : '') + '">';
+  h += '<div class="yt-k">' + yourTradeEscHtml(t.key) + '</div>';
+  if (t.multiline) {
+    h += '<div class="yt-big yt-big-legs">';
+    for (var i = 0; i < t.multiline.length; i++) {
+      var ln = t.multiline[i];
+      h += '<div><span class="yt-side">' + ln.side + '</span> <span class="yt-cyan">' + ln.strike + '</span> <span class="yt-u">' + ln.leg + '</span></div>';
+    }
+    h += '</div>';
+  } else if (t.strike) {
+    h += '<div class="yt-big"><span class="yt-cyan">' + t.strike + '</span> <span class="yt-u">' + t.leg + '</span></div>';
+  } else if (t.dateMain) {
+    h += '<div class="yt-big">' + t.dateMain + (t.dateUnit ? ' <span class="yt-u">' + t.dateUnit + '</span>' : '') + '</div>';
+  } else {
+    h += '<div class="yt-big' + (t.highlight ? ' yt-green' : '') + '">' + (t.amount || '—') + '</div>';
+  }
+  h += '<div class="yt-ts">' + yourTradeEscHtml(t.sub || '') + '</div></div>';
+  return h;
+}
 function renderYourTradeBoxHtml(trade) {
   if (!trade || !trade.order) return '';
-  var vCls = trade.verdict.key === 'READY' ? 'your-trade-ready' : (trade.verdict.key === 'SKIP' ? 'your-trade-skip' : 'your-trade-wait');
-  var h = '<div class="your-trade-box ' + vCls + '">' +
-    '<div class="your-trade-title">YOUR TRADE</div>' +
-    '<div class="your-trade-verdict">' + trade.verdict.line + '</div>';
-  if (trade.wait) h += '<div class="your-trade-wait">' + trade.wait + '</div>';
-  h += '<div class="your-trade-order"><strong>Order:</strong> ' + trade.order + '</div>';
-  if (trade.substitutionNote) h += '<div class="your-trade-note">' + trade.substitutionNote + '</div>';
-  h += '<div class="your-trade-exit"><strong>Exit:</strong> ' + trade.exit + '</div></div>';
+  var vk = trade.verdict.key;
+  var vCls = vk === 'READY' ? 'yt-ready' : (vk === 'SKIP' ? 'yt-skip' : 'yt-wait');
+  var pillCls = vk === 'READY' ? 'yt-pill-g' : (vk === 'SKIP' ? 'yt-pill-r' : 'yt-pill-w');
+  var pillLabel = vk === 'READY' ? 'Ready' : (vk === 'SKIP' ? 'Skip' : 'Wait');
+  var headline = trade.headline || 'place the trade';
+  var whyBody = '';
+  if (trade.wait) whyBody += '<p>' + trade.wait + '</p>';
+  whyBody += '<p><strong>Order:</strong> ' + trade.order + '</p>';
+  if (trade.substitutionNote) whyBody += '<p class="yt-muted">' + trade.substitutionNote + '</p>';
+  whyBody += '<p>' + trade.exit + '</p>';
+
+  var h = '<div class="yt-box ' + vCls + '">';
+  h += '<div class="yt-lbl">Your Trade</div>';
+  h += '<div class="yt-head"><span class="yt-pill ' + pillCls + '"><span class="yt-dot"></span>' + pillLabel + '</span>';
+  h += '<span class="yt-hsep">·</span><span class="yt-htext">' + yourTradeEscHtml(headline) + '</span>';
+  if (trade.headlineSub) h += '<span class="yt-hsub">' + yourTradeEscHtml(trade.headlineSub) + '</span>';
+  h += '</div><div class="yt-tiles">';
+  if (trade.tiles) {
+    for (var ti = 0; ti < trade.tiles.length; ti++) h += renderYourTradeTileFront(trade.tiles[ti]);
+  }
+  h += '</div><div class="yt-foot">';
+  h += '<details class="yt-why"><summary>Why? ▸</summary><div class="yt-why-body">' + whyBody + '</div></details>';
+  if (trade.substitutionFootnote) h += '<span class="yt-fnote yt-muted">' + trade.substitutionFootnote + '</span>';
+  h += '<span class="yt-exit">' + (trade.exitShort || trade.exit) + '</span>';
+  h += '</div></div>';
   return h;
 }
 `;
 
-const block = `/* YOUR_TRADE_TICKET_FRONT_START */\n${chunk}${extra}/* YOUR_TRADE_TICKET_FRONT_END */\n`;
+// Concatenate — never use a template literal here; chunk contains ${...} from worker templates.
+const block = '/* YOUR_TRADE_TICKET_FRONT_START */\n' + chunk + extra + '/* YOUR_TRADE_TICKET_FRONT_END */\n';
 const htmlPath = join(root, 'marketwatch-dev.html');
 let html = readFileSync(htmlPath, 'utf8');
 const re = /\/\* YOUR_TRADE_TICKET_FRONT_START \*\/[\s\S]*?\/\* YOUR_TRADE_TICKET_FRONT_END \*\//;
 if (re.test(html)) {
-  html = html.replace(re, block.trimEnd());
+  // Replacement string must not use $' / $& — worker chunk contains return '$' + ...
+  const inserted = block.trimEnd();
+  html = html.replace(re, () => inserted);
 } else {
   const anchor = "  return 'a higher strike at least ' + pct + '% OTM when one is listed';\n}\nfunction andPass(a, b) {";
   const idx = html.indexOf(anchor);
   if (idx < 0) throw new Error('anchor not found');
-  html = html.slice(0, idx) + "  return 'a higher strike at least ' + pct + '% OTM when one is listed';\n}\n" + block + html.slice(idx + anchor.length);
+  const inserted = block.trimEnd();
+  html = html.slice(0, idx) + "  return 'a higher strike at least ' + pct + '% OTM when one is listed';\n}\n" + inserted + html.slice(idx + anchor.length);
 }
 writeFileSync(htmlPath, html);
 console.log('Synced YOUR TRADE front helpers');
