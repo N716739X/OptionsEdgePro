@@ -3033,7 +3033,7 @@ function formatEarningsDateLabel(ymd, estimated) {
 var _storedTheme = localStorage.getItem('owp-theme') || 'cyberpunk';
 var currentTheme    = (['cyberpunk','matrix'].indexOf(_storedTheme) >= 0) ? _storedTheme : 'cyberpunk';
 var currentTF       = '4h'; // James's indicator: always 4H
-var currentSort     = localStorage.getItem('owp-sort')     || 'watchlist';
+var currentSort     = localStorage.getItem('owp-sort')     || 'score';
 var currentTab      = localStorage.getItem('owp-tab')      || 'dashboard';
 var tickers         = JSON.parse(localStorage.getItem('owp-tickers') || 'null') || DEFAULT_TICKERS.slice();
 tickers = tickers.filter(function(t) { return t !== 'SATS'; }); // SATS removed — drop from any saved watchlist
@@ -6763,14 +6763,6 @@ function byGradeSort(strategy) {
   };
 }
 
-function byWatchlistSort() {
-  return function(a, b) {
-    var ia = tickers.indexOf(a), ib = tickers.indexOf(b);
-    if (ia < 0) ia = 9999; if (ib < 0) ib = 9999;
-    return ia - ib;
-  };
-}
-
 function renderColumns() {
   // Build sorted lists for each column
   var putSorted   = tickers.slice().filter(function(t){ return cardData[t] && !cardData[t].loading; });
@@ -6778,19 +6770,11 @@ function renderColumns() {
   var synthSorted = putSorted.slice();
   var mslSorted   = putSorted.slice();
 
-  if (currentSort === 'score') {
-    // Grade-ranked columns (legacy preference)
-    putSorted.sort(byGradeSort('put'));
-    ccSorted.sort(byGradeSort('cc'));
-    synthSorted.sort(byGradeSort('synth'));
-    mslSorted.sort(byGradeSort('msl'));
-  } else {
-    // Default: watchlist order
-    putSorted.sort(byWatchlistSort());
-    ccSorted.sort(byWatchlistSort());
-    synthSorted.sort(byWatchlistSort());
-    mslSorted.sort(byWatchlistSort());
-  }
+  // Every column ranks by the MR-aware letter, then the MR-aware score ratio.
+  putSorted.sort(byGradeSort('put'));
+  ccSorted.sort(byGradeSort('cc'));
+  synthSorted.sort(byGradeSort('synth'));
+  mslSorted.sort(byGradeSort('msl'));
 
   // Render each column
   var colPut   = document.getElementById('col-put');
