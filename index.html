@@ -4085,14 +4085,64 @@ function cardExpiryValue(d, strategy) {
   if (!d) return null;
   if (strategy === 'cc' && d.ccExpiry) return d.ccExpiry;
   if (strategy === 'msl' && d.mslExpiry) return d.mslExpiry;
+  if (strategy === 'synth') return d.synthExpiry || d.mslExpiry || null;
   return d.expiry;
+}
+function cardExpiryList(d, strategy) {
+  var list = (d && d.expirations) ? d.expirations : [];
+  if (strategy === 'synth' || strategy === 'msl') return leapsExpirations(list);
+  return list;
 }
 function expiryCardControl(ticker, d, strategy) {
   var selected = cardExpiryValue(d, strategy);
-  if (d.expirations && d.expirations.length) {
-    return expirySelectHtml(d.expirations, selected, "pickCardExpiry('" + ticker + "','" + strategy + "', this.value)");
+  var list = cardExpiryList(d, strategy);
+  if (list.length) {
+    return expirySelectHtml(list, selected, "pickCardExpiry('" + ticker + "','" + strategy + "', this.value)");
   }
   return selected ? ' · ' + expiryDisplay(selected) : '';
+}
+var LEAPS_SCAN_CAP = 3;
+function leapsExpirations(expirations) {
+  var list = (expirations || []).filter(function(e) {
+    var d = dteFromStr(e);
+    return d != null && d > 365;
+  });
+  list.sort(function(a, b) { return dteFromStr(b) - dteFromStr(a); });
+  return list;
+}
+function chooseLeapsScan(scans) {
+  if (!scans || !scans.length) return null;
+  var hit = null;
+  for (var i = 0; i < scans.length; i++) {
+    var s = scans[i];
+    if (s && s.atmOi != null && Number(s.atmOi) >= 100) { hit = s; break; }
+  }
+  var chosen = hit || scans[0];
+  return Object.assign({}, chosen, { oiPick: !!hit });
+}
+async function pickLeapsExpiryChains(ticker, price, expirations) {
+  var synthExp = leapsExpirations(expirations);
+  if (!synthExp.length) return null;
+  var scanList = synthExp.slice(0, LEAPS_SCAN_CAP);
+  var leapsScans = [];
+  for (var si = 0; si < scanList.length; si++) {
+    var exp = scanList[si];
+    var loaded = await Promise.all([
+      fetchChain(ticker, exp, 'call').catch(function() { return null; }),
+      fetchChain(ticker, exp, 'put').catch(function() { return null; })
+    ]);
+    var callChain = loaded[0], putChain = loaded[1];
+    var atmOi = null;
+    if (callChain && callChain.strike && putChain && putChain.strike) {
+      var atmTry = synthAtmIdx(callChain, putChain, price);
+      var cOi = (atmTry.callIdx >= 0 && callChain.openInterest) ? callChain.openInterest[atmTry.callIdx] : null;
+      var pOi = (atmTry.putIdx >= 0 && putChain.openInterest) ? putChain.openInterest[atmTry.putIdx] : null;
+      atmOi = (cOi != null && pOi != null) ? Math.min(Number(cOi), Number(pOi)) : null;
+    }
+    leapsScans.push({ expiry: exp, dte: dteFromStr(exp), atmOi: atmOi, callChain: callChain, putChain: putChain });
+    if (atmOi != null && atmOi >= 100) break;
+  }
+  return chooseLeapsScan(leapsScans);
 }
 
 function _recentTradingDay() {
@@ -5076,18 +5126,11 @@ async function runSynthPhase3(ticker) {
 
     // Reuse cached expirations from phase 2 — no extra API call
     var expirations = d.expirations || await fetchExpirations(ticker);
-    // James: LEAPS-length duration, farthest expiry, minimum 540 DTE
-    var synthExp = expirations.filter(function(e) { return dteFromStr(e) > 365; });
-    if (synthExp.length === 0) return;
-    synthExp.sort(function(a,b){ return dteFromStr(b) - dteFromStr(a); });
-    var bestExpiry = synthExp[0]; // farthest available
-    var dte = dteFromStr(bestExpiry);
-
-    var results = await Promise.all([
-      fetchChain(ticker, bestExpiry, 'call').catch(function(){return null;}),
-      fetchChain(ticker, bestExpiry, 'put').catch(function(){return null;})
-    ]);
-    var callChain = results[0], putChain = results[1];
+    var leapsPick = await pickLeapsExpiryChains(ticker, d.price, expirations);
+    if (!leapsPick || !leapsPick.callChain || !leapsPick.putChain) return;
+    var bestExpiry = leapsPick.expiry;
+    var dte = leapsPick.dte;
+    var callChain = leapsPick.callChain, putChain = leapsPick.putChain;
 
     // James same-strike synthetic long: Buy call + Sell put at SAME strike
     // Target ATM strike (closest to current price)
@@ -5160,6 +5203,8 @@ async function runSynthPhase3(ticker) {
     d.synth_c7 = null;
     d.synthSame = slCall.strike === slPut.strike;
     d.synthLiq = legsLiquidPass(slCall, slPut);
+    d.synthExpiry = bestExpiry;
+    d.synthOiPick = leapsPick.oiPick === true;
     d.synthScore = [d.synth_c1, d.synth_c3, d.synthSame, d.synthLiq]
       .filter(function(x){return x===true;}).length;
     d.synthChainStale = false;
@@ -5186,17 +5231,15 @@ async function runMslPhase3(ticker) {
 
     var pd = { price: d.price, meanRev: fourHourMR, ivRank: d.ivRank };
     var expirations = d.expirations || await fetchExpirations(ticker);
-    var mslExp = expirations.filter(function(e) { return dteFromStr(e) > 365; });
-    if (mslExp.length === 0) { console.warn('[MSLp3]', ticker, 'no LEAPS expiry >365 among', expirations.length, 'expiries'); return; }
-    mslExp.sort(function(a,b){ return dteFromStr(b) - dteFromStr(a); });
-    var bestExpiry = mslExp[0];
-    var dte = dteFromStr(bestExpiry);
-
-    var results = await Promise.all([
-      fetchChain(ticker, bestExpiry, 'call').catch(function(err){ console.warn('[MSLp3]', ticker, 'call chain error', err && err.message); return null; }),
-      fetchChain(ticker, bestExpiry, 'put').catch(function(err){ console.warn('[MSLp3]', ticker, 'put chain error', err && err.message); return null; })
-    ]);
-    var callChain = mslFilterRoundStrikes(results[0], pd.price), putChain = mslFilterRoundStrikes(results[1], pd.price);
+    var leapsPick = await pickLeapsExpiryChains(ticker, pd.price, expirations);
+    if (!leapsPick || !leapsPick.callChain || !leapsPick.putChain) {
+      console.warn('[MSLp3]', ticker, 'no LEAPS expiry >365 among', (expirations || []).length, 'expiries');
+      return;
+    }
+    var bestExpiry = leapsPick.expiry;
+    var dte = leapsPick.dte;
+    var callChain = mslFilterRoundStrikes(leapsPick.callChain, pd.price);
+    var putChain = mslFilterRoundStrikes(leapsPick.putChain, pd.price);
     if (!callChain || !callChain.strike || !putChain || !putChain.strike || callChain.strike.length === 0 || putChain.strike.length === 0) {
       console.warn('[MSLp3]', ticker, 'chain unusable @', bestExpiry, 'calls=', callChain && callChain.strike && callChain.strike.length, 'puts=', putChain && putChain.strike && putChain.strike.length);
       return;
@@ -5434,6 +5477,7 @@ function applyServerScores(s) {
     mslTarget3x: s.msl ? s.msl.target3x : null,
     mslMove3xPct: s.msl ? s.msl.move3xPct : null,
     mslExpiry: s.mslExpiry || (s.msl ? s.msl.expiry : null),
+    synthExpiry: s.synthExpiry || (s.synth && s.synth.expiry) || s.mslExpiry || (s.msl ? s.msl.expiry : null),
     mslMR:     s.msl ? s.msl.mr : null,
     mslCallRatio:  s.msl ? s.msl.callRatio : null,
     mslNetDebitPct: s.msl ? s.msl.netDebitPct : null,
@@ -9366,6 +9410,12 @@ function navigateToAnalyzer(ticker, strategy) {
 
   // Pre-fill ticker
   document.getElementById(inputId).value = ticker;
+
+  var cd = cardData[(ticker || '').toUpperCase()] || cardData[ticker];
+  if (cd && (tabId === 'synth' || tabId === 'msl')) {
+    var cardExp = cardExpiryValue(cd, tabId);
+    if (cardExp) _forcedExpiry = { ticker: ticker, strategy: tabId, expiry: cardExp };
+  }
 
   // Auto-run analysis
   if (tabId === 'put')   runPut(ticker);

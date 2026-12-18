@@ -7,6 +7,7 @@ import {
   ccNearResistance,
   ccStrikeSmaPass,
   chooseLeapsScan,
+  leapsExpirations,
   cspBreakevenPass,
   cspParts,
   gradeFromParts,
@@ -206,6 +207,15 @@ test('swing levels use the latest 2-bar pivot, then the 60-day extreme', () => {
   const ath = swingLevels([500, 505, 510], [490, 495, 498], 60, { price: 515, week52H: 530, week52L: 300 });
   assert.equal(ath.resistance, 530);
   assert.equal(ath.resistanceKind, '52-week high');
+});
+
+test('leapsExpirations drops income-window expiries and sorts farthest first', () => {
+  const income = '2027-01-22';
+  const leapA = '2029-06-15';
+  const leapB = '2028-01-21';
+  const list = leapsExpirations([income, leapB, leapA], new Date('2026-12-18T12:00:00Z'));
+  assert.equal(list.indexOf(income), -1);
+  assert.deepEqual(list, [leapA, leapB]);
 });
 
 test('LEAPS selection keeps the furthest expiry whose ATM open interest clears 100', () => {
