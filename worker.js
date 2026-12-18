@@ -53,7 +53,7 @@ export function allowedOriginList(env) {
 
 export function corsHeadersFor(origin, env) {
   const headers = {
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Vary': 'Origin',
   };
@@ -146,6 +146,9 @@ async function initDB(db) {
   // Last good CC / Synth / MSL scores. Created here so a deploy needs no manual migration.
   await db.prepare(
     "CREATE TABLE IF NOT EXISTS score_cache (ticker TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)"
+  ).run();
+  await db.prepare(
+    "CREATE TABLE IF NOT EXISTS user_positions (user_id TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, kind))"
   ).run();
 }
 
@@ -3186,6 +3189,170 @@ async function loadMrMap(env, userId) {
   return map;
 }
 
+// ── User position blobs (MSL / collar trackers) ─────────────────────────────
+
+export const POSITIONS_MAX_BYTES = 200 * 1024;
+const POSITION_KINDS = new Set(['msl', 'collar']);
+
+export function positionEntryUpdatedAt(entry) {
+  if (!entry || typeof entry !== 'object') return 0;
+  if (entry.updatedAt != null && isFinite(Number(entry.updatedAt))) return Number(entry.updatedAt);
+  if (entry.lastChecked != null && isFinite(Number(entry.lastChecked))) return Number(entry.lastChecked);
+  const id = String(entry.id || '');
+  const m = id.match(/-(\d{10,})$/);
+  if (m) return Number(m[1]);
+  return 0;
+}
+
+/** Merge by position id; keep the entry with the newest updatedAt / lastChecked. */
+export function mergeUserPositions(serverArr, localArr) {
+  const byId = new Map();
+  const apply = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const e of arr) {
+      if (!e || typeof e !== 'object' || !e.id) continue;
+      const prev = byId.get(e.id);
+      if (!prev || positionEntryUpdatedAt(e) >= positionEntryUpdatedAt(prev)) byId.set(e.id, e);
+    }
+  };
+  apply(serverArr);
+  apply(localArr);
+  return Array.from(byId.values());
+}
+
+export function validatePositionsBlob(data) {
+  if (!Array.isArray(data)) return { ok: false, error: 'data must be a JSON array' };
+  for (let i = 0; i < data.length; i++) {
+    const e = data[i];
+    if (!e || typeof e !== 'object' || !e.id) return { ok: false, error: 'each entry needs an id' };
+  }
+  const raw = JSON.stringify(data);
+  if (new TextEncoder().encode(raw).length > POSITIONS_MAX_BYTES) {
+    return { ok: false, error: 'payload too large (max 200 KB)' };
+  }
+  return { ok: true, data };
+}
+
+// ── MSL Adjust roll math (Laura OG adjustment rules) ──────────────────────────
+
+export function mslPriceConfluence(price, sma200, support) {
+  if (price == null || !isFinite(Number(price))) return false;
+  const p = Number(price);
+  if (sma200 != null && isFinite(Number(sma200)) && p <= Number(sma200)) return true;
+  if (support != null && isFinite(Number(support)) && p <= Number(support)) return true;
+  return false;
+}
+
+/** Roll window OPEN only on MR ≤ −2 or buy-divergence confirmed; SMA/support is confluence context only. */
+export function mslRollWindowState({ mr, buyDivConfirmed, price, sma200, support, shortStrike }) {
+  const hasMR = mr != null && isFinite(Number(mr));
+  const mrVal = hasMR ? Number(mr) : null;
+  const mrDeep = hasMR && mrVal <= -2;
+  const mrClose = hasMR && mrVal <= -1.5 && mrVal > -2;
+  const confluence = mslPriceConfluence(price, sma200, support);
+  const open = mrDeep || !!buyDivConfirmed;
+  const shortPutITM = (shortStrike != null && isFinite(Number(shortStrike)) && price != null && isFinite(Number(price)))
+    ? Number(price) <= Number(shortStrike) : false;
+  let cls = 'wait';
+  let shortLabel = 'WAIT';
+  let label = 'Watching — roll window opens at MR ≤ −2 or with buy-divergence confirmed';
+  if (open) {
+    cls = 'open';
+    shortLabel = 'OPEN';
+    label = buyDivConfirmed && !mrDeep
+      ? 'Roll window OPEN — buy divergence confirmed on your chart'
+      : 'Roll window OPEN — MR ≤ −2 (4H IA-Mean-Reversion)';
+  } else if (mrClose) {
+    cls = 'close';
+    shortLabel = '−1.5 to −2';
+    label = 'MR in the −1.5 to −2 zone — close, not an automatic roll. Confirm support or buy divergence before rolling.';
+  } else if (shortPutITM) {
+    cls = 'risk';
+    shortLabel = 'UNDER';
+    label = 'Underwater — price at/below your short put';
+  } else if (!hasMR) {
+    cls = 'na';
+    shortLabel = '—';
+    label = 'MR unknown — set in TV MR Setup';
+  }
+  return { cls, shortLabel, label, mrDeep, mrClose, confluence, open, hasMR };
+}
+
+export function mslAdjustRuleThresholds(mr, confluence) {
+  const relax = mr != null && isFinite(Number(mr)) && Number(mr) <= -2 && confluence;
+  return { callMax: relax ? 0.33 : 0.30, putMin: relax ? 0.55 : 0.60, relaxed: relax };
+}
+
+export function mslQuoteUsable(bid, ask, mid) {
+  const b = Number(bid);
+  const a = Number(ask);
+  const m = Number(mid);
+  return isFinite(b) && isFinite(a) && b > 0 && a > 0 && isFinite(m) && m > 0;
+}
+
+/** Conservative call vertical roll: buy new at ask, sell old at bid. Positive = debit, negative = credit. */
+export function mslCallRollConservative(newAsk, oldBid) {
+  return Number(newAsk) - Number(oldBid);
+}
+
+/** Conservative put vertical roll: sell old long at bid, buy new long at ask. Positive = credit. */
+export function mslPutRollConservative(oldBid, newAsk) {
+  return Number(oldBid) - Number(newAsk);
+}
+
+/** Star nearest passing strike with OI ≥ 100; tiebreak cheaper (lower debit % for calls, higher credit % for puts). */
+export function pickMslRollStar(candidates, leg) {
+  if (!Array.isArray(candidates) || !candidates.length) return null;
+  const isPut = leg === 'put';
+  const pool = candidates.filter((c) => c && c.viable && c.oi != null && c.oi >= 100);
+  if (!pool.length) return null;
+  pool.sort((a, b) => {
+    if (b.strike !== a.strike) return b.strike - a.strike;
+    if (isPut) return (b.pct ?? -Infinity) - (a.pct ?? -Infinity);
+    return (a.pct ?? Infinity) - (b.pct ?? Infinity);
+  });
+  return pool[0];
+}
+
+async function handlePositionsGet(req, env) {
+  const authCheck = await requireAuth(req, env);
+  if (authCheck.error) return authCheck.error;
+  await initDB(env.DB);
+  const url = new URL(req.url);
+  const kind = String(url.searchParams.get('kind') || '').toLowerCase();
+  if (!POSITION_KINDS.has(kind)) return json({ error: 'kind must be msl or collar' }, 400);
+  const row = await env.DB.prepare(
+    'SELECT data, updated_at FROM user_positions WHERE user_id = ? AND kind = ?'
+  ).bind(authCheck.user.id, kind).first();
+  let data = [];
+  if (row && row.data) {
+    try {
+      const parsed = JSON.parse(row.data);
+      if (Array.isArray(parsed)) data = parsed;
+    } catch (e) { /* keep [] */ }
+  }
+  return json({ kind, data, updated_at: row ? row.updated_at : null });
+}
+
+async function handlePositionsPut(req, env) {
+  const authCheck = await requireAuth(req, env);
+  if (authCheck.error) return authCheck.error;
+  let body = {};
+  try { body = await req.json(); } catch (e) { return json({ error: 'body must be JSON' }, 400); }
+  const kind = String(body.kind || '').toLowerCase();
+  if (!POSITION_KINDS.has(kind)) return json({ error: 'kind must be msl or collar' }, 400);
+  const val = validatePositionsBlob(body.data);
+  if (!val.ok) return json({ error: val.error }, 400);
+  await initDB(env.DB);
+  const updatedAt = Date.now();
+  const dataText = JSON.stringify(val.data);
+  await env.DB.prepare(
+    'INSERT INTO user_positions (user_id, kind, data, updated_at) VALUES (?, ?, ?, ?) ' +
+    'ON CONFLICT(user_id, kind) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at'
+  ).bind(authCheck.user.id, kind, dataText, updatedAt).run();
+  return json({ ok: true, kind, updated_at: updatedAt });
+}
+
 async function handleScores(req, env) {
   const authCheck = await requireAuth(req, env);
   if (authCheck.error) return authCheck.error;
@@ -3250,6 +3417,9 @@ export default {
       if (url.pathname === '/stripe/webhook'  && request.method === 'POST') return await handleWebhook(request, env);
 
       if (url.pathname === '/api/scores' && request.method === 'POST') return await handleScores(request, env);
+
+      if (url.pathname === '/api/positions' && request.method === 'GET') return await handlePositionsGet(request, env);
+      if (url.pathname === '/api/positions' && request.method === 'PUT') return await handlePositionsPut(request, env);
 
       if (url.pathname === '/api/mr/token' && request.method === 'GET') return await handleMrToken(request, env);
       if (url.pathname === '/api/mr/token/regenerate' && request.method === 'POST') return await handleMrTokenRegenerate(request, env);
