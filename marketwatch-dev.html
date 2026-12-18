@@ -4698,6 +4698,58 @@ function pickCcStrike(strikes, resistance, price) {
   });
   return { idx: pool[0].i, strike: pool[0].k };
 }
+function nearestListedCallStrikeAtOrAboveFront(strikes, minStrike) {
+  var floor = finiteLevel(minStrike);
+  if (floor == null) return null;
+  var sorted = (strikes || []).map(function(s) { return Number(s); }).filter(function(k) { return isFinite(k); }).sort(function(a, b) { return a - b; });
+  for (var si = 0; si < sorted.length; si++) {
+    if (sorted[si] >= floor) return sorted[si];
+  }
+  return null;
+}
+function ccStrikeTooCloseSuggestionFront(opts) {
+  var band = opts.minOtmPct == null ? CC_MIN_OTM_PCT : Number(opts.minOtmPct);
+  var px = finiteLevel(opts.price);
+  var cur = finiteLevel(opts.strike);
+  var res = finiteLevel(opts.resistance);
+  if (px == null || px <= 0 || cur == null || !isFinite(band)) {
+    return { mode: 'fallback', suggestedStrike: null, minOtmFloor: null, resistanceUnder2Otm: false };
+  }
+  var minOtmFloor = px * (1 + band);
+  var minOtmStrike = nearestListedCallStrikeAtOrAboveFront(opts.strikes, minOtmFloor);
+  var resistPick = pickCcStrike(opts.strikes, opts.resistance, opts.price);
+  var resistStrike = resistPick.strike;
+  var resistAtLeast2Otm = resistStrike != null && (resistStrike - px) / px >= band;
+  var atResistance = resistStrike != null && resistStrike === cur;
+  var resistanceUnder2Otm = res != null && res < minOtmFloor;
+  if (!atResistance && resistAtLeast2Otm && resistStrike !== cur) {
+    return { mode: 'resistance', suggestedStrike: resistStrike, minOtmFloor: minOtmFloor, resistanceUnder2Otm: resistanceUnder2Otm };
+  }
+  if ((resistanceUnder2Otm || atResistance) && minOtmStrike != null && minOtmStrike !== cur) {
+    return { mode: 'min_otm_resistance_low', suggestedStrike: minOtmStrike, minOtmFloor: minOtmFloor, resistanceUnder2Otm: true };
+  }
+  if (minOtmStrike != null && minOtmStrike !== cur) {
+    return { mode: 'min_otm', suggestedStrike: minOtmStrike, minOtmFloor: minOtmFloor, resistanceUnder2Otm: resistanceUnder2Otm };
+  }
+  return { mode: 'fallback', suggestedStrike: null, minOtmFloor: minOtmFloor, resistanceUnder2Otm: resistanceUnder2Otm || atResistance };
+}
+function ccStrikeTooClosePreferStrFront(suggestion, resistance) {
+  var s = suggestion || {};
+  var pct = CC_MIN_OTM_PCT * 100;
+  if (s.mode === 'resistance' && s.suggestedStrike != null) {
+    return fmtDollar(s.suggestedStrike) + ' at resistance';
+  }
+  if (s.mode === 'min_otm_resistance_low' && s.suggestedStrike != null) {
+    return fmtDollar(s.suggestedStrike) + ' (resistance ' + fmtDollar(resistance) + ' is under ' + pct + '% above spot — nearest listed strike at ≥' + pct + '% OTM)';
+  }
+  if (s.mode === 'min_otm' && s.suggestedStrike != null) {
+    return fmtDollar(s.suggestedStrike) + ' (≥' + pct + '% OTM)';
+  }
+  if (s.minOtmFloor != null) {
+    return 'a listed strike at or above ' + fmtDollar(s.minOtmFloor) + ' (≥' + pct + '% OTM)';
+  }
+  return 'a higher strike at least ' + pct + '% OTM when one is listed';
+}
 function andPass(a, b) {
   if (a === false || b === false) return false;
   if (a === true && b === true) return true;
@@ -6702,9 +6754,14 @@ async function runCC(forceTicker, overrideExpiry) {
     if (!c3 && pd.resistance != null && bestStrike) {
       suggWarnC.push('💡 <strong>Strike vs resistance:</strong> ' + fmtDollar(bestStrike) + ' is more than 3% under resistance ' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ' (' + pd.resistanceKind + ')' : '') + '.');
     }
-    if (tooCloseCc === true && pd.resistance != null && chain && chain.strike) {
-      var altPick = pickCcStrike(chain.strike, pd.resistance, pd.price);
-      var altStr = altPick.strike != null ? fmtDollar(altPick.strike) + ' at resistance' : 'the next OTM strike at resistance';
+    if (tooCloseCc === true) {
+      var ccAltSugg = ccStrikeTooCloseSuggestionFront({
+        strike: bestStrike,
+        price: pd.price,
+        resistance: pd.resistance,
+        strikes: chain && chain.strike ? chain.strike : []
+      });
+      var altStr = ccStrikeTooClosePreferStrFront(ccAltSugg, pd.resistance);
       suggWarnC.push('⚠ <strong>Strike too close:</strong> $' + fmt(bestStrike, 2) + ' is under ' + (CC_MIN_OTM_PCT * 100) + '% OTM — prefer ' + altStr + ' for a safer covered call.');
     }
     if (upDayCc === false) suggWarnC.push('⏳ <strong>Wait for an up day:</strong> the stock is not above the prior close — Laura sells calls on up days when premiums are richer.');

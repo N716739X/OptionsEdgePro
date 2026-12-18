@@ -1377,6 +1377,86 @@ export function pickCoveredCallStrike(strikes, resistance, price) {
   return { idx: pool[0].i, strike: pool[0].k };
 }
 
+/** Smallest listed call strike >= floor (sorted ascending). */
+export function nearestListedCallStrikeAtOrAbove(strikes, minStrike) {
+  const floor = finiteLevel(minStrike);
+  if (floor == null) return null;
+  const sorted = (strikes || [])
+    .map((s) => Number(s))
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  for (const k of sorted) {
+    if (k >= floor) return k;
+  }
+  return null;
+}
+
+/**
+ * When a covered-call strike is under min OTM, pick a safer alternative without
+ * repeating the current strike or another strike that is still under min OTM.
+ */
+export function ccStrikeTooCloseSuggestion({
+  strike,
+  price,
+  resistance,
+  strikes,
+  minOtmPct,
+}) {
+  const band = minOtmPct == null ? CC_MIN_OTM_PCT : Number(minOtmPct);
+  const px = finiteLevel(price);
+  const cur = finiteLevel(strike);
+  const res = finiteLevel(resistance);
+  if (px == null || px <= 0 || cur == null || !Number.isFinite(band)) {
+    return {
+      mode: 'fallback',
+      suggestedStrike: null,
+      minOtmFloor: null,
+      resistanceUnder2Otm: false,
+    };
+  }
+  const minOtmFloor = px * (1 + band);
+  const minOtmStrike = nearestListedCallStrikeAtOrAbove(strikes, minOtmFloor);
+  const resistPick = pickCoveredCallStrike(strikes, resistance, price);
+  const resistStrike = resistPick.strike;
+  const resistAtLeast2Otm = resistStrike != null && (resistStrike - px) / px >= band;
+  const atResistance = resistStrike != null && resistStrike === cur;
+  const resistanceUnder2Otm = res != null && res < minOtmFloor;
+
+  if (!atResistance && resistAtLeast2Otm && resistStrike !== cur) {
+    return {
+      mode: 'resistance',
+      suggestedStrike: resistStrike,
+      minOtmFloor,
+      resistanceUnder2Otm,
+    };
+  }
+
+  if ((resistanceUnder2Otm || atResistance) && minOtmStrike != null && minOtmStrike !== cur) {
+    return {
+      mode: 'min_otm_resistance_low',
+      suggestedStrike: minOtmStrike,
+      minOtmFloor,
+      resistanceUnder2Otm: true,
+    };
+  }
+
+  if (minOtmStrike != null && minOtmStrike !== cur) {
+    return {
+      mode: 'min_otm',
+      suggestedStrike: minOtmStrike,
+      minOtmFloor,
+      resistanceUnder2Otm,
+    };
+  }
+
+  return {
+    mode: 'fallback',
+    suggestedStrike: null,
+    minOtmFloor,
+    resistanceUnder2Otm: resistanceUnder2Otm || atResistance,
+  };
+}
+
 export function fmtSignedPct(v, dec = 2) {
   const n = Number(v);
   if (!Number.isFinite(n)) return null;
