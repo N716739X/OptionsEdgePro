@@ -13,6 +13,8 @@
 //   STRIPE_TRADER_ANNUAL_PRICE
 //   MR_TOKEN                          optional shared TradingView webhook (global mr_signals).
 //                                     Per-user tokens live on users.mr_token.
+//   SNAPTRADE_CLIENT_ID               optional; enables brokerage (SnapTrade) when set with:
+//   SNAPTRADE_CONSUMER_KEY            SnapTrade Commercial API credentials (server-only).
 // Optional:
 //   ALLOWED_ORIGINS                   comma-separated origins; replaces the built-in list
 
@@ -1193,6 +1195,19 @@ import {
   loadFourHourExtendedCandles,
   resolveLauraLevels,
 } from './support-resistance.mjs';
+import {
+  handleBrokerageStatus,
+  handleBrokerageConnect,
+  handleBrokerageAccounts,
+  handleBrokerageHoldings,
+  handleBrokerageDisconnect,
+  handleHoldingAlertsList,
+  handleHoldingAlertsCreate,
+  handleHoldingAlertsUpdate,
+  handleHoldingAlertsDelete,
+  handleHoldingAlertEventsMarkRead,
+  runHoldingAlertCron,
+} from './brokerage.mjs';
 export {
   MR_4H_CLOSES_ET,
   MR_STALE_MS,
@@ -4671,7 +4686,25 @@ async function handleScores(req, env) {
 
 // ── Main fetch handler (ES Modules format) ────────────────────────────────────
 
+async function cronLoadQuote(ticker, env) {
+  return loadQuote(ticker, env, {
+    getJson: async (u) => {
+      const r = await fetch(u);
+      if (!r.ok) throw new Error('quote fetch failed');
+      return r.json();
+    },
+  });
+}
+
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runHoldingAlertCron(env, {
+      isOptionsMarketHoursCT,
+      loadQuote: cronLoadQuote,
+      loadMrMap,
+      initDB,
+    }));
+  },
   async fetch(request, env, ctx) {
     try {
       bindCors(request, env);
@@ -4696,6 +4729,59 @@ export default {
 
       if (url.pathname === '/api/positions' && request.method === 'GET') return await handlePositionsGet(request, env);
       if (url.pathname === '/api/positions' && request.method === 'PUT') return await handlePositionsPut(request, env);
+
+      if (url.pathname === '/api/brokerage/status' && request.method === 'GET') {
+        return await handleBrokerageStatus(env, responseCors);
+      }
+      if (url.pathname === '/api/brokerage/connect' && request.method === 'POST') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleBrokerageConnect(request, env, authCheck, responseCors, safeReturnUrl);
+      }
+      if (url.pathname === '/api/brokerage/accounts' && request.method === 'GET') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleBrokerageAccounts(env, authCheck, responseCors);
+      }
+      if (url.pathname === '/api/brokerage/holdings' && request.method === 'GET') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleBrokerageHoldings(request, env, authCheck, responseCors);
+      }
+      if (url.pathname === '/api/brokerage/connection' && request.method === 'DELETE') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleBrokerageDisconnect(env, authCheck, responseCors);
+      }
+      if (url.pathname === '/api/holding-alerts' && request.method === 'GET') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleHoldingAlertsList(env, authCheck, responseCors);
+      }
+      if (url.pathname === '/api/holding-alerts' && request.method === 'POST') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleHoldingAlertsCreate(request, env, authCheck, responseCors);
+      }
+      if (url.pathname.startsWith('/api/holding-alerts/') && request.method === 'PUT') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        const alertId = url.pathname.slice('/api/holding-alerts/'.length);
+        if (!alertId || alertId.includes('/')) return json({ error: 'Not found' }, 404);
+        return await handleHoldingAlertsUpdate(request, env, authCheck, responseCors, alertId);
+      }
+      if (url.pathname.startsWith('/api/holding-alerts/') && request.method === 'DELETE') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        const alertId = url.pathname.slice('/api/holding-alerts/'.length);
+        if (!alertId || alertId.includes('/')) return json({ error: 'Not found' }, 404);
+        return await handleHoldingAlertsDelete(env, authCheck, responseCors, alertId);
+      }
+      if (url.pathname === '/api/holding-alerts/events/read' && request.method === 'POST') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleHoldingAlertEventsMarkRead(request, env, authCheck, responseCors);
+      }
 
       if (url.pathname === '/api/mr/token' && request.method === 'GET') return await handleMrToken(request, env);
       if (url.pathname === '/api/mr/token/regenerate' && request.method === 'POST') return await handleMrTokenRegenerate(request, env);
