@@ -3519,6 +3519,11 @@ document.querySelectorAll('.tab').forEach(function(tab) {
       scheduleMiniRankingsRefresh();
       maybeAutoOpenAnalyzerTab(tid);
     }
+    if (tid === 'compare') {
+      _tabAutoOpenDone.compare = false;
+      syncStripForCompareTab();
+      maybeAutoOpenCompareTab();
+    }
     if (tid === 'collar') { renderCollarPositions(); checkCollarStatus(false); } // show tracked collars + refresh flags if stale
     if (tid === 'holdings') {
       scheduleHoldingsMrRefresh();
@@ -18137,6 +18142,223 @@ async function runMslAdjust() {
     resEl.innerHTML = '<div class="notice">' + e.message + '</div>';
   } finally { if (btn) btn.disabled = false; }
 }// ═══════════════════════════════════════════════════════
+/* SL_VS_MSL_VERDICT_SYNC_START — scripts/sync-sl-vs-msl-verdict-front.mjs */
+var EXTRA_COST_RATIO_MSL = 0.4;
+var EXTRA_COST_RATIO_SL = 0.55;
+var BE_WORSE_PCT = 5;
+var SL_MARGIN_HIGH = 8000;
+var MARGIN_RATIO = 1.35;
+var MIN_LOSS_RED_PCT = 15;
+var CLOSE_SCORE_GAP = 1;
+
+function hmNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function fmtMoney(n, digits = 0) {
+  const x = hmNum(n);
+  if (x == null) return '—';
+  const abs = Math.abs(x);
+  const s = abs.toLocaleString('en-US', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  });
+  return (x < 0 ? '−$' : '$') + s;
+}
+
+/**
+ * @param {{
+ *   slNetDebit100?: number|null,
+ *   mslNetDebit100?: number|null,
+ *   slMaxLoss100?: number|null,
+ *   mslMaxLoss100?: number|null,
+ *   slBreakeven?: number|null,
+ *   mslBreakeven?: number|null,
+ *   slMargin100?: number|null,
+ *   mslMargin100?: number|null,
+ * }} input
+ */
+function svsComputeVerdict(input) {
+  const slCost = hmNum(input.slNetDebit100);
+  const mslCost = hmNum(input.mslNetDebit100);
+  const slMax = hmNum(input.slMaxLoss100);
+  const mslMax = hmNum(input.mslMaxLoss100);
+  const slBe = hmNum(input.slBreakeven);
+  const mslBe = hmNum(input.mslBreakeven);
+  const slMargin = hmNum(input.slMargin100);
+  const mslMargin = hmNum(input.mslMargin100);
+
+  const footer = 'Educational tool — Not advice.';
+  const bullets = [];
+
+  if (slCost == null && mslCost == null) {
+    return {
+      winner: 'incomplete',
+      headline: 'Need net debit for both structures',
+      summaryLine: 'Add leg prices or pick another expiry to compare upfront cost.',
+      bullets: [],
+      footer,
+    };
+  }
+
+  const extraCost =
+    slCost != null && mslCost != null ? mslCost - slCost : null;
+  const lossSaved =
+    slMax != null && mslMax != null ? slMax - mslMax : null;
+  const lossRedPct =
+    slMax != null && slMax > 0 && lossSaved != null
+      ? (lossSaved / slMax) * 100
+      : null;
+  const extraCostRatio =
+    extraCost != null && lossSaved != null && lossSaved > 0
+      ? extraCost / lossSaved
+      : null;
+  const beDiffPct =
+    slBe != null && slBe > 0 && mslBe != null
+      ? ((mslBe - slBe) / slBe) * 100
+      : null;
+  const beWorse = beDiffPct != null && beDiffPct > BE_WORSE_PCT;
+  const slMarginHigh =
+    slMargin != null &&
+    (slMargin >= SL_MARGIN_HIGH ||
+      (mslMargin != null && mslMargin > 0 && slMargin >= MARGIN_RATIO * mslMargin));
+  const marginSaved =
+    slMargin != null && mslMargin != null ? slMargin - mslMargin : null;
+
+  let mslScore = 0;
+  let slScore = 0;
+
+  if (extraCostRatio != null && lossSaved > 0) {
+    if (extraCostRatio <= EXTRA_COST_RATIO_MSL) {
+      mslScore += 3;
+      bullets.push(
+        `MSL costs ${fmtMoney(extraCost)} more upfront but saves ${fmtMoney(lossSaved)} at max loss (${extraCostRatio <= 0.2 ? 'efficient' : 'within'} the ~40% premium-for-protection rule).`,
+      );
+    } else if (extraCostRatio > EXTRA_COST_RATIO_SL) {
+      slScore += 3;
+      bullets.push(
+        `MSL premium is high: ${fmtMoney(extraCost)} extra buys only ${fmtMoney(lossSaved)} less max loss (${Math.round(extraCostRatio * 100)}% of savings).`,
+      );
+    } else {
+      slScore += 1;
+      mslScore += 1;
+      bullets.push(
+        `Protection premium is in the gray zone (~${Math.round(extraCostRatio * 100)}% of max-loss saved) — neither side dominates on cost alone.`,
+      );
+    }
+  }
+
+  if (lossRedPct != null && lossRedPct >= MIN_LOSS_RED_PCT) {
+    mslScore += 1;
+  } else if (lossRedPct != null && lossRedPct < MIN_LOSS_RED_PCT && lossRedPct > 0) {
+    slScore += 1;
+    bullets.push('Max-loss gap between the two is small — harder to justify MSL complexity.');
+  }
+
+  if (beWorse) {
+    slScore += 2;
+    bullets.push(
+      `MSL breakeven is ${beDiffPct.toFixed(1)}% above the SL — you need more upside before the trade pays.`,
+    );
+  } else if (beDiffPct != null && Math.abs(beDiffPct) <= BE_WORSE_PCT) {
+    mslScore += 1;
+    if (beDiffPct > 0) {
+      bullets.push(
+        `Breakevens are close (MSL only ${beDiffPct.toFixed(1)}% higher) — protection may be cheap enough.`,
+      );
+    }
+  }
+
+  if (
+    slMarginHigh &&
+    lossRedPct != null &&
+    lossRedPct >= MIN_LOSS_RED_PCT &&
+    (extraCostRatio == null || extraCostRatio <= EXTRA_COST_RATIO_MSL)
+  ) {
+    mslScore += 2;
+    bullets.push(
+      `SL ties up about ${fmtMoney(slMargin)} margin vs ${fmtMoney(mslMargin)} on the MSL spread${
+        marginSaved != null && marginSaved > 0
+          ? ` (${fmtMoney(marginSaved)} less buying power)`
+          : ''
+      }.`,
+    );
+  } else if (
+    marginSaved != null &&
+    marginSaved > 500 &&
+    mslMargin != null
+  ) {
+    mslScore += 1;
+  }
+
+  if (slMax == null || mslMax == null) {
+    bullets.push('Max loss not available for one side — treat risk numbers as estimates.');
+  }
+
+  let winner = 'close';
+  if (Math.abs(mslScore - slScore) > CLOSE_SCORE_GAP) {
+    winner = mslScore > slScore ? 'msl' : 'sl';
+  }
+
+  const uniqBullets = [];
+  for (const b of bullets) {
+    if (b && !uniqBullets.includes(b)) uniqBullets.push(b);
+  }
+  const showBullets = uniqBullets.slice(0, 3);
+
+  let headline;
+  let summaryLine;
+
+  if (winner === 'msl') {
+    headline = 'MSL is better here';
+    const parts = [];
+    if (extraCost != null && extraCost > 0) {
+      parts.push(`costs ${fmtMoney(extraCost)} more upfront`);
+    } else if (extraCost != null && extraCost <= 0) {
+      parts.push(`costs ${fmtMoney(Math.abs(extraCost))} less upfront`);
+    }
+    if (mslMax != null && slMax != null) {
+      parts.push(
+        `caps your worst-case loss at ${fmtMoney(mslMax)} vs ${fmtMoney(slMax)} for the SL`,
+      );
+    }
+    if (marginSaved != null && marginSaved > 0) {
+      parts.push('and uses less margin');
+    }
+    summaryLine = parts.length ? parts.join(' but ') + '.' : 'Risk/cost trade-off favors the capped MSL structure.';
+  } else if (winner === 'sl') {
+    headline = 'SL is better here';
+    const parts = [];
+    if (extraCost != null && extraCost > 0) {
+      parts.push(`MSL charges ${fmtMoney(extraCost)} more to enter`);
+    }
+    if (beWorse && beDiffPct != null) {
+      parts.push(`with a breakeven about ${beDiffPct.toFixed(1)}% higher`);
+    }
+    if (slMax != null) {
+      parts.push(`the SL keeps a lower breakeven but full ${fmtMoney(slMax)} downside to $0`);
+    }
+    summaryLine = parts.length ? parts.join(', and ') + '.' : 'Upfront cost and breakeven favor the simpler synthetic long.';
+  } else {
+    headline = 'Close call';
+    summaryLine =
+      'Neither structure clearly wins on cost, capped loss, and margin — compare the table below and your margin buffer.';
+    if (!showBullets.length) {
+      showBullets.push('Scores are within the close-call band on the documented rules.');
+    }
+  }
+
+  return {
+    winner,
+    headline,
+    summaryLine,
+    bullets: showBullets,
+    footer,
+    debug: { mslScore, slScore, extraCostRatio, lossRedPct, beDiffPct },
+  };
+}
+/* SL_VS_MSL_VERDICT_SYNC_END */
 // SL vs MSL COMPARISON
 // ═══════════════════════════════════════════════════════
 function _cmpIdxNear(chain, target) {
@@ -18168,6 +18390,57 @@ function _mslPickCall(callChain, price) {
   var idx = pick(0.45, 0.55); if (idx < 0) idx = pick(0.40, 0.60);
   if (idx < 0) { var dB = Infinity; for (var i = 0; i < callChain.strike.length; i++) { var k = callChain.strike[i]; if (k == null || k >= price) continue; var mid = callChain.mid ? callChain.mid[i] : null; if (mid == null || mid <= 0) continue; var intr = price - k, extr = mid - intr; if (extr <= 0) continue; var diff = Math.abs((intr / mid) - 0.5); if (diff < dB) { dB = diff; idx = i; } } }
   return idx;
+}
+var COMPARE_LAST_TICKER_KEY = 'oep-sl-vs-msl-last-ticker';
+function pickSlMslHoldingsTicker() {
+  if (!_brokerageHoldings || !_brokerageHoldings.length) return null;
+  var merged = applyHoldingGroupOverridesFront(_brokerageHoldings, _holdingGroupOverrides);
+  var have = Object.create(null);
+  for (var i = 0; i < merged.groups.length; i++) {
+    var g = merged.groups[i];
+    if (g.strategy === 'SL' || g.strategy === 'MSL') have[String(g.symbol || '').toUpperCase()] = true;
+  }
+  for (var t = 0; t < tickers.length; t++) if (have[tickers[t]]) return tickers[t];
+  return null;
+}
+function resolveCompareAutoTicker() {
+  if (!tickers.length) return null;
+  var last = null;
+  try { last = localStorage.getItem(COMPARE_LAST_TICKER_KEY); } catch (e) {}
+  if (last) {
+    var u = String(last).toUpperCase();
+    if (tickers.indexOf(u) >= 0) return u;
+  }
+  var fromH = pickSlMslHoldingsTicker();
+  if (fromH) return fromH;
+  return tickers[0];
+}
+function syncStripForCompareTab() {
+  var inp = document.getElementById('compare-ticker');
+  var cur = inp && inp.value.trim();
+  activeStripTicker = cur ? cur.toUpperCase() : null;
+  renderTickerStrip();
+}
+function maybeAutoOpenCompareTab() {
+  var activeTab = document.querySelector('.tab.active');
+  if (!activeTab || activeTab.dataset.tab !== 'compare') return;
+  if (_tabAutoOpenDone.compare) return;
+  _tabAutoOpenDone.compare = true;
+  if (!tickers.length) return;
+  var inp = document.getElementById('compare-ticker');
+  var current = inp && inp.value.trim();
+  if (current) {
+    activeStripTicker = current.toUpperCase();
+    renderTickerStrip();
+    runCompare(current);
+    return;
+  }
+  var tk = resolveCompareAutoTicker();
+  if (!tk) return;
+  if (inp) inp.value = tk;
+  activeStripTicker = tk;
+  renderTickerStrip();
+  runCompare(tk);
 }
 var _cmpMode = 'app';
 function setCmpMode(m) {
@@ -18249,29 +18522,32 @@ async function runCompare(forceTicker) {
     var html = priceBarHtml(ticker, pd, '4H');
     html += '<div style="font-size:11px;color:var(--text-muted);margin:2px 0 10px">Expiry <strong style="color:var(--accent)">' + expiryDisplay(expiry) + '</strong> · ' + dte + ' DTE · ' + (custom ? 'your strikes' : 'app picks') + '</div>';
 
-    // ---- Recommendation (heuristic from Laura's principles; she states no numeric SL-vs-MSL rule) ----
-    var rec, recCls, recWhy = [];
-    if (msl.c8 !== true) {
-      rec = 'WAIT — both heavy at this entry'; recCls = 'moderate';
-      recWhy.push('MSL risk is ' + (msl.riskVsStockPct != null ? fmt(msl.riskVsStockPct, 0) + '%' : '—') + ' of owning the stock — over Laura\'s 50% line. The call is pricey here (usually elevated IV); she waits for a lower price / lower IV. The SL is even heavier (full downside).');
-    } else if (!beWithin10) {
-      rec = 'SL — cleaner leverage'; recCls = 'strong';
-      recWhy.push('The MSL\'s breakeven is ' + (beDiffPct != null ? fmt(beDiffPct, 1) + '%' : '') + ' above the SL — outside Laura\'s 10% rule, so you\'d overpay for the downside protection. The SL keeps a clean 1:1 at a lower breakeven.');
-      if (riskRedPct != null) recWhy.push('Trade-off: you give up ~' + fmt(riskRedPct, 0) + '% risk reduction — only pick the SL if you have the margin buffer for full downside.');
-    } else if (msl.t1Pass === true) {
-      rec = 'MSL — best risk/reward'; recCls = 'strong';
-      if (riskRedPct != null) recWhy.push('About ' + fmt(riskRedPct, 0) + '% less capital at risk than the SL, for a breakeven only ' + (beDiffPct != null ? fmt(beDiffPct, 1) + '%' : '') + ' higher — inside Laura\'s 10% rule.');
-      recWhy.push('Credit &amp; risk gates both pass and you keep the roll levers — Laura\'s default on volatile names.');
-      if (crossPct != null && crossPct < -30) {
-        rec = 'MSL (lean) — mostly crash insurance'; recCls = 'moderate';
-        recWhy.push('Caveat: its risk cap only beats the SL below ~<strong>' + fmt(crossPct, 0) + '% (' + fmtDollar(crossS) + ')</strong> and it costs ' + (costMult != null ? fmt(costMult, 1) + '×' : 'more') + ' up front — in a moderate dip it can lose more. The edge is the capped tail + roll levers, not a cheaper drawdown.');
-      }
-    } else {
-      rec = 'SL — MSL not set up here'; recCls = 'moderate';
-      recWhy.push('The MSL\'s structure gates aren\'t both passing' + (msl.c2 !== true ? ' (put credit under 42% of width)' : '') + ', so its edge is weaker at these strikes. The SL is the cleaner play unless you can find a better put spread.');
+    var mslMargin100 = (msl.soldPutStrike != null && msl.boughtPutStrike != null)
+      ? (msl.soldPutStrike - msl.boughtPutStrike) * 100 : null;
+    var slMargin100 = sl.marginReq;
+    var svs = svsComputeVerdict({
+      slNetDebit100: slNet100,
+      mslNetDebit100: mslNet100,
+      slMaxLoss100: slMaxLoss,
+      mslMaxLoss100: mslMaxRisk,
+      slBreakeven: sl.breakeven,
+      mslBreakeven: msl.breakeven,
+      slMargin100: slMargin100,
+      mslMargin100: mslMargin100,
+    });
+    var svsCls = svs.winner === 'msl' ? 'strong' : (svs.winner === 'sl' ? 'moderate' : 'moderate');
+    html += '<div class="plan-roll-verdict sl-vs-msl-verdict ' + svsCls + '" style="margin-bottom:14px">' +
+      '<h4><strong>' + svs.headline + '</strong> — ' + svs.summaryLine + '</h4>';
+    if (svs.bullets && svs.bullets.length) {
+      html += '<ul style="margin:10px 0 0 18px;padding:0;font-size:12px;line-height:1.55;color:var(--text)">';
+      svs.bullets.forEach(function (b) { html += '<li style="margin-bottom:4px">' + b + '</li>'; });
+      html += '</ul>';
     }
-    html += '<div class="score-summary ' + recCls + '" style="margin-bottom:6px"><span class="score-label">🏆 Recommended: <strong>' + rec + '</strong></span></div>';
-    html += '<div style="font-size:11.5px;color:var(--text-muted);margin:0 0 14px;line-height:1.55">' + recWhy.map(function (w) { return '• ' + w; }).join('<br>') + '<br><span style="opacity:.7">(Guidance from Laura\'s principles — risk reduction, the 10% breakeven rule, and the ≤50%-of-stock gate — not a numeric rule she states. MR/timing is still your ETH-chart call.)</span></div>';
+    html += '<div style="margin-top:10px;font-size:10px;color:var(--text-muted)">' + svs.footer + '</div></div>';
+    if (msl.c8 !== true) {
+      html += '<div style="font-size:11px;color:var(--text-muted);margin:0 0 14px;line-height:1.5;border-left:3px solid var(--yellow);padding-left:10px">Laura\'s ≤50%-of-stock risk gate: MSL is ' +
+        (msl.riskVsStockPct != null ? fmt(msl.riskVsStockPct, 0) + '%' : '—') + ' of owning shares here — she often waits for a better IV/price before new MSL entries. MR/timing is still your chart call.</div>';
+    }
 
     function twoCol(label, a, b, hl) {
       return '<div style="display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:8px;padding:7px 12px;border-bottom:1px solid var(--border)' + (hl ? ';background:rgba(0,255,204,0.05)' : '') + '">' +
@@ -18359,6 +18635,9 @@ async function runCompare(forceTicker) {
 
     document.getElementById('compare-results').innerHTML = html;
     setStatus('compare-status', 'Done', 'ok');
+    activeStripTicker = ticker;
+    try { localStorage.setItem(COMPARE_LAST_TICKER_KEY, ticker); } catch (e) {}
+    renderTickerStrip();
     if (!custom) {
       var g = function (id) { return document.getElementById(id); };
       if (g('cmp-sl-strike') && !g('cmp-sl-strike').value) g('cmp-sl-strike').value = sl.callStrike;
@@ -18439,12 +18718,17 @@ function navigateToAnalyzer(ticker, strategy) {
   if (tab === 'put' || tab === 'cc' || tab === 'synth' || tab === 'msl') {
     _tabAutoOpenDone[tab] = false;
     syncStripForAnalyzerTab(tab);
+  } else if (tab === 'compare') {
+    _tabAutoOpenDone.compare = false;
+    syncStripForCompareTab();
   } else {
     renderTickerStrip();
   }
   scheduleMiniRankingsRefresh();
   if (tab === 'put' || tab === 'cc' || tab === 'synth' || tab === 'msl') {
     maybeAutoOpenAnalyzerTab(tab);
+  } else if (tab === 'compare') {
+    maybeAutoOpenCompareTab();
   }
   if (tab === 'holdings' && openRollManual && typeof activateHoldingsTab === 'function') {
     activateHoldingsTab({ openRollManual: true });
