@@ -18,7 +18,7 @@ test('strategy analyzers use Extras (not scored) divider after scored criteria',
 });
 
 test('CC scored criteria stay #1–#4 before extras block', () => {
-  const marker = '<h3>Covered Call — Score</h3><div class="criteria-list">';
+  const marker = '<h3>Covered Calls — Score</h3><div class="criteria-list">';
   const start = html.indexOf(marker);
   const end = html.indexOf('scorecardListClose(ccExtras', start);
   const ccBlock = html.slice(start, end);

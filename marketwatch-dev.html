@@ -459,9 +459,11 @@ header {
   padding: 0 20px;
   gap: 0;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
 }
 .tab {
-  padding: 11px 18px;
+  padding: 11px 14px;
   cursor: pointer;
   color: var(--text-muted);
   font-size: 12px;
@@ -469,7 +471,11 @@ header {
   border-bottom: 2px solid transparent;
   transition: all 0.15s;
   white-space: nowrap;
-  letter-spacing: 0.3px;
+  flex-shrink: 0;
+  letter-spacing: 0.2px;
+}
+@media (max-width: 1320px) {
+  .tab { padding: 10px 11px; font-size: 11px; letter-spacing: 0.15px; }
 }
 .tab:hover { color: var(--text); }
 .tab.active { color: var(--accent); border-bottom-color: var(--accent); text-shadow: 0 0 8px currentColor; }
@@ -2337,10 +2343,10 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 <!-- ═══ TAB BAR ═══ -->
 <div class="tab-bar">
   <div class="tab" data-tab="dashboard">Dashboard</div>
-  <div class="tab" data-tab="put">Cash-Secured Put</div>
-  <div class="tab" data-tab="cc">Covered Call</div>
-  <div class="tab" data-tab="synth">Synthetic Long</div>
-  <div class="tab" data-tab="msl">MSL</div>
+  <div class="tab" data-tab="put">Cash-Secured Puts</div>
+  <div class="tab" data-tab="cc">Covered Calls</div>
+  <div class="tab" data-tab="synth">Synthetic Long (SL)</div>
+  <div class="tab" data-tab="msl">Modified Synthetic Long (MSL)</div>
   <div class="tab" data-tab="msl-adjust">MSL Adjust</div>
   <div class="tab" data-tab="collar">Collars</div>
   <div class="tab" data-tab="compare">SL vs MSL</div>
@@ -2372,7 +2378,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <div class="dash-col">
       <div class="dash-col-header">
         <div class="dash-col-header-top">
-          <span class="dash-col-title">Cash-Secured Put</span>
+          <span class="dash-col-title">Cash-Secured Puts</span>
           <span class="dash-col-sub">Ranked by score</span>
         </div>
         <span class="dash-col-desc">Get paid to buy stocks at a discount</span>
@@ -2383,7 +2389,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <div class="dash-col">
       <div class="dash-col-header">
         <div class="dash-col-header-top">
-          <span class="dash-col-title">Covered Call</span>
+          <span class="dash-col-title">Covered Calls</span>
           <span class="dash-col-sub">Ranked by score</span>
         </div>
         <span class="dash-col-desc">Generate income on stocks you already own</span>
@@ -2394,7 +2400,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <div class="dash-col">
       <div class="dash-col-header">
         <div class="dash-col-header-top">
-          <span class="dash-col-title">Synthetic Long</span>
+          <span class="dash-col-title">Synthetic Long (SL)</span>
           <span class="dash-col-sub">Ranked by structure</span>
         </div>
         <span class="dash-col-desc">Replicate stock ownership with options</span>
@@ -2405,7 +2411,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <div class="dash-col">
       <div class="dash-col-header">
         <div class="dash-col-header-top">
-          <span class="dash-col-title">MSL</span>
+          <span class="dash-col-title">Modified Synthetic Long (MSL)</span>
           <span class="dash-col-sub">Ranked by structure</span>
         </div>
         <span class="dash-col-desc" title="Modified Synthetic Long — sell put + buy put + buy deep ITM call">Risk-reduced synthetic via put spread + ITM call</span>
@@ -2418,7 +2424,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 <!-- ═══ MY HOLDINGS (SnapTrade — feature-flagged) ═══ -->
 <div id="panel-holdings" class="panel">
   <div class="holdings-toolbar">
-    <span class="analyzer-label">Brokerage holdings</span>
+    <span class="analyzer-label">My Holdings</span>
     <button type="button" class="btn-primary" id="holdings-refresh-btn" onclick="refreshBrokerageHoldings(true)">Refresh</button>
     <label class="holdings-health-toggle" title="Add Laura course alerts (and bundled safety nets) when holdings load">
       <input type="checkbox" id="holdings-laura-auto-toggle" onchange="setHoldingsLauraAuto(this.checked)">Laura alerts on automatically
@@ -2456,7 +2462,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <div id="mini-rankings-put" class="mini-rankings"></div>
   <div class="analyzer-container">
     <div class="analyzer-status-row">
-      <span class="analyzer-label">Cash-Secured Put</span>
+      <span class="analyzer-label">Cash-Secured Puts</span>
       <span class="status-msg" id="put-status"></span>
       <span class="csp-intent-toggle" title="Income = sell OTM for premium, avoid assignment (30–45 DTE) · Accumulation = sell ATM/closer, 60–90+ DTE, to be assigned and own the shares at a discount">
         <button type="button" id="cspIntentIncome" class="csp-intent-btn on" onclick="setCspIntent('income')">Income</button>
@@ -2473,7 +2479,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <div id="mini-rankings-cc" class="mini-rankings"></div>
   <div class="analyzer-container">
     <div class="analyzer-status-row">
-      <span class="analyzer-label">Covered Call</span>
+      <span class="analyzer-label">Covered Calls</span>
       <span class="status-msg" id="cc-status"></span>
       <input type="hidden" id="cc-ticker" />
     </div>
@@ -2485,7 +2491,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 <div id="panel-collar" class="panel">
   <div class="analyzer-container">
     <div class="analyzer-status-row">
-      <span class="analyzer-label">Collar</span>
+      <span class="analyzer-label">Collars</span>
       <span class="status-msg" id="collar-status"></span>
       <input type="hidden" id="collar-ticker" />
     </div>
@@ -2555,7 +2561,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <div id="mini-rankings-synth" class="mini-rankings"></div>
   <div class="analyzer-container">
     <div class="analyzer-status-row">
-      <span class="analyzer-label">Synthetic Long</span>
+      <span class="analyzer-label">Synthetic Long (SL)</span>
       <span class="status-msg" id="synth-status"></span>
       <input type="hidden" id="synth-ticker" />
     </div>
@@ -2577,7 +2583,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <div id="mini-rankings-msl" class="mini-rankings"></div>
   <div class="analyzer-container">
     <div class="analyzer-status-row">
-      <span class="analyzer-label">MSL — Modified Synthetic Long</span>
+      <span class="analyzer-label">Modified Synthetic Long (MSL)</span>
       <span class="status-msg" id="msl-status"></span>
       <input type="hidden" id="msl-ticker" />
     </div>
@@ -2600,7 +2606,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 <div id="panel-msl-adjust" class="panel">
   <div class="analyzer-container">
     <div class="analyzer-status-row">
-      <span class="analyzer-label">MSL Adjust — Roll Calculator</span>
+      <span class="analyzer-label">MSL Adjust</span>
       <span class="status-msg" id="msladj-status"></span>
     </div>
     <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;line-height:1.5">
@@ -11302,19 +11308,19 @@ function renderHoldingsTable() {
   stockRows = prepareList(stockRows, false, { plainStockShares: true });
   otherRows = prepareList(otherRows, false);
   var sections = [
-    { title: 'Cash-Secured Put', key: 'CSP', items: byStrat.CSP, render: function(gs) {
+    { title: 'Cash-Secured Puts', key: 'CSP', items: byStrat.CSP, render: function(gs) {
       return gs.map(function(g) { return renderHoldingsGroupCard(g, hhScoreHealth(g, holdingHealthCtxForGroup(g))); }).join('');
     } },
-    { title: 'Covered Call', key: 'CC', items: byStrat.CC, render: function(gs) {
+    { title: 'Covered Calls', key: 'CC', items: byStrat.CC, render: function(gs) {
       return gs.map(function(g) { return renderHoldingsGroupCard(g, hhScoreHealth(g, holdingHealthCtxForGroup(g))); }).join('');
     } },
-    { title: 'Collar', key: 'Collar', items: byStrat.Collar, render: function(gs) {
+    { title: 'Collars', key: 'Collar', items: byStrat.Collar, render: function(gs) {
       return gs.map(function(g) { return renderHoldingsGroupCard(g, hhScoreHealth(g, holdingHealthCtxForGroup(g))); }).join('');
     } },
-    { title: 'Synthetic Long', key: 'SL', items: byStrat.SL, render: function(gs) {
+    { title: 'Synthetic Long (SL)', key: 'SL', items: byStrat.SL, render: function(gs) {
       return gs.map(function(g) { return renderHoldingsGroupCard(g, hhScoreHealth(g, holdingHealthCtxForGroup(g))); }).join('');
     } },
-    { title: 'MSL', key: 'MSL', items: byStrat.MSL, render: function(gs) {
+    { title: 'Modified Synthetic Long (MSL)', key: 'MSL', items: byStrat.MSL, render: function(gs) {
       return gs.map(function(g) { return renderHoldingsGroupCard(g, hhScoreHealth(g, holdingHealthCtxForGroup(g))); }).join('');
     } },
     { title: 'Stock', key: 'stock', items: stockRows, render: function(rows) { return renderHoldingsUngroupedRows(rows); } },
@@ -11629,10 +11635,10 @@ var _alertsOn = false;
 var _alertedA = {};
 function checkGradeAlerts() {
   var strats = [
-    { key: 'put',   score: 'putScore',   label: 'Cash-Secured Put' },
-    { key: 'cc',    score: 'ccScore',    label: 'Covered Call' },
-    { key: 'synth', score: 'synthScore', label: 'Synthetic Long' },
-    { key: 'msl',   score: 'mslScore',   label: 'MSL' }
+    { key: 'put',   score: 'putScore',   label: 'Cash-Secured Puts' },
+    { key: 'cc',    score: 'ccScore',    label: 'Covered Calls' },
+    { key: 'synth', score: 'synthScore', label: 'Synthetic Long (SL)' },
+    { key: 'msl',   score: 'mslScore',   label: 'Modified Synthetic Long (MSL)' }
   ];
   var current = [];
   tickers.forEach(function(t) {
@@ -12805,7 +12811,7 @@ async function runPut(forceTicker, overrideExpiry) {
     }
 
     var beLabel = 'Breakeven ≤ support' + (pd.support != null ? ' ' + fmtDollar(pd.support) : '') + ' or ≤ 200 SMA' + (pd.sma200 && !isNaN(pd.sma200) ? ' ' + fmtDollar(pd.sma200) : '');
-    html += '<div class="scorecard scorecard-tight"><h3>Cash-Secured Put — Score</h3><div class="criteria-list">';
+    html += '<div class="scorecard scorecard-tight"><h3>Cash-Secured Puts — Score</h3><div class="criteria-list">';
     html += critRow(1, (acq ? 'MR ≤ −1 (accumulation entry, still scored). Buy divergence is a chart note, not scored.' : 'MR ≤ −2 (Deeply Oversold) — required for an A. Buy divergence and confluence are chart notes, not scored.') + ' ' + wtPill('og'), c2, mrCtxPut.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxPut);
     html += critRow(2, beLabel + ' ' + wtPill('og'), c8,
@@ -13041,7 +13047,7 @@ async function runCC(forceTicker, overrideExpiry) {
       expirySelectHtml(expirations, bestExpiry, "runCC('" + ticker + "', this.value)")
     );
 
-    html += '<div class="scorecard scorecard-tight"><h3>Covered Call — Score</h3><div class="criteria-list">';
+    html += '<div class="scorecard scorecard-tight"><h3>Covered Calls — Score</h3><div class="criteria-list">';
     html += critRow(1, 'MR ≥ +2 (Deeply Overbought) — required for an A ' + wtPill('og'), c2, mrCtxCc.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxCc);
     html += critRow(2, 'Strike at or near resistance' + (pd.resistance != null ? ' (' + fmtDollar(pd.resistance) + (pd.resistanceKind ? ', ' + pd.resistanceKind : '') + ')' : '') + ' ' + wtPill('og'), c3Ticket, ticketStrike ? fmtDollar(ticketStrike) : 'N/A');
@@ -13312,7 +13318,7 @@ async function runCollar(forceTicker) {
 
     html += '<div style="margin:4px 0 12px"><button onclick="collarPosAddFromLast()" title="Save these legs so the app flags roll / BTC windows" style="padding:8px 16px;background:transparent;border:1px solid var(--accent);border-radius:6px;color:var(--accent);font-size:12px;font-weight:800;cursor:pointer">＋ Track this collar</button></div>';
 
-    html += '<div class="scorecard"><h3>Collar — Score <span style="color:var(--text-muted);font-weight:400;font-size:11px">(Laura\'s stated rules)</span></h3><div class="criteria-list">';
+    html += '<div class="scorecard"><h3>Collars — Score <span style="color:var(--text-muted);font-weight:400;font-size:11px">(Laura\'s stated rules)</span></h3><div class="criteria-list">';
     html += mrConfirmRow(ticker, 'top'); // +2 MR spike — your ETH call, not scored
     html += critRow(1, 'Short call above the 200 MA (Laura: "perfection")', c_call200, pd.sma200 != null ? fmtDollar(cap) + ' vs SMA ' + fmtDollar(pd.sma200) : 'N/A');
     if (mode === 'tax') html += critRow(2, 'Expiration past the 1-year (366-day) mark', c_dte, expiryDisplay(expiry) + ' · ' + dte + ' DTE');
@@ -13779,7 +13785,7 @@ async function runSynth(forceTicker, overrideExpiry) {
       compactNumCell('Put bid/ask', (slPut.bid != null && slPut.ask != null) ? fmtDollar(slPut.bid) + ' / ' + fmtDollar(slPut.ask) : '—', putSpreadPct != null ? fmt(putSpreadPct, 1) + '%' : ''),
       expirySelectHtml(expirations, bestExpiry, "runSynth('" + ticker + "', this.value)")
     );
-    html += '<div class="scorecard scorecard-tight"><h3>Synthetic Long — Score</h3><div class="criteria-list">';
+    html += '<div class="scorecard scorecard-tight"><h3>Synthetic Long (SL) — Score</h3><div class="criteria-list">';
     html += critRow(1, 'MR ≤ −2 (Deeply Oversold) — required for an A ' + wtPill('og'), c1, mrCtxSy.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxSy);
     html += critRow(2,'Furthest LEAPS beyond 1 year ' + wtPill('og'), c3, dte + ' days');
@@ -14972,7 +14978,7 @@ async function runMsl(forceTicker, overrideExpiry) {
     // Scorecard — ordered by weight: Tier-1 gates (2pt) first, then Tier-2 quality (1pt), then Tier-3 formality (1pt)
     var pPill2 = '<span class="wt-pill wt-t1"' + glossAttr('Tier-1 thesis gate — 2 points. Credit and risk have to pass before the other criteria matter.') + '>+2</span>';
     var pPill1 = '<span class="wt-pill wt-t2"' + glossAttr('Quality criterion — 1 point. I/E, net debit, DTE, and premium.') + '>+1</span>';
-    html += '<div class="scorecard scorecard-tight"><h3>MSL — Modified Synthetic Long — Score</h3><div class="criteria-list">';
+    html += '<div class="scorecard scorecard-tight"><h3>Modified Synthetic Long (MSL) — Score</h3><div class="criteria-list">';
     html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), c1, mrCtxMsl.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxMsl);
     html += critRow(2, 'Put credit ≥ 42% of width and width ≤ 20% of price ' + wtPill('og'), c2, (putCreditPct !== null ? fmt(putCreditPct,1) + '% credit' : '—') + (spreadWidthPct !== null ? ' · ' + fmt(spreadWidthPct, 0) + '% wide' : ''));
@@ -15758,7 +15764,7 @@ function buildMiniRankings(strategy, activeTicker) {
     }
   }
 
-  var stratLabel = { put: 'Cash-Secured Put', cc: 'Covered Call', synth: 'Synthetic Long', msl: 'MSL — Modified Synthetic Long' }[strategy];
+  var stratLabel = { put: 'Cash-Secured Puts', cc: 'Covered Calls', synth: 'Synthetic Long (SL)', msl: 'Modified Synthetic Long (MSL)' }[strategy];
 
   return '<div class="mini-rankings-header">' +
     '<span class="mini-rankings-title">Watchlist · ' + stratLabel + '</span>' +

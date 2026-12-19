@@ -34,10 +34,10 @@ test('Collar empty hint mentions roll through cap', () => {
   assert.match(html, /rolls the collar forward/);
 });
 
-test('marketwatch holdings UI lists Collar section after Covered Call', () => {
+test('marketwatch holdings UI lists Collars section after Covered Calls', () => {
   const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
-  const cc = dev.indexOf("title: 'Covered Call'");
-  const collar = dev.indexOf("title: 'Collar', key: 'Collar'");
-  assert.ok(cc > 0 && collar > cc, 'Collar section should follow Covered Call');
+  const cc = dev.indexOf("title: 'Covered Calls'");
+  const collar = dev.indexOf("title: 'Collars', key: 'Collar'");
+  assert.ok(cc > 0 && collar > cc, 'Collars section should follow Covered Calls');
   assert.ok(!dev.includes('byStrat.Collar.concat(customGroups'), 'Collar should not live under Other');
 });
