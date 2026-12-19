@@ -129,7 +129,41 @@ Dashboard **Ideal / Watch / Wait** is the structure badge (MR not included). The
 
 ---
 
-## 7. Quick verification after any change
+## 7. SnapTrade brokerage (optional, feature-flagged)
+
+Per-customer **read-only** brokerage holdings (E*TRADE, Schwab, Fidelity, Robinhood, etc.) via [SnapTrade](https://docs.snaptrade.com). Nothing is enabled until both Worker secrets are set.
+
+### Turn it on (owner checklist)
+
+1. Create a **SnapTrade Commercial** app at the SnapTrade dashboard; note **Client ID** and **Consumer Key**.
+2. Set Worker secrets (never commit these):
+   - `wrangler secret put SNAPTRADE_CLIENT_ID` / `SNAPTRADE_CONSUMER_KEY`, or Cloudflare dashboard → Worker → Settings → Variables.
+3. In SnapTrade, set the Connection Portal **redirect URL** to your production app origin (same as `ALLOWED_ORIGINS`), e.g. `https://…/OptionsEdgePro/` or your Netlify URL.
+4. Deploy the updated `worker.js` (and any `.mjs` modules if you upload a bundle).
+5. Add a **Cron Trigger** on the Worker (e.g. every 15 minutes during market days) so `scheduled()` can evaluate holding alerts between **8:30 AM–3:00 PM CT**.
+6. Open the app → Settings → **Brokerage** → **Connect brokerage** (tab **My Holdings** appears when enabled).
+
+### API surface (Worker)
+
+| Route | Purpose |
+|---|---|
+| `GET /api/brokerage/status` | `{ enabled: true/false }` — UI hidden when false |
+| `POST /api/brokerage/connect` | Connection Portal `redirectURI` |
+| `GET /api/brokerage/accounts` | Linked investment accounts |
+| `GET /api/brokerage/holdings` | Normalized positions (`?refresh=1` manual, rate-limited) |
+| `DELETE /api/brokerage/connection` | Disconnect + SnapTrade `deleteUser` |
+| `GET/POST/PUT/DELETE /api/holding-alerts` | Alert CRUD |
+| `POST /api/holding-alerts/events/read` | Mark inbox events read |
+
+**Storage (D1):** `snaptrade_users`, `brokerage_holdings_cache`, `holding_alerts`, `holding_alert_events` (auto-created in `ensureBrokerageSchema`).
+
+**Alerts:** Evaluated on the cron schedule during market hours; quotes from MarketData.app / TwelveData; MR from existing `user_mr_signals` / `mr_signals`. Triggered messages appear in the header **ALERTS** inbox; if the user enabled desktop notifications, holding alerts also use the same browser `Notification` API as A-grade alerts. There is **no email/push** outbound yet — add email via a future Worker integration (e.g. SendGrid) keyed off `holding_alert_events`.
+
+**Modules:** `snaptrade.mjs` (request signing), `snaptrade-holdings.mjs`, `holding-alerts.mjs`, `brokerage.mjs`. Optional bundle: `npm run build:worker` (esbuild).
+
+---
+
+## 8. Quick verification after any change
 
 - Frontend: hard-refresh (Ctrl/Cmd+Shift+R) after Netlify redeploys (~1–2 min).
 - Worker change: redeploy manually, then confirm the dashboard cards / login work.
