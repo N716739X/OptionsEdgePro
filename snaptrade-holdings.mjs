@@ -28,6 +28,11 @@ export function normalizeSnapTradePosition(pos, accountMeta) {
   const qty = Math.abs(units);
   const side = units > 0 ? 'long' : 'short';
   const avgCost = num(pos.cost_basis);
+  const price = num(pos.price);
+  const openPnl = num(pos.open_pnl);
+  const isOption = inst.kind === 'option';
+  const mult = isOption ? 100 : 1;
+  const marketValue = price != null && units != null ? units * price * mult : null;
   const accountId = accountMeta && accountMeta.id;
   const accountName = accountMeta && (accountMeta.name || accountMeta.institution_name);
 
@@ -44,6 +49,9 @@ export function normalizeSnapTradePosition(pos, accountMeta) {
       units,
       side,
       avgCost,
+      price,
+      openPnl,
+      marketValue,
       type: 'option',
       option: {
         strike,
@@ -66,6 +74,9 @@ export function normalizeSnapTradePosition(pos, accountMeta) {
       units,
       side,
       avgCost,
+      price,
+      openPnl,
+      marketValue,
       type: 'stock',
       option: null,
     };
