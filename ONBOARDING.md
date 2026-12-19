@@ -169,6 +169,8 @@ Pure logic lives in **`holding-manage.mjs`** (unit-tested). The browser copy is 
 
 Each grouped strategy (SL, MSL, CC, CSP, Collar) opens **Manage** with a plain-English **What to do now** box and **Set Laura's alerts** (one click, skips duplicates already in `/api/holding-alerts`).
 
+**My Holdings — auto Laura alerts (default on):** When holdings load or refresh, the app can create the same preset alerts automatically (`holding-laura-auto.mjs` → `HOLDING_LAURA_AUTO_SYNC` in HTML). Toggle **Laura alerts on automatically** in the holdings toolbar. Deletes are remembered by alert fingerprint in `localStorage` (`oep_laura_alert_dismissed_fps`) so a removed preset is not recreated.
+
 | Strategy | Alert (API type) | Label | Laura rule vs safety |
 |---|---|---|---|
 | **MSL** | `mr_minus_2` | Ticker MR ≤ −2 (4H) | **Laura rule** — only roll trigger (ONBOARDING §MSL Adjust; `mslRollWindowState` in `worker.js`) |
@@ -209,7 +211,7 @@ Pure scoring lives in **`holding-health.mjs`** (`scoreHoldingHealth`). Every thr
 | P&amp;L / alerts | **most** | `app` | Loss vs cost basis; no alerts set |
 | Score bands | **all** | `app` | 75+ good, 50–74 watch, &lt;50 act; no-alert −8 |
 
-Reason strings on each card prefix **Laura rule** or **Safety net (app)** to match the Manage modal alert tags. Cards sort act → watch → good within each section; toolbar summary supports **Show problems only** (`localStorage` key `oep_holdings_show_problems_only`).
+Reason strings on each card prefix **Laura rule** or **Safety net (app)** to match the Manage modal alert tags, and cite the **current underlying price** vs strikes/breakeven where spot is known. Each trade card header shows the same underlying quote (dashboard / broker fallback), day % change when available, and a muted **as of** timestamp. Cards sort act → watch → good within each section; toolbar summary supports **Show problems only** (`localStorage` key `oep_holdings_show_problems_only`).
 
 ---
 

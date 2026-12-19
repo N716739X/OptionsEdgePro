@@ -56,7 +56,7 @@ test('CSP: Laura take profit when mark is tiny vs credit', () => {
     }],
   };
   const h = scoreHoldingHealth(g, { underlyingPrice: 200, mr: 0, dte: 90, alerts: [{ armed: true, symbol: 'AAPL' }] });
-  assert.ok(h.reasons.some((r) => /Laura rule — Take profit: 80–90% of max/.test(r)));
+  assert.ok(h.lauraLine && /Laura: Take profit/.test(h.lauraLine));
 });
 
 test('CSP: spot below short put is act (safety net) with numbers', () => {
@@ -89,7 +89,7 @@ test('SL: no 120-day watch tier', () => {
 test('MSL Laura bottom signal message', () => {
   const g = { strategy: 'MSL', symbol: 'TSLA', soldPutStrike: 300, expiry: '2028-12-15', legs: [] };
   const h = scoreHoldingHealth(g, { underlyingPrice: 350, mr: -2.5, dte: 700, alerts: [{ armed: true, symbol: 'TSLA' }] });
-  assert.ok(h.reasons.some((r) => /Laura rule — Bottom signal — roll long call down/.test(r)));
+  assert.match(h.lauraLine, /Laura: Bottom signal — roll long call down/);
 });
 
 test('bottomSignalOpen honors buy divergence', () => {

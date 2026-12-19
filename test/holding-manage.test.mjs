@@ -129,8 +129,8 @@ test('Laura alert presets for each strategy', () => {
   assert.ok(cc.some((p) => p.body.type === 'mr_plus_2'));
 
   const sl = lauraHoldingAlertPresets({ strategy: 'SL', symbol: 'NVDA', legs: TSLA_MSL.legs.slice(0, 1) });
-  assert.ok(sl.every((p) => p.kind === 'safety'));
-  assert.equal(sl.some((p) => p.body.type === 'mr_minus_2'), false);
+  assert.ok(sl.some((p) => p.kind === 'laura' && p.body.type === 'mr_minus_2'));
+  assert.ok(sl.some((p) => p.kind === 'safety' && p.body.type === 'option_dte'));
 
   const collar = lauraHoldingAlertPresets({
     strategy: 'Collar',
