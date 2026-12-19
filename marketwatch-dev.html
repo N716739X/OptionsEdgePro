@@ -264,12 +264,39 @@ header {
 .holdings-side-long { color: var(--green); font-weight: 800; font-size: 10px; text-transform: uppercase; }
 .holdings-side-short { color: var(--red); font-weight: 800; font-size: 10px; text-transform: uppercase; }
 .holdings-group-card { border: 1px solid var(--border2); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: rgba(0,0,0,0.12); overflow: visible; }
-.holdings-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; overflow: visible; }
-.holdings-group-head-spacer { flex: 1 1 16px; min-width: 8px; }
-.holdings-group-actions { display: flex; flex-shrink: 0; align-items: center; gap: 6px; margin-left: auto; order: 20; }
+.holdings-group-head {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-bottom: 6px;
+  overflow: visible;
+  min-width: 0;
+}
+@media (max-width: 700px) {
+  .holdings-group-head { flex-wrap: wrap; }
+}
+.holdings-group-head .holdings-group-meta { min-width: 0; }
+.holdings-group-head .holdings-alert-badge { flex-shrink: 0; }
+.holdings-group-actions {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.holdings-group-actions .holdings-card-plan-roll,
+.holdings-group-actions .holdings-card-manage,
+.holdings-group-actions .holdings-more-btn {
+  padding: 4px 10px;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
 .holdings-more-menu { position: relative; flex-shrink: 0; }
-.holdings-more-btn { min-width: 58px; width: 58px; padding: 4px 6px; font-size: 11px; box-sizing: border-box; text-align: center; }
-.holdings-more-placeholder { display: inline-block; flex-shrink: 0; width: 58px; min-width: 58px; height: 1px; }
+.holdings-more-btn { min-width: 58px; width: auto; text-align: center; }
+.holdings-more-placeholder { display: inline-block; flex-shrink: 0; width: 58px; min-width: 58px; height: 26px; visibility: hidden; }
 .holdings-more-drop {
   position: absolute;
   right: 0;
@@ -11364,13 +11391,13 @@ function hcaBuildGroupCardActionsHtml(opts) {
   let html = '<div class="holdings-group-actions">';
   if (o.planRollOnclick) {
     html +=
-      '<button type="button" class="' + rollBtnCls + ' holdings-card-plan-roll" style="padding:4px 10px;font-size:11px" onclick="' +
+      '<button type="button" class="' + rollBtnCls + ' holdings-card-plan-roll" onclick="' +
       o.planRollOnclick +
       '">Plan a roll</button>';
   }
   if (o.manageOnclick) {
     html +=
-      '<button type="button" class="btn-primary holdings-card-manage" style="padding:4px 10px;font-size:11px" onclick="' +
+      '<button type="button" class="btn-primary holdings-card-manage" onclick="' +
       o.manageOnclick +
       '">Manage</button>';
   }
@@ -12191,10 +12218,9 @@ function renderHoldingsGroupCard(g, health) {
       renderHoldingsSymbolSpotHtml(g.symbol, g) +
       '<span class="holdings-group-meta">' + (g.expiry || '') + ' · ' + net + '</span>' +
       renderHoldingsAlertBadgeHtml(g) +
-      '<span class="holdings-group-head-spacer"></span>' +
       actionsHtml +
-      renderHoldingsHealthBarHtml(h) +
-    '</div>';
+    '</div>' +
+    renderHoldingsHealthBarHtml(h);
   html += renderHoldingsStrikeLadderHtml(g);
   var legCtx = { strategy: g.strategy, cardExpiry: g.expiry || '', group: g };
   var showLegChecks = !!_holdingsGroupPickMode;
