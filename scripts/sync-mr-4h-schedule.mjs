@@ -38,6 +38,6 @@ if (!re.test(html)) {
   console.error('Markers not found in marketwatch-dev.html — add', START, 'and', END);
   process.exit(1);
 }
-html = html.replace(re, block);
+html = html.replace(re, () => block);
 writeFileSync(htmlPath, html);
 console.log('Synced MR 4H schedule into marketwatch-dev.html');

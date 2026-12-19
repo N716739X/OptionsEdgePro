@@ -78,9 +78,9 @@ if (!re.test(html)) {
     console.error('MR end marker missing');
     process.exit(1);
   }
-  html = html.replace(insertAfter, insertAfter + '\n' + block);
+  html = html.replace(insertAfter, () => insertAfter + '\n' + block);
 } else {
-  html = html.replace(re, block);
+  html = html.replace(re, () => block);
 }
 writeFileSync(htmlPath, html);
 console.log('Synced support/resistance into marketwatch-dev.html');
