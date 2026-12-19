@@ -331,6 +331,15 @@ header {
 .holdings-alerts-block { margin-top: 20px; }
 .holdings-alerts-block h4 { font-size: 12px; color: var(--accent); margin-bottom: 8px; }
 .holding-manage-modal { width: min(560px, 96vw); max-height: 90vh; overflow: auto; }
+.plan-roll-verdict { border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; border: 2px solid var(--border2); }
+.plan-roll-verdict h4 { margin: 0 0 8px; font-size: 17px; line-height: 1.35; }
+.plan-roll-verdict p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text); }
+.plan-roll-checklist { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; font-size: 12.5px; }
+.plan-roll-checklist-row { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border: 1px solid var(--border2); border-radius: 8px; background: rgba(0,0,0,0.1); }
+.plan-roll-checklist-ic { font-weight: 800; min-width: 18px; }
+.plan-roll-details { margin-bottom: 10px; border: 1px solid var(--border2); border-radius: 8px; padding: 0 12px 10px; background: rgba(0,0,0,0.08); }
+.plan-roll-details > summary { cursor: pointer; font-weight: 700; font-size: 12px; padding: 10px 0; color: var(--accent); }
+.plan-roll-details-body { font-size: 12px; line-height: 1.5; color: var(--text); }
 .holding-manage-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
 .holding-manage-signal { font-size: 13px; font-weight: 800; padding: 4px 10px; border-radius: 6px; }
 .holding-manage-signal.hold { background: rgba(0, 200, 120, 0.15); color: var(--green); }
@@ -15820,6 +15829,163 @@ async function loadMslAdjExpirations(tickerOverride, wantExp) {
 }
 
 // ═══════════════════════════════════════════════════════
+/* MSL_ROLL_VERDICT_SYNC_START — scripts/sync-msl-roll-verdict-front.mjs */
+function fmtStrike(k) {
+  if (k == null || !Number.isFinite(Number(k))) return '—';
+  var n = Number(k);
+  var s = Math.abs(n - Math.round(n)) < 0.001 ? String(Math.round(n)) : n.toFixed(2);
+  return '$' + s;
+}
+
+function fmtMr(mr) {
+  if (mr == null || !Number.isFinite(Number(mr))) return '—';
+  var n = Number(mr);
+  var sign = n > 0 ? '+' : '';
+  return sign + n.toFixed(1);
+}
+
+function fmtCashPerShare(amount, isCredit) {
+  var a = Math.abs(hmNum(amount) || 0);
+  var label = isCredit ? 'credit' : 'debit';
+  return `about $${a.toFixed(2)} ${label}`;
+}
+
+/**
+ * One leg roll line for the green verdict card.
+ */
+function mrvFormatRollLegPlain({ leg, fromStrike, toStrike, amount, isCredit }) {
+  var sell = fmtStrike(fromStrike);
+  var buy = fmtStrike(toStrike);
+  var cash = fmtCashPerShare(amount, isCredit);
+  if (leg === 'put') {
+    return `Sell ${sell} put, buy ${buy} put for ${cash}`;
+  }
+  return `Sell ${sell} call, buy ${buy} call for ${cash}`;
+}
+
+/**
+ * @returns {{ bottomMr: boolean, buyDiv: boolean, confluence: boolean }}
+ */
+function mrvPlanRollChecklistState({ mrDeep, buyDivConfirmed, confluence }) {
+  return {
+    bottomMr: !!mrDeep,
+    buyDiv: !!buyDivConfirmed,
+    confluence: !!confluence,
+  };
+}
+
+/**
+ * @typedef {'wait'|'window_no_price'|'roll_now'} RollVerdictKind
+ */
+
+/**
+ * @param {object} input
+ * @returns {{
+ *   kind: RollVerdictKind,
+ *   headline: string,
+ *   reason: string,
+ *   rollLines: string[],
+ * }}
+ */
+function mrvComputeMslRollVerdict(input) {
+  var ticker = String(input.ticker || '').toUpperCase();
+  var isSlRoll = !!input.isSlRoll;
+  var hasMR = !!input.hasMR;
+  var mr = hmNum(input.mr);
+  var buyDivConfirmed = !!input.buyDivConfirmed;
+  var confluence = !!input.confluence;
+  var callStrike = hmNum(input.callStrike);
+  var putStrike = hmNum(input.putStrike);
+  var bestCall = input.bestCall || null;
+  var bestPut = input.bestPut || null;
+
+  var mrDeep = hasMR && mr != null && mr <= -2;
+  var rollOpen = mrDeep || buyDivConfirmed;
+
+  if (!rollOpen) {
+    var reason;
+    if (!hasMR) {
+      reason = ticker
+        ? `No MR reading for ${ticker} — set up its TradingView alert to know when to roll.`
+        : 'No MR reading — set up TradingView alerts to know when to roll.';
+    } else {
+      reason = `Laura rolls only near a bottom (MR at or below −2, or a buy divergence). MR is ${fmtMr(mr)} now.`;
+    }
+    return {
+      kind: 'wait',
+      headline: 'Wait — no roll window yet',
+      reason,
+      rollLines: [],
+    };
+  }
+
+  var callOk = !!(bestCall && bestCall.viable !== false && callStrike != null);
+  var putOk = !!(bestPut && bestPut.viable !== false && putStrike != null && !isSlRoll);
+  var hasPricedRoll = isSlRoll ? callOk : (callOk || putOk);
+
+  if (!hasPricedRoll) {
+    return {
+      kind: 'window_no_price',
+      headline: 'Roll window open — but no strike is cheap enough yet',
+      reason: 'Check again later when the chain offers a roll that passes Laura\'s pricing rules.',
+      rollLines: [],
+    };
+  }
+
+  var rollLines = [];
+  if (callOk) {
+    rollLines.push(mrvFormatRollLegPlain({
+      leg: 'call',
+      fromStrike: callStrike,
+      toStrike: bestCall.strike,
+      amount: bestCall.amount,
+      isCredit: !!bestCall.isCredit,
+    }));
+  }
+  if (putOk) {
+    rollLines.push(mrvFormatRollLegPlain({
+      leg: 'put',
+      fromStrike: putStrike,
+      toStrike: bestPut.strike,
+      amount: bestPut.amount,
+      isCredit: true,
+    }));
+  }
+
+  var headline = rollLines.length === 1
+    ? `Roll now: ${rollLines[0]}`
+    : `Roll now: ${rollLines.join('. ')}`;
+
+  return {
+    kind: 'roll_now',
+    headline,
+    reason: 'Prices use conservative natural quotes; confirm in your broker before placing orders.',
+    rollLines,
+  };
+}
+/* MSL_ROLL_VERDICT_SYNC_END */
+function renderPlanRollVerdictCard(verdict) {
+  var border = verdict.kind === 'roll_now' ? 'var(--green)' : 'var(--yellow)';
+  var bg = verdict.kind === 'roll_now' ? 'rgba(0,180,120,0.12)' : 'rgba(255,200,0,0.1)';
+  return '<div class="plan-roll-verdict" style="border-color:' + border + ';background:' + bg + '">' +
+    '<h4 style="color:' + border + '">' + verdict.headline + '</h4>' +
+    '<p>' + verdict.reason + '</p></div>';
+}
+function renderPlanRollChecklist(chk) {
+  function row(ok, label) {
+    var ic = ok ? '✓' : '✗';
+    var col = ok ? 'var(--green)' : 'var(--text-muted)';
+    return '<div class="plan-roll-checklist-row"><span class="plan-roll-checklist-ic" style="color:' + col + '">' + ic + '</span><span>' + label + '</span></div>';
+  }
+  return '<div class="plan-roll-checklist">' +
+    row(chk.bottomMr, 'Bottom signal — 4H MR at or below −2 (not on the way down)') +
+    row(chk.buyDiv, 'Buy divergence — tick the box above if your chart shows a buy divergence') +
+    row(chk.confluence, 'Price at support or 200-day SMA (extra context only; does not open the roll window alone)') +
+  '</div>';
+}
+function planRollDetailsWrap(title, bodyHtml) {
+  return '<details class="plan-roll-details"><summary>' + title + '</summary><div class="plan-roll-details-body">' + bodyHtml + '</div></details>';
+}
 /* MSL_ROLL_HOLDINGS_SYNC_START — scripts/sync-msl-roll-holdings-front.mjs */
 /** Signed contracts: negative = short, positive = long (brokerage + manual groups). */
 function mrhSignedLegUnits(leg) {
@@ -16541,78 +16707,45 @@ async function runMslAdjust() {
 
     setStatus('msladj-status', 'Done', 'ok');
     var mrZ = hasMR ? mrZone(mr) : { label: '—' };
-
-    var gateLabel, gateCls, gateMsg;
-    if (rollOpen) {
-      gateCls = 'ok';
-      gateLabel = 'OK to roll — window open';
-      gateMsg = buyDivConfirmed && !mrDeep
-        ? 'Buy divergence confirmed. Use strikes below that pass Laura\'s pricing rules.'
-        : 'MR ≤ −2 — primary roll trigger.' + (confluence ? ' Price is at/below support or the 200-day SMA (confluence).' : '');
-    } else if (mrClose) {
-      gateCls = 'warn';
-      gateLabel = 'Close zone (−1.5 to −2)';
-      gateMsg = 'MR is between −1.5 and −2 — not an automatic roll. Confirm support or buy divergence before rolling.';
-    } else if (!hasMR) {
-      gateCls = 'warn';
-      gateLabel = 'MR unknown';
-      gateMsg = 'No 4H IA-Mean-Reversion reading for this ticker — set it in TV MR Setup, or tick Buy divergence confirmed after your chart check.';
-    } else {
-      gateCls = 'bad';
-      gateLabel = 'Wait — roll window closed';
-      gateMsg = 'Need MR ≤ −2 or buy-divergence confirmation. SMA / support alone do not open the window.' +
-        (hasMR ? ' MR is ' + fmt(mr, 2) + '.' : '') +
-        (confluence ? ' (Confluence at support / 200 SMA is present but informational only.)' : '');
-    }
-    var gateColor = gateCls === 'ok' ? 'var(--green)' : gateCls === 'warn' ? 'var(--yellow)' : 'var(--red)';
-    var gateIcon = gateCls === 'ok' ? '✅' : gateCls === 'warn' ? '⚠️' : '⛔';
-    var gateChip = function(ok, label, val) {
-      var c = ok === true ? 'var(--green)' : ok === false ? 'var(--text-muted)' : 'var(--accent)';
-      var ic = ok === true ? '✓' : ok === false ? '·' : 'ℹ';
-      return '<span style="color:var(--text-muted)"><span style="color:' + c + ';font-weight:800">' + ic + '</span> <b style="color:var(--text)">' + label + '</b>' + (val ? ' — ' + val : '') + '</span>';
-    };
+    var verdict = mrvComputeMslRollVerdict({
+      ticker: ticker,
+      isSlRoll: isSlRoll,
+      hasMR: hasMR,
+      mr: mr,
+      buyDivConfirmed: buyDivConfirmed,
+      confluence: confluence,
+      callStrike: callStrike,
+      putStrike: isSlRoll ? null : putStrike,
+      bestCall: bestCall,
+      bestPut: bestPut,
+    });
+    var chk = mrvPlanRollChecklistState({ mrDeep: mrDeep, buyDivConfirmed: buyDivConfirmed, confluence: confluence });
 
     var beCell = (estBE !== null ? fmtDollar(estBE) + ' live' : '—') +
       (costBE !== null ? ' · ' + fmtDollar(costBE) + ' cost basis' : '');
 
-    var html = priceBarHtml(ticker, pd, '4H');
-    html += '<div class="info-box">' +
+    var positionInner = priceBarHtml(ticker, pd, '4H');
+    positionInner += '<div class="info-box">' +
       '<div class="info-item"><div class="info-label">Expiry (' + (expIsYours ? 'Yours' : 'Farthest') + ')</div><div class="info-val">' + expiry + '</div></div>' +
       '<div class="info-item"><div class="info-label">DTE</div><div class="info-val">' + dte + '</div></div>' +
       '<div class="info-item" title="' + (mrParts(ticker, mr).unset ? 'Set MR in TV MR Setup' : mrParts(ticker, mr).tip) + '"><div class="info-label">MR</div><div class="info-val">' + (hasMR ? mrFooterHtml(ticker, mr) : '<span class="mr-pill mr-unset">MR unknown</span>') + '</div></div>' +
       '<div class="info-item"><div class="info-label">vs 200-day SMA</div><div class="info-val ' + (confluence && pd.sma200 && pd.price <= pd.sma200 ? 'up' : '') + '">' + (smaDistPct !== null ? (smaDistPct >= 0 ? '+' : '') + fmt(smaDistPct,1) + '%' : '—') + '</div></div>' +
       '<div class="info-item"><div class="info-label">Breakeven</div><div class="info-val">' + beCell + '</div></div>' +
     '</div>';
-    if (expMismatchNote) html += '<div class="btc-note" style="margin-bottom:10px">' + expMismatchNote + '</div>';
+    if (expMismatchNote) positionInner += '<div class="btc-note" style="margin-bottom:10px">' + expMismatchNote + '</div>';
+    if (missingNote) positionInner += '<div class="notice">⚠ ' + missingNote + '</div>';
 
-    html += '<div style="border:1px solid ' + gateColor + ';background:rgba(0,0,0,0.16);border-radius:10px;padding:12px 14px;margin-bottom:12px">' +
-      '<div style="font-size:13px;font-weight:800;color:' + gateColor + ';margin-bottom:5px">' + gateIcon + ' Roll signal: ' + gateLabel + '</div>' +
-      '<div style="font-size:11px;color:var(--text);line-height:1.5">' + gateMsg + '</div>' +
-      '<div style="display:flex;flex-wrap:wrap;gap:16px;margin-top:9px;font-size:11px">' +
-        gateChip(mrDeep, 'MR ≤ −2', hasMR ? fmt(mr,2) : 'unknown — TV MR Setup') +
-        gateChip(buyDivConfirmed, 'Buy divergence', buyDivConfirmed ? 'confirmed' : 'not ticked') +
-        gateChip(confluence, 'SMA / support confluence', confluence ? 'present (context only)' : 'not at levels') +
-      '</div>' +
-    '</div>';
-
-    html += '<div style="border:1px solid var(--border);background:rgba(0,0,0,0.12);border-radius:10px;padding:12px 14px;margin-bottom:12px;font-size:11.5px;line-height:1.55;color:var(--text)">' +
-      '<div style="font-size:12px;font-weight:800;color:var(--accent);margin-bottom:6px">Laura guidance (informational)</div>' +
-      '<div style="margin-bottom:6px"><b>Phase two at a believed bottom:</b> sell the long put to close and convert part of the position to a synthetic long — at most ⅓–½ of contracts. Extra margin is roughly short-put strike × 100 × contracts sold.</div>' +
+    var lauraInner = '<div style="margin-bottom:6px"><b>Phase two at a believed bottom:</b> sell the long put to close and convert part of the position to a synthetic long — at most ⅓–½ of contracts. Extra margin is roughly short-put strike × 100 × contracts sold.</div>' +
       '<div style="margin-bottom:6px"><b>Roll out in time:</b> later LEAPS for about 2–4% — taxable outside retirement accounts.</div>' +
       '<div style="margin-bottom:6px"><b>Take profit on short put:</b> buy back at 10–20% of original credit when the narrative still holds.</div>' +
-      '<div style="margin-bottom:6px"><b>Margin:</b> widening the put spread adds $100 × width change per contract — skip if you cannot afford it.</div>' +
-      '<div><b>Narrative check:</b> if the thesis changed, closing at a small loss is fine — do not force an adjust.</div>' +
+      '<div style="margin-bottom:6px"><b>Margin:</b> widening the put spread adds $100 × strike change per contract — skip if you cannot afford it.</div>' +
+      '<div><b>Narrative check:</b> if the thesis changed, closing at a small loss is fine — do not force an adjust.</div>';
+
+    var tvInner = '<div style="display:flex;flex-direction:column;gap:8px">' +
+      '<div><b>① Mean-BT crosses below −2</b> on <b>4H</b>.' + (hasMR ? ' <span style="color:var(--text-muted)">Now: MR ' + ((mr > 0 ? '+' : '') + Number(mr).toFixed(2)) + ' · ' + mrZ.label + '.</span>' : ' <span style="color:var(--text-muted)">MR unknown — set in TV MR Setup.</span>') + '</div>' +
+      '<div><b>② Price vs 200-day SMA</b> — confluence context.' + (pd.sma200 ? ' <span style="color:var(--text-muted)">200 SMA ≈ ' + fmtDollar(pd.sma200) + '.</span>' : '') + '</div>' +
+      (!isNaN(shortStrike) ? '<div><b>③ Price at ' + fmtDollar(shortStrike) + '</b> — your short put; watch for −2 MR.</div>' : '') +
     '</div>';
-
-    html += '<div style="border:1px solid var(--border);background:rgba(0,0,0,0.16);border-radius:10px;padding:12px 14px;margin-bottom:12px">' +
-      '<div style="font-size:12.5px;font-weight:800;color:var(--accent);margin-bottom:3px">📟 TradingView alerts for the next roll window</div>' +
-      '<div style="display:flex;flex-direction:column;gap:8px;font-size:11.5px;line-height:1.5;color:var(--text)">' +
-        '<div><b>① Mean-BT crosses below −2</b> on <b>4H</b>.' + (hasMR ? ' <span style="color:var(--text-muted)">Now: MR ' + ((mr > 0 ? '+' : '') + Number(mr).toFixed(2)) + ' · ' + mrZ.label + '.</span>' : ' <span style="color:var(--text-muted)">MR unknown — set in TV MR Setup.</span>') + '</div>' +
-        '<div><b>② Price vs 200-day SMA</b> — confluence context.' + (pd.sma200 ? ' <span style="color:var(--text-muted)">200 SMA ≈ ' + fmtDollar(pd.sma200) + '.</span>' : '') + '</div>' +
-        (!isNaN(shortStrike) ? '<div><b>③ Price at ' + fmtDollar(shortStrike) + '</b> — your short put; price here — watch for −2 MR.</div>' : '') +
-      '</div></div>';
-
-    if (missingNote) html += '<div class="notice">⚠ ' + missingNote + '</div>';
 
     function scanTable(title, cands, best, amtLabel, pctLabel, ruleText, leg) {
       if (!cands.length) return '<div class="chain-section"><h3>' + title + '</h3><div class="btc-note">No roll-down strikes with usable bid/ask on this expiry.</div></div>';
@@ -16646,9 +16779,9 @@ async function runMslAdjust() {
         ' ★ = nearest strike that <b>passes</b> with OI ≥ 100 (natural prices). Pass/fail uses conservative debit/credit.</div></div>';
     }
 
-    html += scanTable('Roll Call Down', callCands, bestCall, 'Debit/Credit', '% of width (≤' + Math.round(CALL_MAX * 100) + ')', 'Roll the long call down for debit ≤' + Math.round(CALL_MAX * 100) + '% of roll width.' + (relax ? ' Relaxed to ~33% with MR ≤ −2 + confluence.' : '') + (isSlRoll ? ' (SL — call roll only.)' : ''), 'call');
+    var candidatesInner = scanTable('Roll Call Down', callCands, bestCall, 'Debit/Credit', '% of width (≤' + Math.round(CALL_MAX * 100) + ')', 'Roll the long call down for debit ≤' + Math.round(CALL_MAX * 100) + '% of strike change.' + (relax ? ' Relaxed to ~33% with MR ≤ −2 + confluence.' : '') + (isSlRoll ? ' (SL — call roll only.)' : ''), 'call');
     if (!isSlRoll) {
-      html += scanTable('Roll Long Put Down', putCands, bestPut, 'Credit', '% of width (≥' + Math.round(PUT_MIN * 100) + ')', 'Roll the long put down for credit ≥' + Math.round(PUT_MIN * 100) + '% of roll width.' + (relax ? ' Relaxed to ~55% with MR ≤ −2 + confluence.' : ''), 'put');
+      candidatesInner += scanTable('Roll Long Put Down', putCands, bestPut, 'Credit', '% of width (≥' + Math.round(PUT_MIN * 100) + ')', 'Roll the long put down for credit ≥' + Math.round(PUT_MIN * 100) + '% of strike change.' + (relax ? ' Relaxed to ~55% with MR ≤ −2 + confluence.' : ''), 'put');
     }
 
     var callDebit = bestCall ? bestCall.amount : null;
@@ -16665,7 +16798,7 @@ async function runMslAdjust() {
 
     if (bestCall || bestPut) {
       var recLabel = (bestCall ? 'call → ' + fmtDollar(bestCall.strike) : '—') + ' · ' + (bestPut ? 'put → ' + fmtDollar(bestPut.strike) : '—');
-      html += '<div class="chain-section"><h3>Paired Roll — Net Effect (' + recLabel + ')</h3><div class="scenarios"><div class="scenario-card">' +
+      candidatesInner += '<div class="chain-section"><h3>Paired Roll — Net Effect (' + recLabel + ')</h3><div class="scenarios"><div class="scenario-card">' +
         '<div class="sc-row"><span class="sc-key">Net cash · per contract</span><span class="sc-val ' + (netCashShare <= 0 ? 'up' : 'down') + '">' +
         (netCashShare <= 0 ? '+$' + fmt(netCash100, 0) + ' credit' : '−$' + fmt(netCash100, 0) + ' debit') + '</span></div>' +
         (curSpreadMargin100 != null ? '<div class="sc-row"><span class="sc-key">Spread margin</span><span class="sc-val">$' + fmt(curSpreadMargin100, 0) + ' → $' + fmt(newSpreadMargin100, 0) + ' (+$' + fmt(addedMargin100, 0) + ')</span></div>' : '') +
@@ -16685,12 +16818,17 @@ async function runMslAdjust() {
             : 'Net <b style="color:var(--red)">DEBIT $' + fmt(Math.abs(amtPerShare), 2) + '/sh</b> (−$' + fmt(perContract, 0) + '/contract)') +
             (pct !== null ? ' · ' + fmt(pct, 0) + '% of width' : '') + '</div></div>';
       };
-      html += '<div class="chain-section"><h3>Order Tickets</h3>';
-      if (bestCall) html += rollTicket('① Call roll', callStrike, bestCall.strike, 'CALL', bestCall.amount, bestCall.pct, bestCall.isCredit);
-      if (bestPut) html += rollTicket('② Put roll', putStrike, bestPut.strike, 'PUT', bestPut.amount, bestPut.pct, true);
-      html += '</div>';
+      candidatesInner += '<div class="chain-section"><h3>Order Tickets</h3>';
+      if (bestCall) candidatesInner += rollTicket('① Call roll', callStrike, bestCall.strike, 'CALL', bestCall.amount, bestCall.pct, bestCall.isCredit);
+      if (bestPut) candidatesInner += rollTicket('② Put roll', putStrike, bestPut.strike, 'PUT', bestPut.amount, bestPut.pct, true);
+      candidatesInner += '</div>';
     }
 
+    var html = renderPlanRollVerdictCard(verdict) + renderPlanRollChecklist(chk);
+    html += planRollDetailsWrap('Position details', positionInner);
+    html += planRollDetailsWrap('All roll candidates', candidatesInner);
+    html += planRollDetailsWrap('Set TradingView alerts', tvInner);
+    html += planRollDetailsWrap('Laura\'s rules', lauraInner);
     resEl.innerHTML = html;
   } catch(e) {
     setStatus('msladj-status', '✗ ' + e.message, 'error');
