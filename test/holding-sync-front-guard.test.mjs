@@ -83,7 +83,8 @@ test('HOLDING_HEALTH sync block has no un-renamed holding-health exports', () =>
   assertNoBareIdentifiers(
     block,
     ['cushionAboveStrike', 'distanceBelowStrike', 'shortPutStrikeForGroup', 'shortCallStrikeForGroup',
-      'summarizeGroupPnl', 'mslRollWindowOpen', 'daysToExpiry', 'countActiveAlertsForGroup', 'countActiveAlertsForPosition'],
+      'summarizeGroupPnl', 'mslRollWindowOpen', 'daysToExpiry', 'countActiveAlertsForGroup', 'countActiveAlertsForPosition',
+      'formatHealthPrice', 'formatHealthStrike', 'resolveUnderlyingQuote'],
     'holding-health imports',
   );
   assert.doesNotMatch(block, /\bHEALTH_RULES\b/, 'HEALTH_RULES must be HH_RULES in HTML');
