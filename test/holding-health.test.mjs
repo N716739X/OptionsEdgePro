@@ -59,11 +59,11 @@ test('CSP: Laura take profit when mark is tiny vs credit', () => {
   assert.ok(h.reasons.some((r) => /Laura rule — Take profit: 80–90% of max/.test(r)));
 });
 
-test('CSP: spot below short put is act (safety net)', () => {
-  const g = { strategy: 'CSP', symbol: 'AAPL', strike: 170, expiry: '2026-04-18', legs: [] };
-  const h = scoreHoldingHealth(g, { underlyingPrice: 165, mr: 0, dte: 30, alerts: [] });
+test('CSP: spot below short put is act (safety net) with numbers', () => {
+  const g = { strategy: 'CSP', symbol: 'SKHY', strike: 160, expiry: '2026-04-18', legs: [] };
+  const h = scoreHoldingHealth(g, { underlyingPrice: 148.2, mr: 0, dte: 30, alerts: [] });
   assert.equal(h.level, 'act');
-  assert.match(h.reasons[0], /Safety net \(app\) — Price is below your put strike/);
+  assert.match(h.reasons[0], /Safety net \(app\) — Price \$148\.20 is .* below your \$160 put/);
 });
 
 test('income DTE is safety net only', () => {
@@ -108,7 +108,7 @@ test('CC breakeven Laura act', () => {
     }],
   };
   const h = scoreHoldingHealth(g, { underlyingPrice: 204, mr: 0, dte: 60, alerts: [{ armed: true, symbol: 'AAPL' }] });
-  assert.ok(h.reasons.some((r) => /Laura rule — At\/above breakeven/.test(r)));
+  assert.ok(h.reasons.some((r) => /Laura rule — Price \$204 is at\/above breakeven/.test(r)));
 });
 
 test('CC MR +2 is informational only', () => {
@@ -119,10 +119,10 @@ test('CC MR +2 is informational only', () => {
   assert.ok(withMr.reasons.some((r) => /hold the short call/.test(r)));
 });
 
-test('Collar through cap Laura act', () => {
+test('Collar through cap Laura act with price', () => {
   const g = { strategy: 'Collar', symbol: 'AAPL', callStrike: 200, putStrike: 180, expiry: '2026-06-01', legs: [] };
   const h = scoreHoldingHealth(g, { underlyingPrice: 201, mr: 0, dte: 60, alerts: [{ armed: true, symbol: 'AAPL' }] });
-  assert.ok(h.reasons.some((r) => /Laura rule — Through the cap — roll the collar forward/.test(r)));
+  assert.ok(h.reasons.some((r) => /Laura rule — Through the cap — price \$201 at\/above \$200 call/.test(r)));
 });
 
 test('missing price is neutral (not act alone)', () => {

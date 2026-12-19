@@ -13,6 +13,7 @@ import {
 } from './holding-manage.mjs';
 import { daysToExpiry } from './snaptrade-holdings.mjs';
 import { countActiveAlertsForGroup, countActiveAlertsForPosition } from './holding-alert-display.mjs';
+import { formatHealthPrice, formatHealthStrike } from './holding-quote.mjs';
 
 function num(v) {
   if (v == null || v === '') return null;
@@ -206,17 +207,31 @@ function pushNote(bucket, source, text, weight) {
   bucket.push({ w: weight || 1, text: formatReason(source, text) });
 }
 
+function pctBelowStrike(spot, strike) {
+  if (strike == null || strike <= 0 || spot == null) return null;
+  return ((strike - spot) / strike) * 100;
+}
+
+function pctAboveStrike(spot, strike) {
+  if (strike == null || strike <= 0 || spot == null) return null;
+  return ((spot - strike) / strike) * 100;
+}
+
 function applyPutCushionRules(group, spot, stratRules, bucket, scoreRef) {
   if (!stratRules.usesPutCushion?.value) return;
   const cfg = HEALTH_RULES.shared.putCushion;
   const putK = putCushionStrikeForGroup(group);
   if (putK == null || spot == null) return;
+  const px = formatHealthPrice(spot);
+  const stk = formatHealthStrike(putK);
   if (spot < putK) {
+    const below = pctBelowStrike(spot, putK);
+    const tail = below != null ? `${below.toFixed(1)}% below` : 'below';
     pushPenalty(bucket, scoreRef, {
       penalty: cfg.belowStrikePenalty.value,
       weight: cfg.belowStrikePenalty.weight,
       source: cfg.belowStrikePenalty.source,
-    }, 'Price is below your put strike');
+    }, `Price ${px} is ${tail} your ${stk} put`);
     return;
   }
   const cush = cushionAboveStrike(spot, putK);
@@ -226,13 +241,13 @@ function applyPutCushionRules(group, spot, stratRules, bucket, scoreRef) {
       penalty: cfg.actPenalty.value,
       weight: cfg.actPenalty.weight,
       source: cfg.actPenalty.source,
-    }, 'Very little room above your put strike');
+    }, `Price ${px} is only ${cush.pct.toFixed(1)}% above your ${stk} put`);
   } else if (cush.pct < cfg.goodMinPct.value) {
     pushPenalty(bucket, scoreRef, {
       penalty: cfg.watchPenalty.value,
       weight: cfg.watchPenalty.weight,
       source: cfg.watchPenalty.source,
-    }, 'Getting close to your put strike');
+    }, `Price ${px} is ${cush.pct.toFixed(1)}% above your ${stk} put — getting close`);
   }
 }
 
@@ -241,12 +256,16 @@ function applyCallDistanceRules(group, spot, stratRules, bucket, scoreRef) {
   const cfg = HEALTH_RULES.shared.callDistance;
   const callK = shortCallStrikeForGroup(group);
   if (callK == null || spot == null) return;
+  const px = formatHealthPrice(spot);
+  const stk = formatHealthStrike(callK);
   if (spot > callK) {
+    const above = pctAboveStrike(spot, callK);
+    const tail = above != null ? `${above.toFixed(1)}% above` : 'above';
     pushPenalty(bucket, scoreRef, {
       penalty: cfg.aboveStrikePenalty.value,
       weight: cfg.aboveStrikePenalty.weight,
       source: cfg.aboveStrikePenalty.source,
-    }, 'Price is above your call strike');
+    }, `Price ${px} is ${tail} your ${stk} call`);
     return;
   }
   const dist = distanceBelowStrike(spot, callK);
@@ -256,13 +275,13 @@ function applyCallDistanceRules(group, spot, stratRules, bucket, scoreRef) {
       penalty: cfg.actPenalty.value,
       weight: cfg.actPenalty.weight,
       source: cfg.actPenalty.source,
-    }, 'Price is very close to your call strike');
+    }, `Price ${px} is only ${dist.pct.toFixed(1)}% below your ${stk} call`);
   } else if (dist.pct < cfg.goodMinPct.value) {
     pushPenalty(bucket, scoreRef, {
       penalty: cfg.watchPenalty.value,
       weight: cfg.watchPenalty.weight,
       source: cfg.watchPenalty.source,
-    }, 'Price is moving toward your call strike');
+    }, `Price ${px} is ${dist.pct.toFixed(1)}% below your ${stk} call — moving closer`);
   }
 }
 
@@ -312,11 +331,18 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
       const be = callK + (credit != null ? credit : 0);
       if (spot >= be) {
         const r = stratRules.lauraBreakeven.penalty;
+        const px = formatHealthPrice(spot);
+        const callTxt = formatHealthStrike(callK);
+        const beTxt = formatHealthPrice(be);
+        const credTxt = credit != null ? formatHealthPrice(credit) : null;
+        const detail = credTxt
+          ? ` (${callTxt} call + ${credTxt} credit = breakeven ${beTxt})`
+          : ` (breakeven ${beTxt})`;
         pushPenalty(bucket, scoreRef, {
           penalty: r.value,
           weight: r.weight,
           source: r.source,
-        }, 'At/above breakeven — roll if you don’t want to be called away (Laura)');
+        }, `Price ${px} is at/above breakeven${detail} — roll if you don’t want to be called away (Laura)`);
       }
     }
   }
@@ -347,11 +373,13 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
     const callK = shortCallStrikeForGroup(group);
     if (callK != null && spot >= callK) {
       const r = stratRules.lauraCapAtCall.penalty;
+      const px = formatHealthPrice(spot);
+      const cap = formatHealthStrike(callK);
       pushPenalty(bucket, scoreRef, {
         penalty: r.value,
         weight: r.weight,
         source: r.source,
-      }, 'Through the cap — roll the collar forward (Laura)');
+      }, `Through the cap — price ${px} at/above ${cap} call — roll the collar forward (Laura)`);
     }
   }
 
