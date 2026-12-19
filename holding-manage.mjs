@@ -291,14 +291,16 @@ export function lauraHoldingAlertPresets(group) {
       label: `${sym} MR ≤ −2 (4H)`,
       kind: 'laura',
       source: 'ONBOARDING.md §MSL Adjust — roll only at −2 MR or buy divergence',
+      description: `When ${sym} 4H MR hits −2, Laura opens the MSL roll window — use MSL Adjust instead of ad-hoc rolls.`,
       body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
     });
     const spLeg = shortPutLegId(group);
     if (spLeg) {
       presets.push({
-        label: `Short put within 10% of strike`,
-        kind: 'safety',
-        source: 'App safety net — assignment risk near short put',
+        label: `Short put within 10% of strike (credit decay)`,
+        kind: 'laura',
+        source: 'Laura tracks when the short put has decayed ~80–90% — spot near strike is your BTC/roll nudge',
+        description: 'When spot closes within 10% of the short put, Laura treats it like the 10–20% of original credit zone — buy-to-close or roll the put, not hold blindly.',
         body: { type: 'option_near_strike_pct', symbol: sym, positionId: spLeg, params: { pct: 10 } },
       });
     }
@@ -319,23 +321,33 @@ export function lauraHoldingAlertPresets(group) {
       label: `${sym} MR ≤ −2 (4H)`,
       kind: 'laura',
       source: 'ONBOARDING.md §Entry triggers — CSP income entry at MR ≤ −2',
+      description: `When ${sym} 4H MR is −2 or lower, Laura flags the income entry zone for a new cash-secured put.`,
       body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
     });
     const spLeg = shortPutLegId(group);
     if (spLeg) {
       presets.push({
+        label: `Laura: 80–90% profit → buy to close`,
+        kind: 'laura',
+        source: 'ONBOARDING.md §CSP — pin GTC buy-to-close when 10–20% of credit remains',
+        description: 'At ~14–21 DTE or when premium is mostly gone, Laura buys back the short put to keep 80–90% of the credit.',
+        body: { type: 'option_dte', symbol: sym, positionId: spLeg, params: { days: 21 } },
+      });
+      presets.push({
         label: `Short put within 10% of strike`,
         kind: 'safety',
         source: 'App safety net — assignment risk near short put',
+        description: 'When spot crowds your short put strike, assignment risk is elevated — Laura would close or roll.',
         body: { type: 'option_near_strike_pct', symbol: sym, positionId: spLeg, params: { pct: 10 } },
       });
     }
     const optLeg = anyOptionLegId(group);
-    if (optLeg) {
+    if (optLeg && !spLeg) {
       presets.push({
         label: `Income leg ≤ 21 DTE`,
         kind: 'safety',
         source: 'App income roll/close window (14–21 DTE); ONBOARDING.md §CSP buy-back 80–90%',
+        description: 'Reminder as DTE shrinks — check 80–90% buy-to-close or roll the put.',
         body: { type: 'option_dte', symbol: sym, positionId: optLeg, params: { days: 21 } },
       });
     }
@@ -347,23 +359,52 @@ export function lauraHoldingAlertPresets(group) {
       label: `${sym} MR ≥ +2 (4H)`,
       kind: 'laura',
       source: 'ONBOARDING.md §Entry triggers — covered call entry at MR ≥ +2',
+      description: `When ${sym} 4H MR is +2 or above, Laura flags sell-side extension — informational for existing CC, entry signal for new calls.`,
       body: { type: 'mr_plus_2', symbol: sym, positionId: null, params: {} },
     });
     const scLeg = shortCallLegId(group);
+    const callK = num(group.callStrike);
+    let shortPrem = null;
+    for (const leg of group.legs || []) {
+      const pos = leg.position || {};
+      if (pos.type === 'option' && pos.option && pos.option.right === 'call' && num(leg.units) < 0) {
+        shortPrem = Math.abs(num(pos.avgCost) || 0);
+        break;
+      }
+    }
+    if (callK != null && shortPrem != null) {
+      const be = Math.round((callK + shortPrem) * 100) / 100;
+      presets.push({
+        label: `Price at/above CC breakeven $${be}`,
+        kind: 'laura',
+        source: 'Laura CC roll rule — spot through breakeven (strike + premium)',
+        description: `When ${sym} trades at or above ~$${be} (strike + credit), Laura expects a roll decision so shares are not called away blindly.`,
+        body: { type: 'price_above', symbol: sym, positionId: null, params: { price: be } },
+      });
+    }
     if (scLeg) {
+      presets.push({
+        label: `Laura: 80–90% profit → buy to close`,
+        kind: 'laura',
+        source: 'ONBOARDING.md §CC — GTC buy-to-close when 10–20% of premium remains',
+        description: 'Laura buys back the short call when 80–90% of the premium is captured — this DTE reminder prompts that review.',
+        body: { type: 'option_dte', symbol: sym, positionId: scLeg, params: { days: 21 } },
+      });
       presets.push({
         label: `Short call within 8% of strike`,
         kind: 'safety',
         source: 'App safety net — assignment risk near short call',
+        description: 'When spot is within 8% of the short call strike, assignment is likely — Laura would roll or close.',
         body: { type: 'option_near_strike_pct', symbol: sym, positionId: scLeg, params: { pct: 8 } },
       });
     }
     const optLeg = anyOptionLegId(group);
-    if (optLeg) {
+    if (optLeg && !scLeg) {
       presets.push({
         label: `Short call ≤ 21 DTE`,
         kind: 'safety',
         source: 'App income roll/close window; ONBOARDING.md §CC buy-back 80–90%',
+        description: 'Income window reminder — check buy-to-close at 80–90% profit or roll.',
         body: { type: 'option_dte', symbol: sym, positionId: optLeg, params: { days: 21 } },
       });
     }
@@ -377,6 +418,7 @@ export function lauraHoldingAlertPresets(group) {
         label: `Price at/above cap ${strikeMoney(cap)}`,
         kind: 'laura',
         source: 'marketwatch-dev.html collarStatus — price through cap → roll collar forward',
+        description: `When ${sym} trades through the collar cap (${strikeMoney(cap)}), Laura rolls the collar forward rather than capping gains.`,
         body: { type: 'price_above', symbol: sym, positionId: null, params: { price: cap } },
       });
     }
@@ -406,6 +448,7 @@ export function lauraHoldingAlertPresets(group) {
       label: `${sym} MR ≤ −2 (4H) — bottom signal`,
       kind: 'laura',
       source: 'ONBOARDING.md §4 — SL roll call down on bottom signal (~30¢ on the dollar); not a Laura DTE exit',
+      description: `When ${sym} 4H MR hits −2, Laura treats it as a bottom signal to roll the long call down (~30¢ on the dollar), not an exit.`,
       body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
     });
     const optLeg = anyOptionLegId(group);

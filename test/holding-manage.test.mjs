@@ -116,7 +116,7 @@ test('MSL roll window opens on buy divergence without MR', () => {
 test('Laura alert presets for each strategy', () => {
   const msl = lauraHoldingAlertPresets(TSLA_MSL);
   assert.ok(msl.some((p) => p.kind === 'laura' && p.body.type === 'mr_minus_2'));
-  assert.ok(msl.some((p) => p.kind === 'safety' && p.body.type === 'option_near_strike_pct'));
+  assert.ok(msl.some((p) => p.kind === 'laura' && p.body.type === 'option_near_strike_pct'));
 
   const csp = lauraHoldingAlertPresets({ strategy: 'CSP', symbol: 'AAPL', legs: TSLA_MSL.legs.slice(1, 2) });
   assert.ok(csp.some((p) => p.body.type === 'mr_minus_2'));
