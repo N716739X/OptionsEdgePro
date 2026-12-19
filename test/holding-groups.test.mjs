@@ -7,8 +7,24 @@ import {
   collapseLegsForDisplay,
   legFingerprint,
   normalizeOverridesPayload,
+  repairManualGroupOverrides,
 } from '../holding-groups.mjs';
 import { groupHoldingsByStrategy } from '../holding-strategies.mjs';
+
+function countShortPut115OutsideManual(merged) {
+  let n = 0;
+  for (const u of merged.ungrouped || []) {
+    if (u.option?.strike === 115 && u.units < 0) n += Math.abs(u.units);
+  }
+  for (const g of merged.groups || []) {
+    if (g.manual) continue;
+    for (const l of g.legs || []) {
+      const pos = l.position || l;
+      if (pos.option?.strike === 115 && l.units < 0) n += Math.abs(l.units);
+    }
+  }
+  return n;
+}
 
 function leg(id, symbol, type, units, opt) {
   return {
@@ -59,7 +75,7 @@ test('manual group consumes legs from auto matcher', () => {
   assert.equal(merged.ungrouped[0].units, 2);
 });
 
-test('every broker leg is accounted for across groups and ungrouped', () => {
+test('manual MSL uses matched qty one per leg; excess short put ungrouped', () => {
   const holdings = [
     leg('p115a', 'PLTR', 'option', -1, { strike: 115, expiry: '2029-01-19', right: 'put' }),
     leg('p115b', 'PLTR', 'option', -1, { strike: 115, expiry: '2029-01-19', right: 'put' }),
@@ -81,17 +97,59 @@ test('every broker leg is accounted for across groups and ungrouped', () => {
     }],
   });
   assert.equal(assertLegConservation(holdings, merged).ok, true);
-  const manual = merged.groups.find((g) => g.manual && g.strategy === 'MSL');
-  assert.ok(manual);
+  const manuals = merged.groups.filter((g) => g.manual);
+  assert.equal(manuals.length, 1);
+  const manual = manuals[0];
+  assert.equal(manual.strategy, 'MSL');
   assert.equal(manual.boughtPutStrike, 140);
   const display = collapseLegsForDisplay(manual.legs);
   assert.equal(display.length, 3);
   const put115 = display.find((l) => l.position.option.strike === 115);
-  const put140 = display.find((l) => l.position.option.strike === 140 && l.position.option.right === 'put');
-  const call140 = display.find((l) => l.position.option.strike === 140 && l.position.option.right === 'call');
-  assert.equal(put115?.qty, 2);
-  assert.equal(put140?.qty, 1);
-  assert.equal(call140?.qty, 1);
+  assert.equal(put115?.qty, 1);
+  const extra115Qty = countShortPut115OutsideManual(merged);
+  assert.equal(extra115Qty, 1);
+});
+
+test('repair merges invalid dual manual MSL cards into one spread plus excess', () => {
+  const holdings = [
+    leg('p115a', 'PLTR', 'option', -1, { strike: 115, expiry: '2029-01-19', right: 'put' }),
+    leg('p115b', 'PLTR', 'option', -1, { strike: 115, expiry: '2029-01-19', right: 'put' }),
+    leg('p140', 'PLTR', 'option', 1, { strike: 140, expiry: '2029-01-19', right: 'put' }),
+    leg('c140', 'PLTR', 'option', 1, { strike: 140, expiry: '2029-01-19', right: 'call' }),
+  ];
+  const bad = {
+    manualGroups: [
+      {
+        id: 'mg-a',
+        strategy: 'MSL',
+        symbol: 'PLTR',
+        accountId: 'a1',
+        legs: [
+          { id: 'p115a', units: -1 },
+          { id: 'p115b', units: -1 },
+          { id: 'c140', units: 1 },
+        ],
+      },
+      {
+        id: 'mg-b',
+        strategy: 'MSL',
+        symbol: 'PLTR',
+        accountId: 'a1',
+        legs: [{ id: 'p140', units: 1 }],
+      },
+    ],
+    dissolvedAutoKeys: [],
+  };
+  const repaired = repairManualGroupOverrides(bad, holdings);
+  assert.equal(repaired.manualGroups.length, 1);
+  assert.equal(repaired.manualGroups[0].strategy, 'MSL');
+  assert.equal(repaired.manualGroups[0].legs.length, 3);
+  const merged = applyHoldingGroupOverrides(holdings, repaired);
+  assert.equal(assertLegConservation(holdings, merged).ok, true);
+  assert.equal(merged.groups.filter((g) => g.manual).length, 1);
+  const display = collapseLegsForDisplay(merged.groups.find((g) => g.manual).legs);
+  assert.equal(display.length, 3);
+  assert.equal(countShortPut115OutsideManual(merged), 1);
 });
 
 test('manual group resolves legs by fingerprint when broker ids change after refresh', () => {
@@ -124,4 +182,5 @@ test('manual group resolves legs by fingerprint when broker ids change after ref
   const display = collapseLegsForDisplay(manual.legs);
   assert.equal(display.length, 3);
   assert.ok(!merged.ungrouped.some((u) => u.option?.strike === 140 && u.option?.right === 'put'));
+  assert.equal(countShortPut115OutsideManual(merged), 1);
 });

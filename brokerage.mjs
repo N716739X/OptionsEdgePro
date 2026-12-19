@@ -14,6 +14,7 @@ import {
 } from './holding-alerts.mjs';
 import {
   normalizeOverridesPayload,
+  repairManualGroupOverrides,
   validateManualGroupEntry,
 } from './holding-groups.mjs';
 
@@ -280,8 +281,28 @@ export async function handleHoldingGroupsList(env, auth, cors) {
   }
   let parsed = {};
   try { parsed = JSON.parse(row.data); } catch { parsed = {}; }
+  const cacheRow = await env.DB.prepare(
+    'SELECT data FROM brokerage_holdings_cache WHERE user_id = ?'
+  ).bind(auth.user.id).first();
+  let holdings = [];
+  if (cacheRow && cacheRow.data) {
+    try { holdings = JSON.parse(cacheRow.data); } catch { holdings = []; }
+  }
+  const before = normalizeOverridesPayload(parsed);
+  const repaired = repairManualGroupOverrides(parsed, holdings);
+  const changed = JSON.stringify(before) !== JSON.stringify(normalizeOverridesPayload(repaired));
+  if (changed) {
+    const now = Date.now();
+    const dataText = JSON.stringify(repaired);
+    await env.DB.prepare(
+      `INSERT INTO holding_group_overrides (user_id, data, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+    ).bind(auth.user.id, dataText, now).run();
+    return jsonBrokerage({ overrides: repaired, updated_at: now, repaired: true }, 200, cors);
+  }
   return jsonBrokerage({
-    overrides: normalizeOverridesPayload(parsed),
+    overrides: repaired,
     updated_at: row.updated_at,
   }, 200, cors);
 }
@@ -289,7 +310,7 @@ export async function handleHoldingGroupsList(env, auth, cors) {
 export async function handleHoldingGroupsSave(req, env, auth, cors) {
   let body = {};
   try { body = await req.json(); } catch { return jsonBrokerage({ error: 'JSON body required' }, 400, cors); }
-  const overrides = normalizeOverridesPayload(body.overrides || body);
+  let overrides = normalizeOverridesPayload(body.overrides || body);
   const cacheRow = await env.DB.prepare(
     'SELECT data FROM brokerage_holdings_cache WHERE user_id = ?'
   ).bind(auth.user.id).first();
@@ -301,6 +322,7 @@ export async function handleHoldingGroupsSave(req, env, auth, cors) {
   for (const h of holdings) {
     if (h && h.id) holdingsMap.set(h.id, h);
   }
+  overrides = repairManualGroupOverrides(overrides, holdings);
   for (const g of overrides.manualGroups) {
     const v = validateManualGroupEntry(g, holdingsMap);
     if (!v.ok) return jsonBrokerage({ error: v.error, groupId: g.id }, 400, cors);

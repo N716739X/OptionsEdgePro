@@ -46,6 +46,379 @@ function signOf(units) {
   return n > 0 ? 1 : -1;
 }
 
+function symbolAccountKey(symbol, accountId) {
+  return `${accountId || ''}|${String(symbol || '').toUpperCase()}`;
+}
+
+function resolveHoldingRow(la, holdingsMap) {
+  if (la.id && holdingsMap.has(la.id)) return holdingsMap.get(la.id);
+  if (la.fingerprint) {
+    for (const h of holdingsMap.values()) {
+      if (legFingerprint(h) === la.fingerprint) return h;
+    }
+  }
+  return null;
+}
+
+/** Rows the user selected (or legacy override legs), with broker units. */
+function legRowsFromEntries(entries, holdingsMap) {
+  const rows = [];
+  for (const la of entries || []) {
+    const h = resolveHoldingRow(la, holdingsMap);
+    if (!h) continue;
+    const u = num(la.units) != null ? num(la.units) : num(h.units);
+    if (!u) continue;
+    rows.push({
+      id: h.id,
+      h,
+      units: u,
+      fingerprint: la.fingerprint || legFingerprint(h),
+    });
+  }
+  return rows;
+}
+
+function sumRoleQty(rows, role) {
+  let n = 0;
+  for (const row of rows) {
+    const h = row.h;
+    const u = num(row.units);
+    if (!u) continue;
+    if (role === 'stock' && h.type === 'stock' && u > 0) n += u;
+    if (role === 'longCall' && h.type === 'option' && h.option?.right === 'call' && u > 0) n += u;
+    if (role === 'shortCall' && h.type === 'option' && h.option?.right === 'call' && u < 0) n += Math.abs(u);
+    if (role === 'longPut' && h.type === 'option' && h.option?.right === 'put' && u > 0) n += u;
+    if (role === 'shortPut' && h.type === 'option' && h.option?.right === 'put' && u < 0) n += Math.abs(u);
+  }
+  return n;
+}
+
+function distinctOptionRoles(rows) {
+  const keys = new Set();
+  for (const row of rows) {
+    const h = row.h;
+    if (h.type !== 'option' || !h.option) continue;
+    const side = row.units > 0 ? 'L' : 'S';
+    keys.add(`${h.option.expiry}|${h.option.right}|${h.option.strike}|${side}`);
+  }
+  return keys.size;
+}
+
+function sameExpiry(rows) {
+  const ex = new Set();
+  for (const row of rows) {
+    if (row.h.type === 'option' && row.h.option?.expiry) ex.add(row.h.option.expiry);
+  }
+  return ex.size <= 1;
+}
+
+function strategyRoleSummary(rows) {
+  return {
+    longCall: sumRoleQty(rows, 'longCall'),
+    shortCall: sumRoleQty(rows, 'shortCall'),
+    longPut: sumRoleQty(rows, 'longPut'),
+    shortPut: sumRoleQty(rows, 'shortPut'),
+    stock: sumRoleQty(rows, 'stock'),
+    optionRoles: distinctOptionRoles(rows),
+    sameExpiry: sameExpiry(rows),
+  };
+}
+
+export function inferStrategyFromLegRows(rows) {
+  const s = strategyRoleSummary(rows);
+  const { longCall, shortCall, longPut, shortPut, stock, optionRoles } = s;
+  const optionsOnly = stock === 0;
+  if (optionsOnly && longCall && shortPut && longPut && optionRoles >= 3) return 'MSL';
+  if (optionsOnly && longCall && shortPut && !longPut) return 'SL';
+  if (stock >= 100 && shortCall && longPut && !longCall && !shortPut) return 'Collar';
+  if (stock >= 100 && shortCall && !longPut && !shortPut) return 'CC';
+  if (optionsOnly && shortPut && !longCall && !longPut && !shortCall) return 'CSP';
+  if (optionRoles >= 2 || (stock >= 100 && shortCall)) return 'Custom';
+  return null;
+}
+
+function strategyFitError(strategy, rows) {
+  const s = strategyRoleSummary(rows);
+  if (strategy === 'MSL') {
+    if (!s.longCall || !s.shortPut || !s.longPut) {
+      return 'MSL needs a long call, a short put and a long put (same expiry).';
+    }
+    if (s.optionRoles < 3) return 'MSL needs three distinct option legs.';
+    if (!s.sameExpiry) return 'MSL legs must share the same expiration.';
+    return null;
+  }
+  if (strategy === 'SL') {
+    if (s.longPut) return 'Long call + short put is SL. Add the long put as MSL or unselect it.';
+    if (!s.longCall || !s.shortPut) return 'SL needs a long call and a short put.';
+    return null;
+  }
+  if (strategy === 'CC') {
+    if (s.stock < 100 || !s.shortCall) return 'Covered call needs long stock (100+ shares) and a short call.';
+    return null;
+  }
+  if (strategy === 'CSP') {
+    if (s.longCall || s.longPut || s.shortCall || s.stock) {
+      return 'Cash-secured put is a short put only (no shares or other legs).';
+    }
+    if (!s.shortPut) return 'CSP needs a short put.';
+    return null;
+  }
+  if (strategy === 'Collar') {
+    if (s.stock < 100 || !s.longPut || !s.shortCall) {
+      return 'Collar needs stock (100+ shares), a long put and a short call.';
+    }
+    return null;
+  }
+  if (strategy === 'Custom') {
+    if (s.optionRoles === 1 && !s.stock) return 'Select at least two legs, or use the auto matcher.';
+    return null;
+  }
+  return 'Invalid strategy.';
+}
+
+function matchedQtyForStrategy(strategy, s) {
+  if (strategy === 'MSL') return Math.min(s.longCall, s.shortPut, s.longPut);
+  if (strategy === 'SL') return Math.min(s.longCall, s.shortPut);
+  if (strategy === 'CC') return Math.min(Math.floor(s.stock / 100), s.shortCall);
+  if (strategy === 'Collar') return Math.min(Math.floor(s.stock / 100), s.shortCall, s.longPut);
+  if (strategy === 'CSP') return s.shortPut;
+  if (strategy === 'Custom') return null;
+  return 0;
+}
+
+function takeQtyFromRoleRows(rows, role, wantAbs) {
+  const slices = [];
+  let left = wantAbs;
+  const wantSign = role === 'longCall' || role === 'longPut' || role === 'stock' ? 1 : -1;
+  if (role === 'stock') {
+    for (const row of rows) {
+      if (left <= 0) break;
+      if (row.h.type !== 'stock' || row.units <= 0) continue;
+      const take = Math.min(row.units, left);
+      slices.push({ h: row.h, units: take });
+      left -= take;
+    }
+    return slices;
+  }
+  for (const row of rows) {
+    if (left <= 0) break;
+    const h = row.h;
+    if (h.type !== 'option' || !h.option) continue;
+    const r = h.option.right;
+    const match = (role === 'longCall' && r === 'call' && row.units > 0)
+      || (role === 'shortCall' && r === 'call' && row.units < 0)
+      || (role === 'longPut' && r === 'put' && row.units > 0)
+      || (role === 'shortPut' && r === 'put' && row.units < 0);
+    if (!match) continue;
+    const avail = Math.abs(num(row.units) || 0);
+    const take = Math.min(avail, left);
+    slices.push({ h: row.h, units: wantSign * take });
+    left -= take;
+  }
+  return slices;
+}
+
+function plannedLegEntriesFromRows(strategy, rows, holdingsMap) {
+  const s = strategyRoleSummary(rows);
+  const err = strategyFitError(strategy, rows);
+  if (err) return { ok: false, error: err };
+  const matched = matchedQtyForStrategy(strategy, s);
+  if (strategy !== 'Custom' && (!matched || matched <= 0)) {
+    return { ok: false, error: strategyFitError(strategy, rows) || 'Could not match contract counts.' };
+  }
+  const slices = [];
+  if (strategy === 'MSL') {
+    slices.push(...takeQtyFromRoleRows(rows, 'longCall', matched));
+    slices.push(...takeQtyFromRoleRows(rows, 'shortPut', matched));
+    slices.push(...takeQtyFromRoleRows(rows, 'longPut', matched));
+  } else if (strategy === 'SL') {
+    slices.push(...takeQtyFromRoleRows(rows, 'longCall', matched));
+    slices.push(...takeQtyFromRoleRows(rows, 'shortPut', matched));
+  } else if (strategy === 'CC') {
+    slices.push(...takeQtyFromRoleRows(rows, 'stock', matched * 100));
+    slices.push(...takeQtyFromRoleRows(rows, 'shortCall', matched));
+  } else if (strategy === 'Collar') {
+    slices.push(...takeQtyFromRoleRows(rows, 'stock', matched * 100));
+    slices.push(...takeQtyFromRoleRows(rows, 'longPut', matched));
+    slices.push(...takeQtyFromRoleRows(rows, 'shortCall', matched));
+  } else if (strategy === 'CSP') {
+    slices.push(...takeQtyFromRoleRows(rows, 'shortPut', matched));
+  } else {
+    for (const row of rows) {
+      slices.push({ h: row.h, units: row.units });
+    }
+  }
+  const legs = slices.map((sl) => ({
+    id: sl.h.id,
+    units: sl.units,
+    fingerprint: legFingerprint(sl.h),
+  }));
+  const inferred = inferStrategyFromLegRows(rows);
+  if (strategy !== 'Custom' && inferred && inferred !== strategy) {
+    return {
+      ok: false,
+      error: `These legs fit ${inferred}, not ${strategy}. ${strategyFitError(strategy, rows) || ''}`.trim(),
+      inferred,
+    };
+  }
+  if (strategy === 'Custom' && inferred && inferred !== 'Custom') {
+    return plannedLegEntriesFromRows(inferred, rows, holdingsMap);
+  }
+  return { ok: true, strategy, legs };
+}
+
+export function planManualGroupEntry(entry, holdingsMap) {
+  const rows = legRowsFromEntries(entry.legs, holdingsMap);
+  if (!rows.length) return { ok: false, error: 'No valid legs' };
+  return plannedLegEntriesFromRows(entry.strategy, rows, holdingsMap);
+}
+
+export function planManualGroupForSelection(strategy, legEntries, holdingsMap) {
+  const rows = legRowsFromEntries(legEntries, holdingsMap);
+  if (!rows.length) return { ok: false, error: 'Select at least one leg.' };
+  const inferred = inferStrategyFromLegRows(rows);
+  if (!inferred && strategy !== 'Custom') {
+    return { ok: false, error: 'A single leg is not a strategy — leave it ungrouped or add matching legs.' };
+  }
+  return plannedLegEntriesFromRows(strategy, rows, holdingsMap);
+}
+
+function detectBestMslPlan(symHoldings, holdingsMap) {
+  const opts = (symHoldings || []).filter((h) => h.type === 'option' && h.option);
+  const calls = opts.filter((h) => num(h.units) > 0 && h.option.right === 'call');
+  const shortPuts = opts.filter((h) => num(h.units) < 0 && h.option.right === 'put');
+  const longPuts = opts.filter((h) => num(h.units) > 0 && h.option.right === 'put');
+  let best = null;
+  for (const call of calls) {
+    const expiry = call.option.expiry;
+    for (const sp of shortPuts) {
+      if (sp.option.expiry !== expiry) continue;
+      for (const lp of longPuts) {
+        if (lp.option.expiry !== expiry) continue;
+        const n = Math.min(num(call.units), Math.abs(num(sp.units)), num(lp.units));
+        if (!n || n <= 0) continue;
+        const sold = num(sp.option.strike) || 0;
+        const bought = num(lp.option.strike) || 0;
+        const score = n * 1000 + (bought > sold ? 50 : 0);
+        if (!best || score > best.score) best = { n, call, sp, lp, score };
+      }
+    }
+  }
+  if (!best) return null;
+  const rows = [
+    { id: best.call.id, h: best.call, units: best.n, fingerprint: legFingerprint(best.call) },
+    { id: best.sp.id, h: best.sp, units: -best.n, fingerprint: legFingerprint(best.sp) },
+    { id: best.lp.id, h: best.lp, units: best.n, fingerprint: legFingerprint(best.lp) },
+  ];
+  return plannedLegEntriesFromRows('MSL', rows, holdingsMap);
+}
+
+function repairSymbolManualGroups(symHoldings, legacyGroups, holdingsMap) {
+  if (!legacyGroups.length) return [];
+  const symbol = legacyGroups[0].symbol;
+  const accountId = legacyGroups[0].accountId || null;
+  const ids = new Set();
+  for (const g of legacyGroups) {
+    for (const la of g.legs || []) {
+      if (la.id) ids.add(la.id);
+      const h = resolveHoldingRow(la, holdingsMap);
+      if (h?.id) ids.add(h.id);
+    }
+  }
+  const mergedEntries = [];
+  for (const h of symHoldings) {
+    if (!ids.size || ids.has(h.id)) {
+      mergedEntries.push({ id: h.id, units: num(h.units), fingerprint: legFingerprint(h) });
+    }
+  }
+  if (!mergedEntries.length) return [];
+  const wantMsl = legacyGroups.some((g) => g.strategy === 'MSL');
+  if (wantMsl) {
+    const msl = detectBestMslPlan(symHoldings, holdingsMap);
+    if (msl?.ok && msl.legs?.length) {
+      return [{
+        id: legacyGroups[0].id,
+        strategy: 'MSL',
+        symbol,
+        accountId,
+        legs: msl.legs,
+      }];
+    }
+  }
+  const strategy = legacyGroups[legacyGroups.length - 1].strategy || 'Custom';
+  const planned = planManualGroupForSelection(strategy, mergedEntries, holdingsMap);
+  if (!planned.ok) return [];
+  return [{
+    id: legacyGroups[0].id,
+    strategy: planned.strategy,
+    symbol,
+    accountId,
+    legs: planned.legs,
+  }];
+}
+
+/** Fix invalid / duplicate manual groups per symbol (self-heal saved overrides). */
+export function repairManualGroupOverrides(overrides, holdings) {
+  const reconciled = reconcileManualGroupLegIds(overrides, holdings);
+  const holdingsMap = holdingsById(holdings);
+  const bySym = new Map();
+  for (const g of reconciled.manualGroups) {
+    const k = symbolAccountKey(g.symbol, g.accountId);
+    if (!bySym.has(k)) bySym.set(k, []);
+    bySym.get(k).push(g);
+  }
+  const manualGroups = [];
+  for (const [, legacyGroups] of bySym) {
+    const symbol = legacyGroups[0].symbol;
+    const accountId = legacyGroups[0].accountId;
+    const k = symbolAccountKey(symbol, accountId);
+    const symHoldings = (holdings || []).filter(
+      (h) => symbolAccountKey(h.symbol, h.accountId) === k,
+    );
+    if (legacyGroups.length === 1) {
+      const planned = planManualGroupEntry(legacyGroups[0], holdingsMap);
+      if (planned.ok && planned.legs.length) {
+        manualGroups.push({ ...legacyGroups[0], strategy: planned.strategy, legs: planned.legs });
+        continue;
+      }
+    }
+    manualGroups.push(...repairSymbolManualGroups(symHoldings, legacyGroups, holdingsMap));
+  }
+  return {
+    manualGroups,
+    dissolvedAutoKeys: reconciled.dissolvedAutoKeys,
+  };
+}
+
+export function manualOverridesForSymbol(overrides, symbol, accountId) {
+  const sym = String(symbol || '').toUpperCase();
+  const acct = accountId || '';
+  const norm = normalizeOverridesPayload(overrides || {});
+  const hasManual = norm.manualGroups.some(
+    (g) => String(g.symbol || '').toUpperCase() === sym && (g.accountId || '') === acct,
+  );
+  const dissolved = norm.dissolvedAutoKeys.filter((key) => {
+    const parts = String(key).split('|');
+    return parts[2] === sym && (parts[1] || '') === acct;
+  });
+  return { hasManual, dissolvedCount: dissolved.length };
+}
+
+export function clearManualOverridesForSymbol(overrides, symbol, accountId) {
+  const sym = String(symbol || '').toUpperCase();
+  const acct = accountId || '';
+  const norm = normalizeOverridesPayload(overrides || {});
+  return {
+    manualGroups: norm.manualGroups.filter(
+      (g) => !(String(g.symbol || '').toUpperCase() === sym && (g.accountId || '') === acct),
+    ),
+    dissolvedAutoKeys: norm.dissolvedAutoKeys.filter((key) => {
+      const parts = String(key).split('|');
+      return !(parts[2] === sym && (parts[1] || '') === acct);
+    }),
+  };
+}
+
 function consumeUnits(pool, id, units) {
   const row = pool.find((p) => p.id === id);
   if (!row) return 0;
@@ -153,6 +526,8 @@ export function validateManualGroupEntry(entry, holdingsMap) {
     const byFp = la.fingerprint && [...holdingsMap.values()].some((h) => legFingerprint(h) === la.fingerprint);
     if (!byId && !byFp) return { ok: false, error: `Unknown leg ${la.id || la.fingerprint}` };
   }
+  const planned = planManualGroupEntry(entry, holdingsMap);
+  if (!planned.ok) return { ok: false, error: planned.error };
   return { ok: true };
 }
 
@@ -277,7 +652,7 @@ export function collapseLegsForDisplay(legs) {
 }
 
 export function applyHoldingGroupOverrides(holdings, overrides) {
-  const norm = reconcileManualGroupLegIds(overrides, holdings);
+  const norm = repairManualGroupOverrides(overrides, holdings);
   const holdingsMap = holdingsById(holdings);
   const pool = (holdings || []).map((h) => ({ ...h, units: num(h.units) || 0 }));
 
