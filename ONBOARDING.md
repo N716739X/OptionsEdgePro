@@ -161,6 +161,30 @@ Per-customer **read-only** brokerage holdings (E*TRADE, Schwab, Fidelity, Robinh
 
 **Modules:** `snaptrade.mjs` (request signing), `snaptrade-holdings.mjs`, `holding-alerts.mjs`, `brokerage.mjs`. Optional bundle: `npm run build:worker` (esbuild).
 
+### My Holdings — Manage modal (guidance + Laura alerts)
+
+Pure logic lives in **`holding-manage.mjs`** (unit-tested). The browser copy is generated into `marketwatch-dev.html` between `HOLDING_MANAGE_SYNC_START` / `END` via:
+
+`node scripts/sync-holding-manage-front.mjs`
+
+Each grouped strategy (SL, MSL, CC, CSP, Collar) opens **Manage** with a plain-English **What to do now** box and **Set Laura's alerts** (one click, skips duplicates already in `/api/holding-alerts`).
+
+| Strategy | Alert (API type) | Label | Laura rule vs safety |
+|---|---|---|---|
+| **MSL** | `mr_minus_2` | Ticker MR ≤ −2 (4H) | **Laura rule** — only roll trigger (ONBOARDING §MSL Adjust; `mslRollWindowState` in `worker.js`) |
+| **MSL** | `option_near_strike_pct` (10%) | Short put near strike | **Safety net (app)** |
+| **MSL** | `option_dte` (≤90d) | LEAPS expiry reminder | **Safety net (app)** — 90–120 DTE review is an app guideline, not a Laura roll rule |
+| **CSP** | `mr_minus_2` | Ticker MR ≤ −2 (4H) | **Laura rule** — income entry trigger (ONBOARDING §Entry triggers) |
+| **CSP** | `option_near_strike_pct` (10%) | Short put near strike | **Safety net (app)** |
+| **CSP** | `option_dte` (≤21d) | Income leg DTE | **Safety net (app)** — roll/close window; Laura buy-back 80–90% is manual |
+| **CC** | `mr_plus_2` | Ticker MR ≥ +2 (4H) | **Laura rule** — covered call entry (ONBOARDING §Entry triggers) |
+| **CC** | `option_near_strike_pct` (8%) | Short call near strike | **Safety net (app)** |
+| **CC** | `option_dte` (≤21d) | Short call DTE | **Safety net (app)** — income window; Laura buy-back 80–90% is manual |
+| **Collar** | `price_above` (cap strike) | Price at/above cap | **Laura rule** — `collarStatus` through-cap → roll forward |
+| **Collar** | `option_near_strike_pct` (5%) | Short call near strike | **Safety net (app)** |
+| **Collar** | `option_dte` (≤21d) | Short-call leg DTE | **Safety net (app)** — Laura BTC 80–90% on call is manual (`collarStatus`) |
+| **SL** | `option_dte` (≤90d) | LEAPS reminder | **Safety only** — no Laura SL roll trigger in repo; exit both legs if thesis breaks (ONBOARDING exit line) |
+
 ---
 
 ## 8. Quick verification after any change

@@ -14,4 +14,8 @@ test('holding manage modal and SYNC block exist', () => {
   assert.match(dev, /id="holding-manage-modal"/);
   assert.match(dev, /computeHoldingManageSnapshotFront/);
   assert.match(dev, /SYNC: holding-manage/);
+  assert.match(dev, /HOLDING_MANAGE_SYNC_START/);
+  assert.match(dev, /What to do now/);
+  assert.match(dev, /holdingManageSetLauraAlerts/);
+  assert.match(dev, /hmLauraAlertPresets/);
 });
