@@ -26,6 +26,7 @@ export function normalizeSnapTradePosition(pos, accountMeta) {
   const units = num(pos.units);
   if (units == null || units === 0) return null;
   const qty = Math.abs(units);
+  const side = units > 0 ? 'long' : 'short';
   const avgCost = num(pos.cost_basis);
   const accountId = accountMeta && accountMeta.id;
   const accountName = accountMeta && (accountMeta.name || accountMeta.institution_name);
@@ -41,6 +42,7 @@ export function normalizeSnapTradePosition(pos, accountMeta) {
       optionSymbol: inst.symbol || null,
       qty,
       units,
+      side,
       avgCost,
       type: 'option',
       option: {
@@ -62,6 +64,7 @@ export function normalizeSnapTradePosition(pos, accountMeta) {
       optionSymbol: null,
       qty,
       units,
+      side,
       avgCost,
       type: 'stock',
       option: null,

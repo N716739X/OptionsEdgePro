@@ -255,10 +255,28 @@ header {
   color: var(--text);
 }
 .holding-event-item.unread { border-color: var(--accent); background: rgba(0, 255, 204, 0.05); }
+#panel-holdings { padding: 20px; max-width: 1100px; margin: 0 auto; box-sizing: border-box; }
 .holdings-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
-.holdings-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.holdings-table th, .holdings-table td { padding: 8px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+.holdings-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.holdings-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 480px; }
+.holdings-table th, .holdings-table td { padding: 8px 8px; border-bottom: 1px solid var(--border); text-align: left; }
 .holdings-table th { color: var(--text-muted); font-weight: 600; font-size: 10px; text-transform: uppercase; }
+.holdings-side-long { color: var(--green); font-weight: 800; font-size: 10px; text-transform: uppercase; }
+.holdings-side-short { color: var(--red); font-weight: 800; font-size: 10px; text-transform: uppercase; }
+.holdings-group-card { border: 1px solid var(--border2); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: rgba(0,0,0,0.12); }
+.holdings-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.holdings-strategy-badge { font-size: 10px; font-weight: 800; letter-spacing: 0.5px; padding: 3px 8px; border-radius: 4px; background: var(--accent); color: #03121f; }
+.holdings-group-meta { font-size: 11px; color: var(--text-muted); }
+.holdings-leg-line { font-size: 11px; padding: 3px 0; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.holdings-leg-line:first-of-type { border-top: none; }
+.holdings-section { margin-bottom: 16px; border: 1px solid var(--border); border-radius: 8px; background: rgba(0,0,0,0.08); }
+.holdings-section > summary { cursor: pointer; padding: 10px 12px; font-size: 12px; font-weight: 800; color: var(--accent); list-style: none; display: flex; align-items: center; gap: 8px; }
+.holdings-section > summary::-webkit-details-marker { display: none; }
+.holdings-section > summary::before { content: '▸'; font-size: 10px; color: var(--text-muted); transition: transform 0.15s; }
+.holdings-section[open] > summary::before { transform: rotate(90deg); }
+.holdings-section-count { font-weight: 600; color: var(--text-muted); font-size: 11px; }
+.holdings-section-body { padding: 0 12px 12px; }
+.holdings-section-none { font-size: 11px; color: var(--text-muted); margin: 0; padding: 4px 0 8px; }
 .holdings-alerts-block { margin-top: 20px; }
 .holdings-alerts-block h4 { font-size: 12px; color: var(--accent); margin-bottom: 8px; }
 .brokerage-account-row { font-size: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
@@ -2307,7 +2325,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <button type="button" class="btn-primary" id="holdings-refresh-btn" onclick="refreshBrokerageHoldings(true)">Refresh</button>
     <span id="holdings-refreshed-at" style="font-size:11px;color:var(--text-muted)"></span>
   </div>
-  <div id="holdings-table-wrap">
+  <div id="holdings-table-wrap" class="holdings-table-wrap">
     <p style="font-size:12px;color:var(--text-muted)">Connect a brokerage in Settings → Brokerage to import positions (read-only, refreshed about once per day).</p>
   </div>
   <div class="holdings-alerts-block">
@@ -7153,6 +7171,313 @@ async function refreshBrokerageHoldings(manual) {
   }
 }
 
+// SYNC: holding-side + groupHoldingsByStrategy — keep aligned with holding-strategies.mjs
+function holdingSideLabel(h) {
+  var u = h.units != null ? Number(h.units) : null;
+  if (u == null || u === 0) return h.side === 'short' ? 'Short' : 'Long';
+  return u > 0 ? 'Long' : 'Short';
+}
+function holdingSideClass(h) {
+  return holdingSideLabel(h) === 'Short' ? 'holdings-side-short' : 'holdings-side-long';
+}
+function holdingTypeLabel(h) {
+  if (h.type === 'stock') return 'Stock';
+  if (h.type === 'option' && h.option) {
+    return 'Option ' + h.option.right + ' $' + h.option.strike + ' ' + (h.option.expiry || '');
+  }
+  return h.type || '—';
+}
+function holdingEsc(s) {
+  return String(s || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+function groupHoldingsByStrategyFront(holdings) {
+  function posSide(units) {
+    if (units == null || units === 0) return null;
+    return units > 0 ? 'long' : 'short';
+  }
+  function n(v) { var x = Number(v); return isFinite(x) ? x : null; }
+  function lkey(h) { return h.id || [h.accountId, h.symbol, h.type, h.option && h.option.expiry, h.option && h.option.strike, h.option && h.option.right].join('|'); }
+  function allocCost(leg, matchedUnits) {
+    var u = n(leg.units), c = n(leg.avgCost);
+    if (c == null || u == null || u === 0) return null;
+    return c * (matchedUnits / u);
+  }
+  function pushGroup(groups, strategy, symbol, accountId, legs, meta) {
+    var netCost = 0, hasCost = false;
+    legs.forEach(function(row) {
+      var part = allocCost(row.leg, row.units);
+      if (part != null) { netCost += part; hasCost = true; }
+    });
+    var g = { strategy: strategy, symbol: symbol, accountId: accountId || null, legs: [], netCost: hasCost ? netCost : null };
+    legs.forEach(function(row) {
+      g.legs.push({ id: row.leg.id, position: row.leg, units: row.units, qty: Math.abs(row.units), side: posSide(row.units) });
+    });
+    Object.keys(meta || {}).forEach(function(k) { g[k] = meta[k]; });
+    groups.push(g);
+  }
+  function consume(pool, leg, delta) {
+    var idx = -1;
+    for (var i = 0; i < pool.length; i++) { if (lkey(pool[i]) === lkey(leg)) { idx = i; break; } }
+    if (idx < 0) return 0;
+    var row = pool[idx];
+    var take = Math.min(Math.abs(row.remaining), Math.abs(delta));
+    if (take <= 0) return 0;
+    var sign = row.remaining > 0 ? 1 : -1;
+    row.remaining -= sign * take;
+    return take;
+  }
+  function optsRem(pool) { return pool.filter(function(p) { return p.type === 'option' && p.remaining !== 0; }); }
+  function stkRem(pool) { return pool.filter(function(p) { return p.type === 'stock' && p.remaining > 0; }); }
+  function matchSl(pool) {
+    var opts = optsRem(pool);
+    for (var ci = 0; ci < opts.length; ci++) {
+      var call = opts[ci];
+      if (!(call.remaining > 0 && call.option && call.option.right === 'call')) continue;
+      var expiry = call.option.expiry, strike = n(call.option.strike);
+      if (strike == null) continue;
+      for (var pi = 0; pi < opts.length; pi++) {
+        var put = opts[pi];
+        if (!(put.remaining < 0 && put.option && put.option.right === 'put' && put.option.expiry === expiry && n(put.option.strike) === strike)) continue;
+        var nmt = Math.min(call.remaining, Math.abs(put.remaining));
+        if (nmt > 0) return { call: call, put: put, n: nmt, expiry: expiry, strike: strike };
+      }
+    }
+    return null;
+  }
+  function matchMsl(pool) {
+    var opts = optsRem(pool), best = null;
+    opts.filter(function(p) { return p.remaining > 0 && p.option && p.option.right === 'call'; }).forEach(function(call) {
+      var expiry = call.option.expiry;
+      opts.filter(function(p) { return p.remaining < 0 && p.option && p.option.right === 'put' && p.option.expiry === expiry; }).forEach(function(sp) {
+        var soldStrike = n(sp.option.strike);
+        if (soldStrike == null) return;
+        opts.filter(function(p) { return p.remaining > 0 && p.option && p.option.right === 'put' && p.option.expiry === expiry; }).forEach(function(bp) {
+          var boughtStrike = n(bp.option.strike);
+          if (boughtStrike == null || boughtStrike >= soldStrike) return;
+          var nmt = Math.min(call.remaining, Math.abs(sp.remaining), bp.remaining);
+          if (nmt <= 0) return;
+          if (!best || nmt > best.n) best = { call: call, sp: sp, bp: bp, n: nmt, expiry: expiry, callStrike: n(call.option.strike), soldStrike: soldStrike, boughtStrike: boughtStrike };
+        });
+      });
+    });
+    return best;
+  }
+  function matchCollar(pool) {
+    var stocks = stkRem(pool), opts = optsRem(pool), best = null;
+    stocks.forEach(function(stk) {
+      if (stk.remaining < 100) return;
+      opts.filter(function(p) { return p.remaining < 0 && p.option && p.option.right === 'call'; }).forEach(function(sp) {
+        var expiry = sp.option.expiry;
+        opts.filter(function(p) { return p.remaining > 0 && p.option && p.option.right === 'put' && p.option.expiry === expiry; }).forEach(function(lp) {
+          var contracts = Math.min(Math.floor(stk.remaining / 100), Math.abs(sp.remaining), lp.remaining);
+          if (contracts <= 0) return;
+          if (!best || contracts > best.contracts) best = { stk: stk, sp: sp, lp: lp, contracts: contracts, expiry: expiry, callStrike: n(sp.option.strike), putStrike: n(lp.option.strike) };
+        });
+      });
+    });
+    return best;
+  }
+  function matchCc(pool) {
+    var stocks = stkRem(pool), opts = optsRem(pool), best = null;
+    stocks.forEach(function(stk) {
+      if (stk.remaining < 100) return;
+      opts.filter(function(p) { return p.remaining < 0 && p.option && p.option.right === 'call'; }).forEach(function(sp) {
+        var contracts = Math.min(Math.floor(stk.remaining / 100), Math.abs(sp.remaining));
+        if (contracts <= 0) return;
+        if (!best || contracts > best.contracts) best = { stk: stk, sp: sp, contracts: contracts, expiry: sp.option.expiry, callStrike: n(sp.option.strike) };
+      });
+    });
+    return best;
+  }
+  function matchCsp(pool) {
+    var opts = optsRem(pool);
+    for (var i = 0; i < opts.length; i++) {
+      var p = opts[i];
+      if (p.remaining < 0 && p.option && p.option.right === 'put') {
+        var nmt = Math.abs(p.remaining);
+        if (nmt > 0) return { put: p, n: nmt, expiry: p.option.expiry, strike: n(p.option.strike) };
+      }
+    }
+    return null;
+  }
+  var groups = [], ungrouped = [];
+  var bucket = {};
+  (holdings || []).forEach(function(h) {
+    if (!h || !h.symbol) return;
+    var key = (h.accountId || '') + '\t' + h.symbol;
+    if (!bucket[key]) bucket[key] = [];
+    bucket[key].push(Object.assign({}, h, { remaining: n(h.units) || 0 }));
+  });
+  Object.keys(bucket).forEach(function(key) {
+    var parts = key.split('\t'), accountId = parts[0], symbol = parts[1];
+    var pool = bucket[key].map(function(p) { return Object.assign({}, p); });
+    for (;;) {
+      var sl = matchSl(pool);
+      if (sl) {
+        pushGroup(groups, 'SL', symbol, accountId, [{ leg: sl.call, units: sl.n }, { leg: sl.put, units: -sl.n }], { expiry: sl.expiry, strike: sl.strike });
+        consume(pool, sl.call, sl.n); consume(pool, sl.put, -sl.n);
+        continue;
+      }
+      var msl = matchMsl(pool);
+      if (msl) {
+        pushGroup(groups, 'MSL', symbol, accountId, [
+          { leg: msl.call, units: msl.n }, { leg: msl.sp, units: -msl.n }, { leg: msl.bp, units: msl.n },
+        ], { expiry: msl.expiry, callStrike: msl.callStrike, soldPutStrike: msl.soldStrike, boughtPutStrike: msl.boughtStrike });
+        consume(pool, msl.call, msl.n); consume(pool, msl.sp, -msl.n); consume(pool, msl.bp, msl.n);
+        continue;
+      }
+      var collar = matchCollar(pool);
+      if (collar) {
+        var sh = collar.contracts * 100;
+        pushGroup(groups, 'Collar', symbol, accountId, [
+          { leg: collar.stk, units: sh }, { leg: collar.lp, units: collar.contracts }, { leg: collar.sp, units: -collar.contracts },
+        ], { expiry: collar.expiry, callStrike: collar.callStrike, putStrike: collar.putStrike });
+        consume(pool, collar.stk, sh); consume(pool, collar.lp, collar.contracts); consume(pool, collar.sp, -collar.contracts);
+        continue;
+      }
+      var cc = matchCc(pool);
+      if (cc) {
+        var sh2 = cc.contracts * 100;
+        pushGroup(groups, 'CC', symbol, accountId, [{ leg: cc.stk, units: sh2 }, { leg: cc.sp, units: -cc.contracts }], { expiry: cc.expiry, callStrike: cc.callStrike });
+        consume(pool, cc.stk, sh2); consume(pool, cc.sp, -cc.contracts);
+        continue;
+      }
+      var csp = matchCsp(pool);
+      if (csp) {
+        pushGroup(groups, 'CSP', symbol, accountId, [{ leg: csp.put, units: -csp.n }], { expiry: csp.expiry, strike: csp.strike });
+        consume(pool, csp.put, -csp.n);
+        continue;
+      }
+      break;
+    }
+    pool.forEach(function(p) {
+      if (p.remaining === 0) return;
+      ungrouped.push(Object.assign({}, p, { units: p.remaining, qty: Math.abs(p.remaining), side: posSide(p.remaining) }));
+    });
+  });
+  return { groups: groups, ungrouped: ungrouped };
+}
+var _holdingAnalyzeCounter = 0;
+var _holdingAnalyzePayloads = {};
+function stashHoldingAnalyzePayload(obj) {
+  var id = 'hg' + (++_holdingAnalyzeCounter);
+  _holdingAnalyzePayloads[id] = obj;
+  return id;
+}
+function analyzeHoldingGroup(payloadId) {
+  var g = _holdingAnalyzePayloads[payloadId];
+  if (!g) return;
+  var sym = (g.symbol || '').toUpperCase();
+  if (!sym) return;
+  if (g.strategy === 'SL') {
+    document.querySelectorAll('.tab').forEach(function(t) { t.classList.remove('active'); });
+    document.querySelectorAll('.panel').forEach(function(p) { p.classList.remove('active'); });
+    document.querySelector('.tab[data-tab="synth"]').classList.add('active');
+    document.getElementById('panel-synth').classList.add('active');
+    try { localStorage.setItem('owp-tab', 'synth'); } catch (e) {}
+    setSynthMode('grade');
+    var tin = document.getElementById('synth-ticker'); if (tin) tin.value = sym;
+    activeStripTicker = sym;
+    synthGradePrep(sym);
+    setTimeout(function() {
+      var ex = document.getElementById('synth-grade-expiry'); if (ex && g.expiry) ex.value = g.expiry;
+      var c = document.getElementById('synth-grade-call'); if (c) c.value = g.strike;
+      var p = document.getElementById('synth-grade-put'); if (p) p.value = g.strike;
+      gradeSynth();
+    }, 400);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  if (g.strategy === 'MSL') {
+    document.querySelectorAll('.tab').forEach(function(t) { t.classList.remove('active'); });
+    document.querySelectorAll('.panel').forEach(function(p) { p.classList.remove('active'); });
+    document.querySelector('.tab[data-tab="msl"]').classList.add('active');
+    document.getElementById('panel-msl').classList.add('active');
+    try { localStorage.setItem('owp-tab', 'msl'); } catch (e) {}
+    setMslMode('grade');
+    var tin2 = document.getElementById('msl-ticker'); if (tin2) tin2.value = sym;
+    activeStripTicker = sym;
+    mslGradePrep(sym);
+    setTimeout(function() {
+      var ex = document.getElementById('msl-grade-expiry'); if (ex && g.expiry) ex.value = g.expiry;
+      document.getElementById('msl-grade-call').value = g.callStrike;
+      document.getElementById('msl-grade-soldput').value = g.soldPutStrike;
+      document.getElementById('msl-grade-boughtput').value = g.boughtPutStrike;
+      gradeMsl();
+    }, 400);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  if (g.strategy === 'CC') {
+    pickCardExpiry(sym, 'cc', g.expiry);
+    setTimeout(function() {
+      var inp = document.getElementById('csp-compare-input');
+      if (inp && g.callStrike != null) { inp.value = g.callStrike; }
+    }, 2500);
+    return;
+  }
+  if (g.strategy === 'CSP') {
+    pickCardExpiry(sym, 'put', g.expiry);
+    setTimeout(function() {
+      var inp = document.getElementById('csp-compare-input');
+      if (inp && g.strike != null) { inp.value = g.strike; compareCspStrike(); }
+    }, 2500);
+    return;
+  }
+  if (g.strategy === 'Collar') {
+    document.querySelectorAll('.tab').forEach(function(t) { t.classList.remove('active'); });
+    document.querySelectorAll('.panel').forEach(function(p) { p.classList.remove('active'); });
+    document.querySelector('.tab[data-tab="collar"]').classList.add('active');
+    document.getElementById('panel-collar').classList.add('active');
+    try { localStorage.setItem('owp-tab', 'collar'); } catch (e) {}
+    runCollar(sym);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+function renderHoldingsLegRow(h) {
+  var sym = h.symbol || '—';
+  var id = h.id || '';
+  return '<div class="holdings-leg-line">' +
+    '<span class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</span>' +
+    '<span>' + holdingTypeLabel(h) + '</span>' +
+    '<span>×' + h.qty + '</span>' +
+    '<button type="button" class="btn-cancel" style="padding:2px 8px;font-size:10px;margin-left:auto" onclick="promptHoldingAlert(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\')">Add alert</button>' +
+  '</div>';
+}
+function renderHoldingsGroupCard(g) {
+  var canAnalyze = ['SL', 'MSL', 'CC', 'CSP', 'Collar'].indexOf(g.strategy) >= 0;
+  var payloadId = canAnalyze ? stashHoldingAnalyzePayload(g) : null;
+  var net = g.netCost != null ? ('$' + Number(g.netCost).toFixed(2) + ' net basis (allocated)') : '—';
+  var badge = g.strategy === 'Collar' ? 'Collar' : g.strategy;
+  var html = '<div class="holdings-group-card">' +
+    '<div class="holdings-group-head">' +
+      '<span class="holdings-strategy-badge">' + badge + '</span>' +
+      '<strong>' + g.symbol + '</strong>' +
+      '<span class="holdings-group-meta">' + (g.expiry || '') + ' · ' + net + '</span>' +
+      (payloadId ? '<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11px;margin-left:auto" onclick="analyzeHoldingGroup(\'' + payloadId + '\')">Analyze</button>' : '') +
+      '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="promptHoldingAlert(null,\'' + holdingEsc(g.symbol) + '\')">Add alert (underlying)</button>' +
+    '</div>';
+  g.legs.forEach(function(leg) {
+    var row = Object.assign({}, leg.position, { units: leg.units, qty: leg.qty, side: leg.side });
+    html += renderHoldingsLegRow(row);
+  });
+  return html + '</div>';
+}
+function renderHoldingsUngroupedRows(items) {
+  if (!items.length) return '';
+  var rows = items.map(function(h) {
+    var sym = h.symbol || '—';
+    return '<tr><td>' + sym + '</td><td class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</td><td>' + holdingTypeLabel(h) + '</td><td>' + h.qty + '</td><td>' + (h.avgCost != null ? ('$' + Number(h.avgCost).toFixed(2)) : '—') + '</td><td><button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="promptHoldingAlert(\'' + holdingEsc(h.id) + '\',\'' + holdingEsc(sym) + '\')">Add alert</button></td></tr>';
+  }).join('');
+  return '<table class="holdings-table"><thead><tr><th>Symbol</th><th>Side</th><th>Type</th><th>Qty</th><th>Avg cost</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+}
+function renderHoldingsSection(title, count, bodyHtml, openWhenEmpty) {
+  var open = count > 0 || openWhenEmpty;
+  var inner = count > 0 ? bodyHtml : '<p class="holdings-section-none">None</p>';
+  return '<details class="holdings-section"' + (open ? ' open' : '') + '>' +
+    '<summary>' + title + ' <span class="holdings-section-count">(' + count + ')</span></summary>' +
+    '<div class="holdings-section-body">' + inner + '</div></details>';
+}
 function renderHoldingsTable() {
   var wrap = document.getElementById('holdings-table-wrap');
   if (!wrap) return;
@@ -7160,14 +7485,44 @@ function renderHoldingsTable() {
     wrap.innerHTML = '<p style="font-size:12px;color:var(--text-muted)">No positions cached yet. Connect a brokerage and refresh.</p>';
     return;
   }
-  var rows = _brokerageHoldings.map(function(h) {
-    var typ = h.type === 'option'
-      ? ('Option ' + (h.option && h.option.right) + ' $' + (h.option && h.option.strike) + ' ' + (h.option && h.option.expiry || ''))
-      : 'Stock';
-    var sym = h.symbol || '—';
-    return '<tr><td>' + sym + '</td><td>' + typ + '</td><td>' + h.qty + '</td><td>' + (h.avgCost != null ? ('$' + Number(h.avgCost).toFixed(2)) : '—') + '</td><td><button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="promptHoldingAlert(\'' + String(h.id).replace(/'/g, '') + '\',\'' + sym + '\')">Add alert</button></td></tr>';
-  }).join('');
-  wrap.innerHTML = '<table class="holdings-table"><thead><tr><th>Symbol</th><th>Type</th><th>Qty</th><th>Avg cost</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+  var grouped = groupHoldingsByStrategyFront(_brokerageHoldings);
+  var byStrat = { CSP: [], CC: [], SL: [], MSL: [], Collar: [] };
+  grouped.groups.forEach(function(g) {
+    if (byStrat[g.strategy]) byStrat[g.strategy].push(g);
+    else if (g.strategy === 'Collar') byStrat.Collar.push(g);
+  });
+  var stockRows = [], otherRows = [];
+  grouped.ungrouped.forEach(function(h) {
+    if (h.type === 'stock') stockRows.push(h);
+    else otherRows.push(h);
+  });
+  var sections = [
+    { title: 'Cash-Secured Put', key: 'CSP', items: byStrat.CSP, render: function(gs) { return gs.map(renderHoldingsGroupCard).join(''); } },
+    { title: 'Covered Call', key: 'CC', items: byStrat.CC, render: function(gs) { return gs.map(renderHoldingsGroupCard).join(''); } },
+    { title: 'Synthetic Long', key: 'SL', items: byStrat.SL, render: function(gs) { return gs.map(renderHoldingsGroupCard).join(''); } },
+    { title: 'MSL', key: 'MSL', items: byStrat.MSL, render: function(gs) { return gs.map(renderHoldingsGroupCard).join(''); } },
+    { title: 'Stock', key: 'stock', items: stockRows, render: function(rows) { return renderHoldingsUngroupedRows(rows); } },
+    { title: 'Other / Ungrouped', key: 'other', items: byStrat.Collar.concat(otherRows.length ? [{ _ungroupedTable: true, rows: otherRows }] : []), render: function(items) {
+      var html = '';
+      items.forEach(function(it) {
+        if (it._ungroupedTable) html += renderHoldingsUngroupedRows(it.rows);
+        else html += renderHoldingsGroupCard(it);
+      });
+      return html;
+    } },
+  ];
+  var html = '';
+  sections.forEach(function(sec) {
+    var count = sec.key === 'other'
+      ? byStrat.Collar.length + otherRows.length
+      : sec.items.length;
+    if (count === 0) {
+      html += renderHoldingsSection(sec.title, 0, '', false);
+    } else {
+      html += renderHoldingsSection(sec.title, count, sec.render(sec.items), true);
+    }
+  });
+  wrap.innerHTML = html;
 }
 
 function promptHoldingAlert(positionId, symbol) {
