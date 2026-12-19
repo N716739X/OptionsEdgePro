@@ -19,3 +19,11 @@ test('holding manage modal and SYNC block exist', () => {
   assert.match(dev, /holdingManageSetLauraAlerts/);
   assert.match(dev, /hmLauraAlertPresets/);
 });
+
+test('holdings trade cards show alert badge and expandable list', () => {
+  assert.match(dev, /renderHoldingsAlertBadgeHtml/);
+  assert.match(dev, /HOLDING_ALERT_CHECK_SCHEDULE/);
+  assert.match(dev, /toggleHoldingGroupAlerts/);
+  assert.match(dev, /All set ✓/);
+  assert.match(dev, /HOLDING_ALERT_DISPLAY_SYNC_START/);
+});
