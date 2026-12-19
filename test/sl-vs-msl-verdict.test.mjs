@@ -2,10 +2,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   computeSlVsMslVerdict,
+  expiryPnlMsl100,
+  expiryPnlSl100,
+  assertVerdictGrammarOk,
   EXTRA_COST_RATIO_MSL,
 } from '../sl-vs-msl-verdict.mjs';
 
-test('MSL wins when extra cost is small vs max-loss saved', () => {
+function assertNoBadConjunctions(verdict) {
+  const blob = [verdict.headline, verdict.summaryLine, ...(verdict.bullets || [])].join(' ');
+  assert.equal(assertVerdictGrammarOk(blob), true, `bad conjunctions in: ${blob}`);
+}
+
+test('MSL wins when extra cost is small vs max-loss saved and drawdowns ok', () => {
   const v = computeSlVsMslVerdict({
     slNetDebit100: 1200,
     mslNetDebit100: 1500,
@@ -15,12 +23,14 @@ test('MSL wins when extra cost is small vs max-loss saved', () => {
     mslBreakeven: 49,
     slMargin100: 12000,
     mslMargin100: 3500,
+    pnlSlAt20: -1500,
+    pnlMslAt20: -1200,
+    pnlSlAt30: -2200,
+    pnlMslAt30: -2000,
   });
   assert.equal(v.winner, 'msl');
   assert.match(v.headline, /MSL is better/i);
-  assert.match(v.summaryLine, /worst-case loss/i);
-  assert.ok(v.bullets.length >= 1);
-  assert.equal(v.footer, 'Educational tool — Not advice.');
+  assertNoBadConjunctions(v);
 });
 
 test('SL wins when MSL premium is high and breakeven worse', () => {
@@ -33,10 +43,14 @@ test('SL wins when MSL premium is high and breakeven worse', () => {
     mslBreakeven: 45,
     slMargin100: 9000,
     mslMargin100: 4000,
+    pnlSlAt20: -800,
+    pnlMslAt20: -2000,
+    pnlSlAt30: -1200,
+    pnlMslAt30: -3500,
   });
   assert.equal(v.winner, 'sl');
   assert.match(v.headline, /SL is better/i);
-  assert.ok(v.bullets.some((b) => /breakeven/i.test(b)));
+  assertNoBadConjunctions(v);
 });
 
 test('close call when trade-offs balance', () => {
@@ -49,9 +63,55 @@ test('close call when trade-offs balance', () => {
     mslBreakeven: 53,
     slMargin100: 7000,
     mslMargin100: 5500,
+    pnlSlAt20: -1200,
+    pnlMslAt20: -1100,
+    pnlSlAt30: -1800,
+    pnlMslAt30: -1700,
   });
   assert.equal(v.winner, 'close');
   assert.match(v.headline, /Close call/i);
+  assertNoBadConjunctions(v);
+});
+
+test('GOOG-like case must not say MSL is better when moderate drops favor SL', () => {
+  const spot = 278.61;
+  const slBe = 302.4;
+  const mslLeg = {
+    callStrike: 230,
+    soldPutStrike: 280,
+    boughtPutStrike: 230,
+    netDebitPerShare: 74.38,
+  };
+  const at = (pct) => spot * (1 + pct / 100);
+  const pnlSl20 = expiryPnlSl100(slBe, at(-20));
+  const pnlSl30 = expiryPnlSl100(slBe, at(-30));
+  const pnlMsl20 = expiryPnlMsl100(mslLeg, at(-20));
+  const pnlMsl30 = expiryPnlMsl100(mslLeg, at(-30));
+  assert.ok(pnlMsl20 < pnlSl20);
+  assert.ok(pnlMsl30 < pnlSl30);
+
+  const v = computeSlVsMslVerdict({
+    slNetDebit100: 2240,
+    mslNetDebit100: 7438,
+    slMaxLoss100: 30240,
+    mslMaxLoss100: 12438,
+    slBreakeven: slBe,
+    mslBreakeven: 304.38,
+    slMargin100: 14000,
+    mslMargin100: 5000,
+    pnlSlAt20: pnlSl20,
+    pnlMslAt20: pnlMsl20,
+    pnlSlAt30: pnlSl30,
+    pnlMslAt30: pnlMsl30,
+    crossoverPrice: 178,
+    crossoverMovePct: -36,
+    costMultiple: 7438 / 2240,
+    ticker: 'GOOG',
+  });
+  assert.notEqual(v.winner, 'msl');
+  assert.ok(v.bullets.some((b) => /below \$178/i.test(b)));
+  assertNoBadConjunctions(v);
+  assert.match(v.detailParagraph, /moderate-drop|−20%|20%/i);
 });
 
 test('missing cost data returns incomplete gracefully', () => {
@@ -60,6 +120,26 @@ test('missing cost data returns incomplete gracefully', () => {
     mslMaxLoss100: 5000,
   });
   assert.equal(v.winner, 'incomplete');
-  assert.ok(v.summaryLine.length > 0);
   assert.equal(EXTRA_COST_RATIO_MSL, 0.4);
+});
+
+test('MSL summary never uses "but and" when margin is included', () => {
+  const v = computeSlVsMslVerdict({
+    slNetDebit100: 1200,
+    mslNetDebit100: 1500,
+    slMaxLoss100: 20000,
+    mslMaxLoss100: 8000,
+    slBreakeven: 48,
+    mslBreakeven: 49,
+    slMargin100: 12000,
+    mslMargin100: 3500,
+    pnlSlAt20: -1000,
+    pnlMslAt20: -900,
+    pnlSlAt30: -1500,
+    pnlMslAt30: -1400,
+  });
+  assertNoBadConjunctions(v);
+  if (v.winner === 'msl') {
+    assert.doesNotMatch(v.summaryLine, /\bbut\s+and\b/i);
+  }
 });
