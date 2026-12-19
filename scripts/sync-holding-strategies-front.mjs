@@ -50,14 +50,19 @@ let html = readFileSync(htmlPath, 'utf8');
 const markerRe = /\/\* HOLDING_STRATEGIES_SYNC_START[\s\S]*?\/\* HOLDING_STRATEGIES_SYNC_END \*\//;
 if (markerRe.test(html)) {
   html = html.replace(markerRe, () => block.trimEnd());
+} else if (html.includes('function hmMatchSl(pool')) {
+  console.log('Skipped holding-strategies sync: hand-maintained matchers (add SYNC markers to enable)');
+  process.exit(0);
 } else {
   const anchor = 'function groupHoldingsByStrategyFront(holdings) {';
   const idx = html.indexOf(anchor);
   if (idx < 0) throw new Error('groupHoldingsByStrategyFront anchor missing');
-  const matchSlIdx = html.indexOf('function matchSl(pool)', idx);
-  const matchCspEnd = html.indexOf('function matchCsp(pool)', matchSlIdx);
+  let matchSlIdx = html.indexOf('function hmSlPairRank', idx);
+  if (matchSlIdx < 0) matchSlIdx = html.indexOf('function matchSl(pool)', idx);
+  let matchCspEnd = html.indexOf('function hmMatchCsp(pool)', idx);
+  if (matchCspEnd < 0) matchCspEnd = html.indexOf('function matchCsp(pool)', matchSlIdx);
   const closeMatchCsp = html.indexOf('\n  }\n  var groups', matchCspEnd);
-  if (matchSlIdx < 0 || closeMatchCsp < 0) throw new Error('matchSl block not found');
+  if (matchSlIdx < 0 || matchCspEnd < 0 || closeMatchCsp < 0) throw new Error('matcher block not found in groupHoldingsByStrategyFront');
   html = html.slice(0, matchSlIdx) + block + html.slice(closeMatchCsp + 1);
 }
 
