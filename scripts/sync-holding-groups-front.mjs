@@ -22,6 +22,12 @@ const renameMap = [
   ['export function assertLegConservation', 'function hgAssertLegConservation'],
   ['export function collapseLegsForDisplay', 'function hgCollapseLegsForDisplay'],
   ['export function reconcileUngroupedHoldings', 'function hgReconcileUngroupedHoldings'],
+  ['export function repairManualGroupOverrides', 'function hgRepairManualGroupOverrides'],
+  ['export function planManualGroupForSelection', 'function hgPlanManualGroupForSelection'],
+  ['export function planManualGroupEntry', 'function hgPlanManualGroupEntry'],
+  ['export function clearManualOverridesForSymbol', 'function hgClearManualOverridesForSymbol'],
+  ['export function manualOverridesForSymbol', 'function hgManualOverridesForSymbol'],
+  ['export function inferStrategyFromLegRows', 'function hgInferStrategyFromLegRows'],
 ];
 for (const [from, to] of renameMap) {
   mjs = mjs.replace(from, to);
@@ -36,6 +42,12 @@ const globalRenames = [
   ['collapseLegsForDisplay', 'hgCollapseLegsForDisplay'],
   ['assertLegConservation', 'hgAssertLegConservation'],
   ['validateManualGroupEntry', 'hgValidateManualGroupEntry'],
+  ['repairManualGroupOverrides', 'hgRepairManualGroupOverrides'],
+  ['planManualGroupForSelection', 'hgPlanManualGroupForSelection'],
+  ['planManualGroupEntry', 'hgPlanManualGroupEntry'],
+  ['clearManualOverridesForSymbol', 'hgClearManualOverridesForSymbol'],
+  ['manualOverridesForSymbol', 'hgManualOverridesForSymbol'],
+  ['inferStrategyFromLegRows', 'hgInferStrategyFromLegRows'],
 ];
 for (const [from, to] of globalRenames) {
   mjs = mjs.replace(new RegExp(`\\b${from}\\b`, 'g'), to);
@@ -59,8 +71,7 @@ const prelude =
 
 const wrapper =
   'function applyHoldingGroupOverridesFront(holdings, overrides) {\n' +
-  '  var reconciled = hgReconcileManualGroupLegIds(overrides || {}, holdings);\n' +
-  '  return hgApplyHoldingGroupOverrides(holdings, reconciled);\n' +
+  '  return hgApplyHoldingGroupOverrides(holdings, overrides || {});\n' +
   '}\n';
 
 const block =

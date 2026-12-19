@@ -132,6 +132,12 @@ test('HOLDING_GROUPS sync block has no un-renamed holding-groups exports', () =>
     'hgAssertLegConservation',
     'hgCollapseLegsForDisplay',
     'hgReconcileUngroupedHoldings',
+    'hgRepairManualGroupOverrides',
+    'hgPlanManualGroupForSelection',
+    'hgPlanManualGroupEntry',
+    'hgClearManualOverridesForSymbol',
+    'hgManualOverridesForSymbol',
+    'hgInferStrategyFromLegRows',
     'hgPosSide',
   ]);
   const renameOnSync = new Set([
@@ -145,6 +151,12 @@ test('HOLDING_GROUPS sync block has no un-renamed holding-groups exports', () =>
     'assertLegConservation',
     'collapseLegsForDisplay',
     'reconcileUngroupedHoldings',
+    'repairManualGroupOverrides',
+    'planManualGroupForSelection',
+    'planManualGroupEntry',
+    'clearManualOverridesForSymbol',
+    'manualOverridesForSymbol',
+    'inferStrategyFromLegRows',
   ]);
   const forbidden = exports.filter((n) => !allowed.has(n) && !renameOnSync.has(n));
   assertNoBareIdentifiers(block, forbidden, 'holding-groups');
