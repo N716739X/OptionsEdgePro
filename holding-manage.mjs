@@ -98,7 +98,7 @@ export function shortPutStrikeForGroup(group) {
   const strat = group && group.strategy;
   if (strat === 'CSP') return num(group.strike);
   if (strat === 'MSL') return num(group.soldPutStrike);
-  if (strat === 'SL') return num(group.strike);
+  if (strat === 'SL') return num(group.putStrike) != null ? num(group.putStrike) : num(group.strike);
   return null;
 }
 

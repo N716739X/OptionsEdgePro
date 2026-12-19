@@ -8,6 +8,7 @@ import {
   classifyAlertSourceTag,
   countActiveAlertsForGroup,
   formatAlertDistanceText,
+  holdingGroupKey,
   HOLDING_ALERT_CHECK_SCHEDULE,
   isAlertActive,
 } from '../holding-alert-display.mjs';
@@ -53,6 +54,18 @@ const ALERTS = [
 test('schedule note matches cron documentation', () => {
   assert.match(HOLDING_ALERT_CHECK_SCHEDULE, /15 minutes/);
   assert.match(HOLDING_ALERT_CHECK_SCHEDULE, /8:30 AM–3:00 PM CT/);
+});
+
+test('holdingGroupKey is stable for manual groups', () => {
+  const manual = {
+    manual: true,
+    id: 'mg-abc',
+    strategy: 'Custom',
+    symbol: 'PLTR',
+    legs: [{ id: 'c1', units: 1 }],
+  };
+  assert.equal(holdingGroupKey(manual), 'manual|mg-abc');
+  assert.equal(countActiveAlertsForGroup(manual, ALERTS), 0);
 });
 
 test('alertMatchesGroup includes leg and underlying alerts', () => {

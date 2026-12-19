@@ -12,6 +12,10 @@ import {
   evaluateHoldingAlert,
   alertSummaryLabel,
 } from './holding-alerts.mjs';
+import {
+  normalizeOverridesPayload,
+  validateManualGroupEntry,
+} from './holding-groups.mjs';
 
 const HOLDINGS_CACHE_MS = 24 * 60 * 60 * 1000;
 const MANUAL_REFRESH_COOLDOWN_MS = 60 * 60 * 1000;
@@ -55,6 +59,13 @@ export async function ensureBrokerageSchema(db) {
       message TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       read_at INTEGER
+    )`
+  ).run();
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS holding_group_overrides (
+      user_id TEXT PRIMARY KEY,
+      data TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
     )`
   ).run();
 }
@@ -250,6 +261,64 @@ export async function handleBrokerageDisconnect(env, auth, cors) {
   }
   await env.DB.prepare('DELETE FROM snaptrade_users WHERE user_id = ?').bind(auth.user.id).run();
   await env.DB.prepare('DELETE FROM brokerage_holdings_cache WHERE user_id = ?').bind(auth.user.id).run();
+  await env.DB.prepare('DELETE FROM holding_group_overrides WHERE user_id = ?').bind(auth.user.id).run();
+  return jsonBrokerage({ ok: true }, 200, cors);
+}
+
+async function loadHoldingGroupOverridesRow(db, userId) {
+  await ensureBrokerageSchema(db);
+  return db.prepare(
+    'SELECT data, updated_at FROM holding_group_overrides WHERE user_id = ?'
+  ).bind(userId).first();
+}
+
+export async function handleHoldingGroupsList(env, auth, cors) {
+  await ensureBrokerageSchema(env.DB);
+  const row = await loadHoldingGroupOverridesRow(env.DB, auth.user.id);
+  if (!row || !row.data) {
+    return jsonBrokerage({ overrides: normalizeOverridesPayload(null), updated_at: null }, 200, cors);
+  }
+  let parsed = {};
+  try { parsed = JSON.parse(row.data); } catch { parsed = {}; }
+  return jsonBrokerage({
+    overrides: normalizeOverridesPayload(parsed),
+    updated_at: row.updated_at,
+  }, 200, cors);
+}
+
+export async function handleHoldingGroupsSave(req, env, auth, cors) {
+  let body = {};
+  try { body = await req.json(); } catch { return jsonBrokerage({ error: 'JSON body required' }, 400, cors); }
+  const overrides = normalizeOverridesPayload(body.overrides || body);
+  const cacheRow = await env.DB.prepare(
+    'SELECT data FROM brokerage_holdings_cache WHERE user_id = ?'
+  ).bind(auth.user.id).first();
+  let holdings = [];
+  if (cacheRow && cacheRow.data) {
+    try { holdings = JSON.parse(cacheRow.data); } catch { holdings = []; }
+  }
+  const holdingsMap = new Map();
+  for (const h of holdings) {
+    if (h && h.id) holdingsMap.set(h.id, h);
+  }
+  for (const g of overrides.manualGroups) {
+    const v = validateManualGroupEntry(g, holdingsMap);
+    if (!v.ok) return jsonBrokerage({ error: v.error, groupId: g.id }, 400, cors);
+  }
+  const now = Date.now();
+  const dataText = JSON.stringify(overrides);
+  await ensureBrokerageSchema(env.DB);
+  await env.DB.prepare(
+    `INSERT INTO holding_group_overrides (user_id, data, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`
+  ).bind(auth.user.id, dataText, now).run();
+  return jsonBrokerage({ ok: true, overrides, updated_at: now }, 200, cors);
+}
+
+export async function handleHoldingGroupsDelete(env, auth, cors) {
+  await ensureBrokerageSchema(env.DB);
+  await env.DB.prepare('DELETE FROM holding_group_overrides WHERE user_id = ?').bind(auth.user.id).run();
   return jsonBrokerage({ ok: true }, 200, cors);
 }
 

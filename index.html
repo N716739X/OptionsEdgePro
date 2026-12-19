@@ -277,6 +277,11 @@ header {
 .holdings-section-count { font-weight: 600; color: var(--text-muted); font-size: 11px; }
 .holdings-section-body { padding: 0 12px 12px; }
 .holdings-section-none { font-size: 11px; color: var(--text-muted); margin: 0; padding: 4px 0 8px; }
+.holdings-ungrouped-note { font-size: 11px; color: var(--text-muted); margin: 0 0 10px; line-height: 1.45; }
+.holdings-group-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; padding: 8px 10px; border: 1px solid var(--border2); border-radius: 8px; background: rgba(0,0,0,0.12); }
+.holdings-group-toolbar[hidden] { display: none !important; }
+.holdings-leg-check { margin-right: 6px; }
+.holdings-manual-badge { font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.12); color: var(--text-muted); }
 .holdings-alerts-block { margin-top: 20px; }
 .holdings-alerts-block h4 { font-size: 12px; color: var(--accent); margin-bottom: 8px; }
 .holding-manage-modal { width: min(560px, 96vw); max-height: 90vh; overflow: auto; }
@@ -2353,6 +2358,21 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <button type="button" class="btn-primary" id="holdings-refresh-btn" onclick="refreshBrokerageHoldings(true)">Refresh</button>
     <span id="holdings-refreshed-at" style="font-size:11px;color:var(--text-muted)"></span>
   </div>
+  <div id="holdings-group-toolbar" class="holdings-group-toolbar" hidden>
+    <span id="holdings-group-toolbar-label" style="font-size:11px;color:var(--text-muted)">0 legs selected</span>
+    <label style="font-size:11px;display:flex;align-items:center;gap:4px">Group as
+      <select id="holdings-group-strategy-pick" style="font-size:11px">
+        <option value="SL">Synthetic Long (SL)</option>
+        <option value="MSL">MSL</option>
+        <option value="CC">Covered Call</option>
+        <option value="CSP">Cash-Secured Put</option>
+        <option value="Collar">Collar</option>
+        <option value="Custom">Custom</option>
+      </select>
+    </label>
+    <button type="button" class="btn-primary" style="padding:4px 10px;font-size:11px" onclick="applyHoldingsManualGroup()">Group</button>
+    <button type="button" class="btn-cancel" style="padding:4px 10px;font-size:11px" onclick="clearHoldingsLegSelection()">Clear</button>
+  </div>
   <div id="holdings-table-wrap" class="holdings-table-wrap">
     <p style="font-size:12px;color:var(--text-muted)">Connect a brokerage in Settings → Brokerage to import positions (read-only, refreshed about once per day).</p>
   </div>
@@ -3256,7 +3276,7 @@ document.querySelectorAll('.tab').forEach(function(tab) {
     }
     if (tid === 'msl-adjust') { renderMslPositions(); checkMslRollStatus(false); } // show saved MSLs + refresh flags if stale
     if (tid === 'collar') { renderCollarPositions(); checkCollarStatus(false); } // show tracked collars + refresh flags if stale
-    if (tid === 'holdings') { refreshBrokerageHoldings(false); loadHoldingAlerts(true); }
+    if (tid === 'holdings') { loadHoldingGroupOverrides(); refreshBrokerageHoldings(false); loadHoldingAlerts(true); }
   });
 });
 
@@ -7117,6 +7137,7 @@ var _holdingAlertEvents = [];
 var _lastHoldingEventIds = {};
 
 async function loadBrokerageFeatureFlag() {
+  loadHoldingGroupOverridesFromStorage();
   try {
     var r = await fetch(CF_PROXY + 'api/brokerage/status', { cache: 'no-store' });
     var d = await r.json();
@@ -7272,23 +7293,43 @@ function groupHoldingsByStrategyFront(holdings) {
   }
   function optsRem(pool) { return pool.filter(function(p) { return p.type === 'option' && p.remaining !== 0; }); }
   function stkRem(pool) { return pool.filter(function(p) { return p.type === 'stock' && p.remaining > 0; }); }
-  function matchSl(pool) {
+  function hmSlPairRank(sameStrike, distance, nmt) {
+    return { sameStrike: sameStrike ? 0 : 1, distance: distance, n: -(nmt || 0) };
+  }
+  function hmBetterSlRank(a, b) {
+    if (a.sameStrike !== b.sameStrike) return a.sameStrike < b.sameStrike;
+    if (a.distance !== b.distance) return a.distance < b.distance;
+    return a.n < b.n;
+  }
+  function hmMatchSl(pool, requireSameStrike) {
+    if (requireSameStrike === void 0) requireSameStrike = false;
     var opts = optsRem(pool);
-    for (var ci = 0; ci < opts.length; ci++) {
-      var call = opts[ci];
-      if (!(call.remaining > 0 && call.option && call.option.right === 'call')) continue;
-      var expiry = call.option.expiry, strike = n(call.option.strike);
-      if (strike == null) continue;
-      for (var pi = 0; pi < opts.length; pi++) {
-        var put = opts[pi];
-        if (!(put.remaining < 0 && put.option && put.option.right === 'put' && put.option.expiry === expiry && n(put.option.strike) === strike)) continue;
+    var calls = opts.filter(function(p) { return p.remaining > 0 && p.option && p.option.right === 'call'; });
+    var shortPuts = opts.filter(function(p) { return p.remaining < 0 && p.option && p.option.right === 'put'; });
+    var best = null, bestRank = null;
+    for (var ci = 0; ci < calls.length; ci++) {
+      var call = calls[ci];
+      var expiry = call.option.expiry, callStrike = n(call.option.strike);
+      if (callStrike == null) continue;
+      for (var pi = 0; pi < shortPuts.length; pi++) {
+        var put = shortPuts[pi];
+        if (put.option.expiry !== expiry) continue;
+        var putStrike = n(put.option.strike);
+        if (putStrike == null) continue;
+        var sameStrike = callStrike === putStrike;
+        if (requireSameStrike && !sameStrike) continue;
         var nmt = Math.min(call.remaining, Math.abs(put.remaining));
-        if (nmt > 0) return { call: call, put: put, n: nmt, expiry: expiry, strike: strike };
+        if (nmt <= 0) continue;
+        var rank = hmSlPairRank(sameStrike, Math.abs(callStrike - putStrike), nmt);
+        if (!bestRank || hmBetterSlRank(rank, bestRank)) {
+          bestRank = rank;
+          best = { call: call, put: put, n: nmt, expiry: expiry, callStrike: callStrike, putStrike: putStrike, strike: putStrike, sameStrike: sameStrike };
+        }
       }
     }
-    return null;
+    return best;
   }
-  function matchMsl(pool) {
+  function hmMatchMsl(pool) {
     var opts = optsRem(pool), best = null;
     opts.filter(function(p) { return p.remaining > 0 && p.option && p.option.right === 'call'; }).forEach(function(call) {
       var expiry = call.option.expiry;
@@ -7306,7 +7347,7 @@ function groupHoldingsByStrategyFront(holdings) {
     });
     return best;
   }
-  function matchCollar(pool) {
+  function hmMatchCollar(pool) {
     var stocks = stkRem(pool), opts = optsRem(pool), best = null;
     stocks.forEach(function(stk) {
       if (stk.remaining < 100) return;
@@ -7321,7 +7362,7 @@ function groupHoldingsByStrategyFront(holdings) {
     });
     return best;
   }
-  function matchCc(pool) {
+  function hmMatchCc(pool) {
     var stocks = stkRem(pool), opts = optsRem(pool), best = null;
     stocks.forEach(function(stk) {
       if (stk.remaining < 100) return;
@@ -7333,7 +7374,7 @@ function groupHoldingsByStrategyFront(holdings) {
     });
     return best;
   }
-  function matchCsp(pool) {
+  function hmMatchCsp(pool) {
     var opts = optsRem(pool);
     for (var i = 0; i < opts.length; i++) {
       var p = opts[i];
@@ -7356,13 +7397,13 @@ function groupHoldingsByStrategyFront(holdings) {
     var parts = key.split('\t'), accountId = parts[0], symbol = parts[1];
     var pool = bucket[key].map(function(p) { return Object.assign({}, p); });
     for (;;) {
-      var sl = matchSl(pool);
-      if (sl) {
-        pushGroup(groups, 'SL', symbol, accountId, [{ leg: sl.call, units: sl.n }, { leg: sl.put, units: -sl.n }], { expiry: sl.expiry, strike: sl.strike });
-        consume(pool, sl.call, sl.n); consume(pool, sl.put, -sl.n);
+      var slSame = hmMatchSl(pool, true);
+      if (slSame) {
+        pushGroup(groups, 'SL', symbol, accountId, [{ leg: slSame.call, units: slSame.n }, { leg: slSame.put, units: -slSame.n }], { expiry: slSame.expiry, strike: slSame.strike, callStrike: slSame.callStrike, putStrike: slSame.putStrike, sameStrike: slSame.sameStrike });
+        consume(pool, slSame.call, slSame.n); consume(pool, slSame.put, -slSame.n);
         continue;
       }
-      var msl = matchMsl(pool);
+      var msl = hmMatchMsl(pool);
       if (msl) {
         pushGroup(groups, 'MSL', symbol, accountId, [
           { leg: msl.call, units: msl.n }, { leg: msl.sp, units: -msl.n }, { leg: msl.bp, units: msl.n },
@@ -7370,7 +7411,13 @@ function groupHoldingsByStrategyFront(holdings) {
         consume(pool, msl.call, msl.n); consume(pool, msl.sp, -msl.n); consume(pool, msl.bp, msl.n);
         continue;
       }
-      var collar = matchCollar(pool);
+      var sl = hmMatchSl(pool, false);
+      if (sl) {
+        pushGroup(groups, 'SL', symbol, accountId, [{ leg: sl.call, units: sl.n }, { leg: sl.put, units: -sl.n }], { expiry: sl.expiry, strike: sl.strike, callStrike: sl.callStrike, putStrike: sl.putStrike, sameStrike: sl.sameStrike });
+        consume(pool, sl.call, sl.n); consume(pool, sl.put, -sl.n);
+        continue;
+      }
+      var collar = hmMatchCollar(pool);
       if (collar) {
         var sh = collar.contracts * 100;
         pushGroup(groups, 'Collar', symbol, accountId, [
@@ -7379,14 +7426,14 @@ function groupHoldingsByStrategyFront(holdings) {
         consume(pool, collar.stk, sh); consume(pool, collar.lp, collar.contracts); consume(pool, collar.sp, -collar.contracts);
         continue;
       }
-      var cc = matchCc(pool);
+      var cc = hmMatchCc(pool);
       if (cc) {
         var sh2 = cc.contracts * 100;
         pushGroup(groups, 'CC', symbol, accountId, [{ leg: cc.stk, units: sh2 }, { leg: cc.sp, units: -cc.contracts }], { expiry: cc.expiry, callStrike: cc.callStrike });
         consume(pool, cc.stk, sh2); consume(pool, cc.sp, -cc.contracts);
         continue;
       }
-      var csp = matchCsp(pool);
+      var csp = hmMatchCsp(pool);
       if (csp) {
         pushGroup(groups, 'CSP', symbol, accountId, [{ leg: csp.put, units: -csp.n }], { expiry: csp.expiry, strike: csp.strike });
         consume(pool, csp.put, -csp.n);
@@ -7401,6 +7448,199 @@ function groupHoldingsByStrategyFront(holdings) {
   });
   return { groups: groups, ungrouped: ungrouped };
 }
+var HOLDING_GROUPS_LS_KEY = 'oep_holding_group_overrides';
+var _holdingGroupOverrides = { manualGroups: [], dissolvedAutoKeys: [] };
+var _holdingLegSelection = {};
+
+function holdingsAutoGroupKey(group) {
+  var legPart = (group.legs || []).map(function(l) { return (l.id || '') + ':' + l.units; }).sort().join(',');
+  return (group.strategy || '') + '|' + (group.accountId || '') + '|' + (group.symbol || '') + '|' + legPart;
+}
+
+function applyHoldingGroupOverridesFront(holdings, overrides) {
+  var og = overrides || { manualGroups: [], dissolvedAutoKeys: [] };
+  var manualList = Array.isArray(og.manualGroups) ? og.manualGroups : [];
+  var dissolved = {};
+  (og.dissolvedAutoKeys || []).forEach(function(k) { if (k) dissolved[k] = true; });
+  var byId = {};
+  (holdings || []).forEach(function(h) { if (h && h.id) byId[h.id] = h; });
+  var pool = (holdings || []).map(function(h) { return Object.assign({}, h, { units: n(h.units) || 0 }); });
+  function consumeId(id, units) {
+    for (var i = 0; i < pool.length; i++) {
+      if (pool[i].id !== id) continue;
+      var take = Math.min(Math.abs(pool[i].units), Math.abs(units));
+      if (take <= 0) return 0;
+      var sign = units > 0 ? 1 : -1;
+      pool[i].units -= sign * take;
+      return take;
+    }
+    return 0;
+  }
+  var manualBuilt = [];
+  manualList.forEach(function(entry) {
+    if (!entry || !entry.id) return;
+    var legs = [];
+    (entry.legs || []).forEach(function(la) {
+      var pos = byId[la.id];
+      if (!pos) return;
+      var take = consumeId(la.id, n(la.units));
+      if (take <= 0) return;
+      var sign = n(la.units) > 0 ? 1 : -1;
+      legs.push({ id: la.id, position: pos, units: sign * take, qty: take, side: sign > 0 ? 'long' : 'short' });
+    });
+    if (!legs.length) return;
+    var g = { id: entry.id, strategy: entry.strategy, symbol: entry.symbol || legs[0].position.symbol, accountId: entry.accountId || null, legs: legs, manual: true, autoGroupKey: entry.id, netCost: null };
+    legs.forEach(function(leg) {
+      var opt = leg.position && leg.position.option;
+      if (opt && opt.expiry && !g.expiry) g.expiry = opt.expiry;
+      if (entry.strategy === 'SL') {
+        if (leg.units > 0 && opt && opt.right === 'call') g.callStrike = opt.strike;
+        if (leg.units < 0 && opt && opt.right === 'put') { g.putStrike = opt.strike; g.strike = opt.strike; }
+      }
+      if (entry.strategy === 'MSL') {
+        if (leg.units > 0 && opt && opt.right === 'call') g.callStrike = opt.strike;
+        if (leg.units < 0 && opt && opt.right === 'put') g.soldPutStrike = opt.strike;
+        if (leg.units > 0 && opt && opt.right === 'put') g.boughtPutStrike = opt.strike;
+      }
+      if (entry.strategy === 'CSP' && leg.units < 0 && opt && opt.right === 'put') g.strike = opt.strike;
+      if ((entry.strategy === 'CC' || entry.strategy === 'Collar') && leg.units < 0 && opt && opt.right === 'call') g.callStrike = opt.strike;
+      if (entry.strategy === 'Collar' && leg.units > 0 && opt && opt.right === 'put') g.putStrike = opt.strike;
+    });
+    if (entry.expiry) g.expiry = entry.expiry;
+    manualBuilt.push(g);
+  });
+  var remaining = pool.filter(function(p) { return p.units !== 0; }).map(function(p) {
+    var u = p.units; var rest = Object.assign({}, p); rest.units = u; return rest;
+  });
+  var auto = groupHoldingsByStrategyFront(remaining);
+  var finalGroups = manualBuilt.slice();
+  var ungrouped = (auto.ungrouped || []).slice();
+  (auto.groups || []).forEach(function(g) {
+    var key = holdingsAutoGroupKey(g);
+    g.autoGroupKey = key;
+    g.manual = false;
+    if (dissolved[key]) {
+      (g.legs || []).forEach(function(leg) {
+        ungrouped.push(Object.assign({}, leg.position, { units: leg.units, qty: leg.qty, side: leg.side }));
+      });
+    } else finalGroups.push(g);
+  });
+  return { groups: finalGroups, ungrouped: ungrouped };
+}
+
+function loadHoldingGroupOverridesFromStorage() {
+  try {
+    var raw = localStorage.getItem(HOLDING_GROUPS_LS_KEY);
+    if (!raw) return;
+    var parsed = JSON.parse(raw);
+    _holdingGroupOverrides = { manualGroups: parsed.manualGroups || [], dissolvedAutoKeys: parsed.dissolvedAutoKeys || [] };
+  } catch (e) { /* ignore */ }
+}
+
+function saveHoldingGroupOverridesToStorage() {
+  try { localStorage.setItem(HOLDING_GROUPS_LS_KEY, JSON.stringify(_holdingGroupOverrides)); } catch (e) { /* ignore */ }
+}
+
+async function loadHoldingGroupOverrides() {
+  loadHoldingGroupOverridesFromStorage();
+  if (!_authToken) return;
+  try {
+    var res = await fetch('/api/holding-groups', { headers: { Authorization: 'Bearer ' + _authToken } });
+    if (!res.ok) return;
+    var data = await res.json();
+    if (data && data.overrides) {
+      _holdingGroupOverrides = data.overrides;
+      saveHoldingGroupOverridesToStorage();
+    }
+  } catch (e) { /* offline */ }
+}
+
+async function persistHoldingGroupOverrides() {
+  saveHoldingGroupOverridesToStorage();
+  if (!_authToken) return;
+  try {
+    await fetch('/api/holding-groups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + _authToken },
+      body: JSON.stringify({ overrides: _holdingGroupOverrides }),
+    });
+  } catch (e) { /* ignore */ }
+}
+
+function holdingsFindRowById(id) {
+  for (var i = 0; i < _brokerageHoldings.length; i++) {
+    if (_brokerageHoldings[i].id === id) return _brokerageHoldings[i];
+  }
+  return null;
+}
+
+function toggleHoldingsLegSelect(id, checked) {
+  if (!id) return;
+  if (checked) _holdingLegSelection[id] = true;
+  else delete _holdingLegSelection[id];
+  updateHoldingsGroupToolbar();
+}
+
+function clearHoldingsLegSelection() {
+  _holdingLegSelection = {};
+  updateHoldingsGroupToolbar();
+  renderHoldingsTable();
+}
+
+function updateHoldingsGroupToolbar() {
+  var bar = document.getElementById('holdings-group-toolbar');
+  var label = document.getElementById('holdings-group-toolbar-label');
+  var keys = Object.keys(_holdingLegSelection);
+  if (!bar) return;
+  if (!keys.length) { bar.hidden = true; return; }
+  bar.hidden = false;
+  if (label) label.textContent = keys.length + ' leg' + (keys.length === 1 ? '' : 's') + ' selected';
+}
+
+async function applyHoldingsManualGroup() {
+  var pick = document.getElementById('holdings-group-strategy-pick');
+  var strategy = pick ? pick.value : 'Custom';
+  var keys = Object.keys(_holdingLegSelection);
+  if (!keys.length) return;
+  var first = holdingsFindRowById(keys[0]);
+  if (!first) return;
+  var symbol = first.symbol;
+  var accountId = first.accountId;
+  for (var i = 0; i < keys.length; i++) {
+    var row = holdingsFindRowById(keys[i]);
+    if (!row || row.symbol !== symbol || (row.accountId || '') !== (accountId || '')) {
+      window.alert('Select legs from the same account and underlying.');
+      return;
+    }
+  }
+  var legs = keys.map(function(id) {
+    var row = holdingsFindRowById(id);
+    return { id: id, units: row.units };
+  });
+  _holdingGroupOverrides.manualGroups = _holdingGroupOverrides.manualGroups || [];
+  _holdingGroupOverrides.manualGroups.push({
+    id: 'mg-' + Date.now().toString(36),
+    strategy: strategy,
+    symbol: symbol,
+    accountId: accountId,
+    legs: legs,
+  });
+  clearHoldingsLegSelection();
+  await persistHoldingGroupOverrides();
+  renderHoldingsTable();
+}
+
+async function dissolveHoldingGroup(groupKey, manualId) {
+  if (manualId) {
+    _holdingGroupOverrides.manualGroups = (_holdingGroupOverrides.manualGroups || []).filter(function(g) { return g.id !== manualId; });
+  } else if (groupKey) {
+    _holdingGroupOverrides.dissolvedAutoKeys = _holdingGroupOverrides.dissolvedAutoKeys || [];
+    if (_holdingGroupOverrides.dissolvedAutoKeys.indexOf(groupKey) < 0) _holdingGroupOverrides.dissolvedAutoKeys.push(groupKey);
+  }
+  await persistHoldingGroupOverrides();
+  renderHoldingsTable();
+}
+
 var _holdingManageCounter = 0;
 var _holdingManagePayloads = {};
 var _holdingManageGroupActive = null;
@@ -7409,7 +7649,6 @@ function stashHoldingManagePayload(obj) {
   _holdingManagePayloads[id] = obj;
   return id;
 }
-
 /* HOLDING_ALERT_DISPLAY_SYNC_START — generated by scripts/sync-holding-alert-display-front.mjs */
 const HOLDING_ALERT_CHECK_SCHEDULE =
   'Alerts are checked every 15 minutes, 8:30 AM–3:00 PM CT on weekdays.';
@@ -7473,11 +7712,11 @@ function haAlertsForPosition(position, allAlerts) {
 }
 
 function haActiveCountGroup(group, allAlerts) {
-  return haAlertsForGroup(group, allAlerts).filter(haIsActive).length;
+  return haAlertsForGroup(group, allAlerts).filter(isAlertActive).length;
 }
 
 function haActiveCountPosition(position, allAlerts) {
-  return haAlertsForPosition(position, allAlerts).filter(haIsActive).length;
+  return haAlertsForPosition(position, allAlerts).filter(isAlertActive).length;
 }
 
 function haMrVal(mrMap, sym) {
@@ -7653,17 +7892,24 @@ function haEnrichRow(alert, ctx, group) {
 
 function haGroupPanel(group, allAlerts, ctx) {
   const matched = haAlertsForGroup(group, allAlerts);
-  const activeCount = matched.filter(haIsActive).length;
+  const activeCount = matched.filter(isAlertActive).length;
   const items = matched.map((a) => haEnrichRow(a, ctx, group));
   return { activeCount, total: matched.length, items };
 }
 
 function haGroupKey(group) {
+  if (group?.manual && group?.id) return `manual|${group.id}`;
+  if (group?.autoGroupKey) return `auto|${group.autoGroupKey}`;
+  const legPart = (group?.legs || [])
+    .map((l) => `${l.id || ''}:${l.units}`)
+    .sort()
+    .join(',');
   return [
     group?.strategy || '',
     String(group?.symbol || '').toUpperCase(),
     group?.expiry || '',
     group?.accountId || '',
+    legPart,
   ].join('|');
 }
 
@@ -8049,7 +8295,7 @@ function hmLauraAlertPresets(group) {
   return presets;
 }
 
-/** @deprecated use hmLauraAlertPresets in browser sync */
+/** @deprecated use lauraHoldingAlertPresets */
 
 function mslWhatToDo(group, ctx, spot, dte) {
   const sym = String(group.symbol || '').toUpperCase();
@@ -8563,10 +8809,11 @@ async function manageHoldingGroup(payloadId) {
   });
   renderHoldingManageModal(snap);
 }
-function renderHoldingsLegRow(h) {
+function renderHoldingsLegRow(h, showSelect) {
   var sym = h.symbol || '—';
   var id = h.id || '';
-  return '<div class="holdings-leg-line">' +
+  var chk = showSelect && id ? '<input type="checkbox" class="holdings-leg-check"' + (_holdingLegSelection[id] ? ' checked' : '') + ' onchange="toggleHoldingsLegSelect(\'' + holdingEsc(id) + '\', this.checked)">' : '';
+  return '<div class="holdings-leg-line">' + chk +
     '<span class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</span>' +
     '<span>' + holdingTypeLabel(h) + holdingLegAlertBell(h) + '</span>' +
     '<span>×' + h.qty + '</span>' +
@@ -8574,35 +8821,42 @@ function renderHoldingsLegRow(h) {
   '</div>';
 }
 function renderHoldingsGroupCard(g) {
-  var canManage = ['SL', 'MSL', 'CC', 'CSP', 'Collar'].indexOf(g.strategy) >= 0;
+  var canManage = ['SL', 'MSL', 'CC', 'CSP', 'Collar', 'Custom'].indexOf(g.strategy) >= 0;
   var payloadId = canManage ? stashHoldingManagePayload(g) : null;
-  var gkey = haGroupKey(g);
-  _holdingAlertGroupsByKey[gkey] = g;
+  var alertKey = haGroupKey(g);
+  _holdingAlertGroupsByKey[alertKey] = g;
   var net = g.netCost != null ? ('$' + Number(g.netCost).toFixed(2) + ' net basis (allocated)') : '—';
   var badge = g.strategy === 'Collar' ? 'Collar' : g.strategy;
+  var dissolveKey = g.autoGroupKey || holdingsAutoGroupKey(g);
+  var ung = 'dissolveHoldingGroup(\'' + holdingEsc(g.manual ? '' : dissolveKey) + '\',' + (g.manual ? '\'' + holdingEsc(g.id || g.autoGroupKey) + '\'' : 'null') + ')';
   var html = '<div class="holdings-group-card">' +
     '<div class="holdings-group-head">' +
       '<span class="holdings-strategy-badge">' + badge + '</span>' +
+      (g.manual ? '<span class="holdings-manual-badge">Manual</span>' : '') +
       '<strong>' + g.symbol + '</strong>' +
       '<span class="holdings-group-meta">' + (g.expiry || '') + ' · ' + net + '</span>' +
       renderHoldingsAlertBadgeHtml(g) +
       (payloadId ? '<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11px;margin-left:auto" onclick="manageHoldingGroup(\'' + payloadId + '\')">Manage</button>' : '') +
+      '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="' + ung + '">Ungroup</button>' +
       '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="promptHoldingAlert(null,\'' + holdingEsc(g.symbol) + '\')">Add alert (underlying)</button>' +
     '</div>';
   g.legs.forEach(function(leg) {
     var row = Object.assign({}, leg.position, { units: leg.units, qty: leg.qty, side: leg.side });
-    html += renderHoldingsLegRow(row);
+    html += renderHoldingsLegRow(row, true);
   });
   html += renderHoldingsAlertsPanelHtml(g);
   return html + '</div>';
 }
 function renderHoldingsUngroupedRows(items) {
   if (!items.length) return '';
+  var note = '<p class="holdings-ungrouped-note">Not matched to a strategy. Tap <strong>Group</strong> to tell the app what this trade is.</p>';
   var rows = items.map(function(h) {
     var sym = h.symbol || '—';
-    return '<tr><td>' + sym + holdingLegAlertBell(h) + '</td><td class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</td><td>' + holdingTypeLabel(h) + '</td><td>' + h.qty + '</td><td>' + (h.avgCost != null ? ('$' + Number(h.avgCost).toFixed(2)) : '—') + '</td><td><button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="promptHoldingAlert(\'' + holdingEsc(h.id) + '\',\'' + holdingEsc(sym) + '\')">Add alert</button></td></tr>';
+    var id = h.id || '';
+    var chk = id ? '<input type="checkbox" class="holdings-leg-check"' + (_holdingLegSelection[id] ? ' checked' : '') + ' onchange="toggleHoldingsLegSelect(\'' + holdingEsc(id) + '\', this.checked)">' : '';
+    return '<tr><td>' + chk + '</td><td>' + sym + holdingLegAlertBell(h) + '</td><td class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</td><td>' + holdingTypeLabel(h) + '</td><td>' + h.qty + '</td><td>' + (h.avgCost != null ? ('$' + Number(h.avgCost).toFixed(2)) : '—') + '</td><td><button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="promptHoldingAlert(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\')">Add alert</button></td></tr>';
   }).join('');
-  return '<table class="holdings-table"><thead><tr><th>Symbol</th><th>Side</th><th>Type</th><th>Qty</th><th>Avg cost</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+  return note + '<table class="holdings-table"><thead><tr><th></th><th>Symbol</th><th>Side</th><th>Type</th><th>Qty</th><th>Avg cost</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
 function renderHoldingsSection(title, count, bodyHtml, openWhenEmpty) {
   var open = count > 0 || openWhenEmpty;
@@ -8618,11 +8872,14 @@ function renderHoldingsTable() {
     wrap.innerHTML = '<p style="font-size:12px;color:var(--text-muted)">No positions cached yet. Connect a brokerage and refresh.</p>';
     return;
   }
-  var grouped = groupHoldingsByStrategyFront(_brokerageHoldings);
+  var grouped = applyHoldingGroupOverridesFront(_brokerageHoldings, _holdingGroupOverrides);
   var byStrat = { CSP: [], CC: [], SL: [], MSL: [], Collar: [] };
+  var customGroups = [];
   grouped.groups.forEach(function(g) {
     if (byStrat[g.strategy]) byStrat[g.strategy].push(g);
     else if (g.strategy === 'Collar') byStrat.Collar.push(g);
+    else if (g.strategy === 'Custom') customGroups.push(g);
+    else customGroups.push(g);
   });
   var stockRows = [], otherRows = [];
   grouped.ungrouped.forEach(function(h) {
@@ -8635,7 +8892,7 @@ function renderHoldingsTable() {
     { title: 'Synthetic Long', key: 'SL', items: byStrat.SL, render: function(gs) { return gs.map(renderHoldingsGroupCard).join(''); } },
     { title: 'MSL', key: 'MSL', items: byStrat.MSL, render: function(gs) { return gs.map(renderHoldingsGroupCard).join(''); } },
     { title: 'Stock', key: 'stock', items: stockRows, render: function(rows) { return renderHoldingsUngroupedRows(rows); } },
-    { title: 'Other / Ungrouped', key: 'other', items: byStrat.Collar.concat(otherRows.length ? [{ _ungroupedTable: true, rows: otherRows }] : []), render: function(items) {
+    { title: 'Other / Ungrouped', key: 'other', items: byStrat.Collar.concat(customGroups).concat(otherRows.length ? [{ _ungroupedTable: true, rows: otherRows }] : []), render: function(items) {
       var html = '';
       items.forEach(function(it) {
         if (it._ungroupedTable) html += renderHoldingsUngroupedRows(it.rows);
@@ -8647,7 +8904,7 @@ function renderHoldingsTable() {
   var html = '';
   sections.forEach(function(sec) {
     var count = sec.key === 'other'
-      ? byStrat.Collar.length + otherRows.length
+      ? byStrat.Collar.length + customGroups.length + otherRows.length
       : sec.items.length;
     if (count === 0) {
       html += renderHoldingsSection(sec.title, 0, '', false);

@@ -220,11 +220,18 @@ export function buildGroupAlertPanelModel(group, allAlerts, ctx) {
 }
 
 export function holdingGroupKey(group) {
+  if (group?.manual && group?.id) return `manual|${group.id}`;
+  if (group?.autoGroupKey) return `auto|${group.autoGroupKey}`;
+  const legPart = (group?.legs || [])
+    .map((l) => `${l.id || ''}:${l.units}`)
+    .sort()
+    .join(',');
   return [
     group?.strategy || '',
     String(group?.symbol || '').toUpperCase(),
     group?.expiry || '',
     group?.accountId || '',
+    legPart,
   ].join('|');
 }
 
