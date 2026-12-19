@@ -7,9 +7,52 @@ function num(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-function legAvgCost(position) {
-  if (!position) return null;
-  return num(position.avgCost);
+/** Signed contracts: negative = short, positive = long (brokerage + manual groups). */
+export function signedLegUnits(leg) {
+  if (!leg) return 0;
+  let u = leg.units;
+  if (u != null && u !== 0 && Number.isFinite(Number(u))) return Number(u);
+  const pos = leg.position;
+  if (pos && pos.units != null && pos.units !== 0 && Number.isFinite(Number(pos.units))) {
+    return Number(pos.units);
+  }
+  const qtyRaw = leg.qty != null ? leg.qty : (pos && pos.qty != null ? pos.qty : null);
+  const qty = qtyRaw != null ? Math.abs(Number(qtyRaw)) : 0;
+  if (!qty) return 0;
+  const side = leg.side || (pos && pos.side);
+  if (side === 'short') return -qty;
+  if (side === 'long') return qty;
+  return qty;
+}
+
+function legAvgCost(leg) {
+  if (!leg) return null;
+  const pos = leg.position || leg;
+  return num(pos.avgCost);
+}
+
+function pickExpiry(group, legs) {
+  if (group.expiry) return group.expiry;
+  const expiries = [];
+  for (const leg of legs) {
+    const pos = leg.position;
+    if (pos && pos.type === 'option' && pos.option && pos.option.expiry) {
+      expiries.push(pos.option.expiry);
+    }
+  }
+  if (!expiries.length) return null;
+  expiries.sort();
+  return expiries[0];
+}
+
+function metaStrike(group, ...keys) {
+  for (const k of keys) {
+    if (group[k] != null) {
+      const n = num(group[k]);
+      if (n != null) return n;
+    }
+  }
+  return null;
 }
 
 /**
@@ -30,45 +73,58 @@ export function rollPrefillFromHoldingGroup(group) {
   const ticker = String(group.symbol || '').toUpperCase();
   if (!ticker) return null;
 
-  let callStrike = group.callStrike != null ? num(group.callStrike) : null;
-  let shortPutStrike = group.soldPutStrike != null ? num(group.soldPutStrike) : null;
-  let longPutStrike = group.boughtPutStrike != null ? num(group.boughtPutStrike) : null;
+  const legs = group.legs || [];
+  let callStrike = metaStrike(group, 'callStrike');
+  let shortPutStrike = metaStrike(group, 'soldPutStrike', 'soldStrike', 'shortPutStrike');
+  let longPutStrike = metaStrike(group, 'boughtPutStrike', 'boughtStrike', 'longPutStrike');
   let entryCallCost = null;
   let shortPutCost = null;
   let longPutCost = null;
 
-  const legs = group.legs || [];
+  const shortPutStrikes = [];
+  const longPutStrikes = [];
+
   for (const leg of legs) {
     const pos = leg.position;
     if (!pos || pos.type !== 'option' || !pos.option) continue;
     const strike = num(pos.option.strike);
     const right = pos.option.right;
-    const units = leg.units != null ? Number(leg.units) : 0;
-    const avg = legAvgCost(pos);
+    const units = signedLegUnits(leg);
+    const avg = legAvgCost(leg);
 
     if (right === 'call' && units > 0) {
-      if (callStrike == null) callStrike = strike;
+      if (callStrike == null && strike != null) callStrike = strike;
       if (avg != null) entryCallCost = avg;
     }
-    if (right === 'put' && units < 0) {
-      shortPutStrike = strike != null ? strike : shortPutStrike;
-      if (avg != null) shortPutCost = avg;
-    }
-    if (right === 'put' && units > 0) {
-      longPutStrike = strike != null ? strike : longPutStrike;
-      if (avg != null) longPutCost = avg;
+    if (right === 'put') {
+      if (units < 0) {
+        if (strike != null) shortPutStrikes.push(strike);
+        if (avg != null) shortPutCost = avg;
+      } else if (units > 0) {
+        if (strike != null) longPutStrikes.push(strike);
+        if (avg != null) longPutCost = avg;
+      }
     }
   }
 
+  if (shortPutStrikes.length) {
+    shortPutStrike = Math.max(...shortPutStrikes);
+  }
+  if (longPutStrikes.length) {
+    longPutStrike = Math.min(...longPutStrikes);
+  }
+
+  const expiry = pickExpiry(group, legs);
+
   if (group.strategy === 'SL') {
-    if (shortPutStrike == null && group.putStrike != null) shortPutStrike = num(group.putStrike);
+    if (shortPutStrike == null) shortPutStrike = metaStrike(group, 'putStrike', 'strike');
     return {
       mode: 'sl',
       ticker,
       callStrike,
       shortPutStrike,
       longPutStrike: null,
-      expiry: group.expiry || null,
+      expiry,
       entryCallCost,
       entryPutSpreadCredit: null,
     };
@@ -85,10 +141,25 @@ export function rollPrefillFromHoldingGroup(group) {
     callStrike,
     shortPutStrike,
     longPutStrike,
-    expiry: group.expiry || null,
+    expiry,
     entryCallCost,
     entryPutSpreadCredit,
   };
+}
+
+/**
+ * Ensure wantExp is present in expiration list (for dropdown + LEAPS scan).
+ * @returns {{ expirations: string[], selected: string | null }}
+ */
+export function mslRollMergeExpirations(fetchedExps, wantExp) {
+  const set = new Set((fetchedExps || []).filter(Boolean));
+  const want = wantExp ? String(wantExp).trim() : '';
+  if (want) set.add(want);
+  const expirations = [...set].sort((a, b) => {
+    const da = a, db = b;
+    return da < db ? -1 : da > db ? 1 : 0;
+  });
+  return { expirations, selected: want || null };
 }
 
 /**

@@ -9,10 +9,13 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let mjs = readFileSync(join(root, 'msl-roll-holdings.mjs'), 'utf8');
 mjs = mjs.replace(/^\/\*\*[\s\S]*?\*\/\n\n/m, '');
 mjs = mjs
+  .replace(/^export function signedLegUnits/gm, 'function mrhSignedLegUnits')
   .replace(/^export function rollPrefillFromHoldingGroup/gm, 'function mrhRollPrefillFromHoldingGroup')
+  .replace(/^export function mslRollMergeExpirations/gm, 'function mrhMslRollMergeExpirations')
   .replace(/^export function formatMslRollWindowPlain/gm, 'function mrhFormatMslRollWindowPlain')
   .replace(/\bfunction num\(v\)[\s\S]*?}\n\n/m, '')
   .replace(/\bnum\(/g, 'hmNum(')
+  .replace(/\bsignedLegUnits\(/g, 'mrhSignedLegUnits(')
   .replace(/^const /gm, 'var ')
   .replace(/^let /gm, 'var ')
   .replace(/\bconst /g, 'var ');

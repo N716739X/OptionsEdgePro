@@ -15773,24 +15773,47 @@ function renderMiniRankings(strategy, activeTicker) {
 // MSL ADJUST — ROLL CALCULATOR (Laura's "two handles")
 // ═══════════════════════════════════════════════════════
 // Populate the expiration dropdown with the ticker's real listed expirations
-async function loadMslAdjExpirations() {
-  var ticker = (document.getElementById('msladj-ticker').value || '').trim().toUpperCase();
+async function loadMslAdjExpirations(tickerOverride, wantExp) {
+  var ticker = (tickerOverride || (document.getElementById('msladj-ticker') && document.getElementById('msladj-ticker').value) || '').trim().toUpperCase();
   var sel = document.getElementById('msladj-exp');
   if (!sel) return;
-  var prev = sel.value; // preserve selection if the ticker didn't change
+  var prev = wantExp != null && String(wantExp).trim() ? String(wantExp).trim() : sel.value;
   if (!ticker) { sel.innerHTML = '<option value="">Farthest LEAPS (default)</option>'; return; }
   sel.disabled = true;
   sel.innerHTML = '<option value="">Loading…</option>';
   try {
-    var exps = await fetchExpirations(ticker);
+    var fetched = await fetchExpirations(ticker);
+    var merged = mrhMslRollMergeExpirations(fetched, prev || null);
+    var expList = merged.expirations;
     var opts = '<option value="">Farthest LEAPS (default)</option>';
-    (exps || []).forEach(function(e) {
+    expList.forEach(function(e) {
       var d = dteFromStr(e);
       opts += '<option value="' + e + '"' + (e === prev ? ' selected' : '') + '>' + e + (d !== null ? ' · ' + d + 'd' : '') + '</option>';
     });
     sel.innerHTML = opts;
+    if (prev) {
+      var found = false;
+      for (var i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === prev) { sel.value = prev; found = true; break; }
+      }
+      if (!found && prev) {
+        var d2 = dteFromStr(prev);
+        var opt = document.createElement('option');
+        opt.value = prev;
+        opt.textContent = prev + (d2 !== null ? ' · ' + d2 + 'd' : '') + ' (your position)';
+        opt.selected = true;
+        sel.appendChild(opt);
+      }
+    }
   } catch (err) {
     sel.innerHTML = '<option value="">Farthest LEAPS (default)</option>';
+    if (prev) {
+      var opt2 = document.createElement('option');
+      opt2.value = prev;
+      opt2.textContent = prev + ' (your position)';
+      opt2.selected = true;
+      sel.appendChild(opt2);
+    }
   } finally {
     sel.disabled = false;
   }
@@ -15798,9 +15821,52 @@ async function loadMslAdjExpirations() {
 
 // ═══════════════════════════════════════════════════════
 /* MSL_ROLL_HOLDINGS_SYNC_START — scripts/sync-msl-roll-holdings-front.mjs */
-function legAvgCost(position) {
-  if (!position) return null;
-  return hmNum(position.avgCost);
+/** Signed contracts: negative = short, positive = long (brokerage + manual groups). */
+function mrhSignedLegUnits(leg) {
+  if (!leg) return 0;
+  let u = leg.units;
+  if (u != null && u !== 0 && Number.isFinite(Number(u))) return Number(u);
+  var pos = leg.position;
+  if (pos && pos.units != null && pos.units !== 0 && Number.isFinite(Number(pos.units))) {
+    return Number(pos.units);
+  }
+  var qtyRaw = leg.qty != null ? leg.qty : (pos && pos.qty != null ? pos.qty : null);
+  var qty = qtyRaw != null ? Math.abs(Number(qtyRaw)) : 0;
+  if (!qty) return 0;
+  var side = leg.side || (pos && pos.side);
+  if (side === 'short') return -qty;
+  if (side === 'long') return qty;
+  return qty;
+}
+
+function legAvgCost(leg) {
+  if (!leg) return null;
+  var pos = leg.position || leg;
+  return hmNum(pos.avgCost);
+}
+
+function pickExpiry(group, legs) {
+  if (group.expiry) return group.expiry;
+  var expiries = [];
+  for (var leg of legs) {
+    var pos = leg.position;
+    if (pos && pos.type === 'option' && pos.option && pos.option.expiry) {
+      expiries.push(pos.option.expiry);
+    }
+  }
+  if (!expiries.length) return null;
+  expiries.sort();
+  return expiries[0];
+}
+
+function metaStrike(group, ...keys) {
+  for (var k of keys) {
+    if (group[k] != null) {
+      var n = hmNum(group[k]);
+      if (n != null) return n;
+    }
+  }
+  return null;
 }
 
 /**
@@ -15821,45 +15887,58 @@ function mrhRollPrefillFromHoldingGroup(group) {
   var ticker = String(group.symbol || '').toUpperCase();
   if (!ticker) return null;
 
-  let callStrike = group.callStrike != null ? hmNum(group.callStrike) : null;
-  let shortPutStrike = group.soldPutStrike != null ? hmNum(group.soldPutStrike) : null;
-  let longPutStrike = group.boughtPutStrike != null ? hmNum(group.boughtPutStrike) : null;
+  var legs = group.legs || [];
+  let callStrike = metaStrike(group, 'callStrike');
+  let shortPutStrike = metaStrike(group, 'soldPutStrike', 'soldStrike', 'shortPutStrike');
+  let longPutStrike = metaStrike(group, 'boughtPutStrike', 'boughtStrike', 'longPutStrike');
   let entryCallCost = null;
   let shortPutCost = null;
   let longPutCost = null;
 
-  var legs = group.legs || [];
+  var shortPutStrikes = [];
+  var longPutStrikes = [];
+
   for (var leg of legs) {
     var pos = leg.position;
     if (!pos || pos.type !== 'option' || !pos.option) continue;
     var strike = hmNum(pos.option.strike);
     var right = pos.option.right;
-    var units = leg.units != null ? Number(leg.units) : 0;
-    var avg = legAvgCost(pos);
+    var units = mrhSignedLegUnits(leg);
+    var avg = legAvgCost(leg);
 
     if (right === 'call' && units > 0) {
-      if (callStrike == null) callStrike = strike;
+      if (callStrike == null && strike != null) callStrike = strike;
       if (avg != null) entryCallCost = avg;
     }
-    if (right === 'put' && units < 0) {
-      shortPutStrike = strike != null ? strike : shortPutStrike;
-      if (avg != null) shortPutCost = avg;
-    }
-    if (right === 'put' && units > 0) {
-      longPutStrike = strike != null ? strike : longPutStrike;
-      if (avg != null) longPutCost = avg;
+    if (right === 'put') {
+      if (units < 0) {
+        if (strike != null) shortPutStrikes.push(strike);
+        if (avg != null) shortPutCost = avg;
+      } else if (units > 0) {
+        if (strike != null) longPutStrikes.push(strike);
+        if (avg != null) longPutCost = avg;
+      }
     }
   }
 
+  if (shortPutStrikes.length) {
+    shortPutStrike = Math.max(...shortPutStrikes);
+  }
+  if (longPutStrikes.length) {
+    longPutStrike = Math.min(...longPutStrikes);
+  }
+
+  var expiry = pickExpiry(group, legs);
+
   if (group.strategy === 'SL') {
-    if (shortPutStrike == null && group.putStrike != null) shortPutStrike = hmNum(group.putStrike);
+    if (shortPutStrike == null) shortPutStrike = metaStrike(group, 'putStrike', 'strike');
     return {
       mode: 'sl',
       ticker,
       callStrike,
       shortPutStrike,
       longPutStrike: null,
-      expiry: group.expiry || null,
+      expiry,
       entryCallCost,
       entryPutSpreadCredit: null,
     };
@@ -15876,10 +15955,25 @@ function mrhRollPrefillFromHoldingGroup(group) {
     callStrike,
     shortPutStrike,
     longPutStrike,
-    expiry: group.expiry || null,
+    expiry,
     entryCallCost,
     entryPutSpreadCredit,
   };
+}
+
+/**
+ * Ensure wantExp is present in expiration list (for dropdown + LEAPS scan).
+ * @returns {{ expirations: string[], selected: string | null }}
+ */
+function mrhMslRollMergeExpirations(fetchedExps, wantExp) {
+  var set = new Set((fetchedExps || []).filter(Boolean));
+  var want = wantExp ? String(wantExp).trim() : '';
+  if (want) set.add(want);
+  var expirations = [...set].sort((a, b) => {
+    var da = a, db = b;
+    return da < db ? -1 : da > db ? 1 : 0;
+  });
+  return { expirations, selected: want || null };
 }
 
 /**
@@ -15970,11 +16064,12 @@ function closeMslRollModal() {
   if (el) el.classList.remove('open');
   _mslRollModalOpen = false;
 }
-async function refreshMslRollWindowBanner() {
+async function refreshMslRollWindowBanner(tickerOverride) {
   var el = document.getElementById('msladj-roll-window-banner');
-  var ticker = (document.getElementById('msladj-ticker') && document.getElementById('msladj-ticker').value || '').trim().toUpperCase();
+  var ticker = (tickerOverride || (document.getElementById('msladj-ticker') && document.getElementById('msladj-ticker').value) || '').trim().toUpperCase();
   if (!el) return;
-  if (!ticker) { el.textContent = 'Enter a ticker to see roll-window status from live 4H MR.'; return; }
+  if (!ticker) { el.textContent = 'Enter a ticker to see roll-window status from live 4H MR.'; el.style.color = 'var(--text-muted)'; return; }
+  el.style.color = 'var(--text)';
   el.textContent = 'Checking roll window…';
   try {
     var mr = realMeanRev(ticker);
@@ -16006,6 +16101,15 @@ function applyMslRollPrefill(prefill) {
   if (bd) bd.checked = false;
   if (title) title.textContent = _mslRollMode === 'sl' ? 'Plan a roll — Synthetic Long (SL)' : 'Plan a roll — Modified Synthetic Long (MSL)';
   if (prefill.ticker) activeStripTicker = prefill.ticker;
+  if (prefill.ticker) void refreshMslRollWindowBanner(prefill.ticker);
+}
+async function openMslRollPanelAfterPrefill(prefill) {
+  var ticker = prefill && prefill.ticker ? String(prefill.ticker).toUpperCase() : '';
+  if (ticker) {
+    await refreshMslRollWindowBanner(ticker);
+    await loadMslAdjExpirations(ticker, prefill && prefill.expiry);
+    await runMslAdjust();
+  }
 }
 function openMslRollPanel(prefill) {
   syncMslRollTrackButton();
@@ -16015,23 +16119,13 @@ function openMslRollPanel(prefill) {
     _mslRollMode = 'msl';
     applyMslRollPrefill({ mode: 'msl', ticker: '', callStrike: null, shortPutStrike: null, longPutStrike: null });
     document.getElementById('msladj-results').innerHTML = '<div class="placeholder"><div class="ph-icon">↔</div><p>Enter your legs — scan highlights strikes that pass Laura\'s roll-down pricing rules</p></div>';
+    setStatus('msladj-status', '', '');
   } else {
     applyMslRollPrefill(prefill);
   }
   modal.classList.add('open');
   _mslRollModalOpen = true;
-  var done = loadMslAdjExpirations();
-  Promise.resolve(done).then(function() {
-    var exp = prefill && prefill.expiry;
-    var sel = document.getElementById('msladj-exp');
-    if (sel && exp) {
-      for (var i = 0; i < sel.options.length; i++) {
-        if (sel.options[i].value === exp) { sel.value = exp; break; }
-      }
-    }
-    refreshMslRollWindowBanner();
-    runMslAdjust();
-  });
+  if (prefill !== null) void openMslRollPanelAfterPrefill(prefill);
 }
 function planRollFromHolding(payloadId) {
   var g = _mslRollPayloads[payloadId];
