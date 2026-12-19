@@ -1,5 +1,7 @@
 {
   "scripts": {
-    "test": "node --test test/*.mjs"
-  }
+    "test": "node --test test/*.mjs",
+    "build:worker": "npx --yes esbuild@0.25.0 worker.js --bundle --outfile=dist/worker.bundle.mjs --format=esm --platform=neutral --external:cloudflare:*"
+  },
+  "devDependencies": {}
 }

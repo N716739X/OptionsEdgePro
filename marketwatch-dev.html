@@ -236,6 +236,32 @@ header {
   background: var(--border2);
   margin: 4px 6px;
 }
+.alerts-menu { position: relative; }
+.alerts-panel-head {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 6px 12px 4px;
+}
+.holding-events-list { max-height: 220px; overflow: auto; padding: 0 6px 8px; }
+.holding-event-item {
+  font-size: 11px;
+  line-height: 1.35;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  margin-bottom: 6px;
+  color: var(--text);
+}
+.holding-event-item.unread { border-color: var(--accent); background: rgba(0, 255, 204, 0.05); }
+.holdings-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.holdings-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.holdings-table th, .holdings-table td { padding: 8px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+.holdings-table th { color: var(--text-muted); font-weight: 600; font-size: 10px; text-transform: uppercase; }
+.holdings-alerts-block { margin-top: 20px; }
+.holdings-alerts-block h4 { font-size: 12px; color: var(--accent); margin-bottom: 8px; }
+.brokerage-account-row { font-size: 12px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .clock-box {
   font-size: 11px;
   color: var(--text-muted);
@@ -2164,13 +2190,26 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <div class="market-status closed" id="mkt-status" role="status">OPTIONS CLOSED</div>
   </div>
   <div class="header-actions">
-    <button class="hbtn" id="alert-btn" onclick="toggleAlerts()" title="Alert me when any ticker earns an A grade">🔕 ALERTS</button>
+    <div class="alerts-menu" id="alerts-menu-wrap">
+      <button class="hbtn" id="alert-btn" onclick="toggleAlertsPanel(event)" title="A-grade and holding alerts">🔕 ALERTS</button>
+      <div class="settings-drop" id="alerts-panel" role="menu" hidden>
+        <div class="alerts-panel-head">A-grade setups</div>
+        <button type="button" class="settings-item" role="menuitem" id="alerts-toggle-grade-btn" onclick="toggleAlerts()">Enable desktop notifications</button>
+        <div id="holding-alerts-section" hidden>
+          <div class="settings-sep" role="separator"></div>
+          <div class="alerts-panel-head">Holding alert inbox</div>
+          <div class="holding-events-list" id="holding-alert-events"></div>
+          <button type="button" class="settings-item" role="menuitem" onclick="markHoldingAlertEventsRead(true)">Mark all read</button>
+        </div>
+      </div>
+    </div>
     <button class="hbtn" onclick="refreshDashboard(true)">↺ REFRESH</button>
     <div class="settings-menu" id="settings-menu-wrap">
       <button type="button" class="hbtn settings-btn" id="settings-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="settings-menu" aria-label="Settings" onclick="toggleSettingsMenu(event)"><span id="settings-avatar">⚙</span></button>
       <div class="settings-drop" id="settings-menu" role="menu" hidden>
         <button type="button" class="settings-item" role="menuitem" onclick="openTickerModal(); closeSettingsMenu()">Tickers</button>
         <button type="button" class="settings-item" role="menuitem" id="mr-setup-btn" onclick="openMrModal(); closeSettingsMenu()">TV MR Setup</button>
+        <button type="button" class="settings-item" role="menuitem" id="brokerage-settings-btn" onclick="openBrokerageModal(); closeSettingsMenu()" hidden>Brokerage</button>
         <button type="button" class="settings-item" role="menuitem" onclick="toggleTheme(); closeSettingsMenu()">Theme</button>
         <button type="button" class="settings-item" role="menuitem" id="billing-btn" onclick="doManageBilling(); closeSettingsMenu()" title="Payment method, plan, and cancellation" style="display:none">Billing</button>
         <div class="settings-sep" role="separator"></div>
@@ -2190,6 +2229,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <div class="tab" data-tab="msl-adjust">MSL Adjust</div>
   <div class="tab" data-tab="collar">Collars</div>
   <div class="tab" data-tab="compare">SL vs MSL</div>
+  <div class="tab" id="tab-holdings" data-tab="holdings" hidden>My Holdings</div>
 </div>
 
 <!-- ═══ TICKER STRIP ═══ -->
@@ -2257,6 +2297,22 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
       </div>
       <div class="dash-col-body" id="col-msl"></div>
     </div>
+  </div>
+</div>
+
+<!-- ═══ MY HOLDINGS (SnapTrade — feature-flagged) ═══ -->
+<div id="panel-holdings" class="panel">
+  <div class="holdings-toolbar">
+    <span class="analyzer-label">Brokerage holdings</span>
+    <button type="button" class="btn-primary" id="holdings-refresh-btn" onclick="refreshBrokerageHoldings(true)">Refresh</button>
+    <span id="holdings-refreshed-at" style="font-size:11px;color:var(--text-muted)"></span>
+  </div>
+  <div id="holdings-table-wrap">
+    <p style="font-size:12px;color:var(--text-muted)">Connect a brokerage in Settings → Brokerage to import positions (read-only, refreshed about once per day).</p>
+  </div>
+  <div class="holdings-alerts-block">
+    <h4>Active holding alerts</h4>
+    <div id="holdings-alerts-list"></div>
   </div>
 </div>
 
@@ -2451,6 +2507,21 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     </div>
     <div id="msl-positions"></div>
     <div id="msladj-results"><div class="placeholder"><div class="ph-icon">↔</div><p>Enter your current MSL legs — the tool scans the chain and highlights the best strikes to roll down to</p></div></div>
+  </div>
+</div>
+
+<!-- ═══ BROKERAGE MODAL (SnapTrade) ═══ -->
+<div class="modal-overlay" id="brokerage-modal">
+  <div class="modal mr-modal">
+    <h3>Brokerage connection</h3>
+    <p style="font-size:12px;color:var(--text-muted);line-height:1.5;margin:0 0 12px">Link your own brokerage (E*TRADE, Schwab, Fidelity, Robinhood, and more) via SnapTrade. OptionsEdge reads holdings in <strong>read-only</strong> mode; live quotes still come from MarketData.app.</p>
+    <div id="brokerage-status-line" style="font-size:12px;margin-bottom:10px"></div>
+    <div id="brokerage-accounts-list"></div>
+    <div class="modal-footer" style="margin-top:14px">
+      <button type="button" class="btn-primary" id="brokerage-connect-btn" onclick="connectBrokerage()">Connect brokerage</button>
+      <button type="button" class="btn-cancel" id="brokerage-disconnect-btn" onclick="disconnectBrokerage()">Disconnect</button>
+      <button type="button" class="btn-cancel" onclick="closeBrokerageModal()">Close</button>
+    </div>
   </div>
 </div>
 
@@ -2787,6 +2858,7 @@ function authSuccess(data) {
   var billingBtn = document.getElementById('billing-btn');
   if (billingBtn) billingBtn.style.display = data.hasBilling ? '' : 'none';
   refreshSettingsAvatar();
+  loadBrokerageFeatureFlag();
   // Now that we have a valid token, load the dashboard data
   refreshDashboard();
   hydratePositionsFromAccount('msl', MSL_POS_KEY, mslPosLoad);
@@ -3122,6 +3194,7 @@ document.querySelectorAll('.tab').forEach(function(tab) {
     }
     if (tid === 'msl-adjust') { renderMslPositions(); checkMslRollStatus(false); } // show saved MSLs + refresh flags if stale
     if (tid === 'collar') { renderCollarPositions(); checkCollarStatus(false); } // show tracked collars + refresh flags if stale
+    if (tid === 'holdings') { refreshBrokerageHoldings(false); loadHoldingAlerts(true); }
   });
 });
 
@@ -6974,6 +7047,260 @@ function renderColumns() {
   checkGradeAlerts();
 }
 
+// ── SnapTrade brokerage (hidden unless worker has SNAPTRADE_* secrets) ──
+var _brokerageEnabled = false;
+var _brokerageHoldings = [];
+var _holdingAlertDefs = [];
+var _holdingAlertEvents = [];
+var _lastHoldingEventIds = {};
+
+async function loadBrokerageFeatureFlag() {
+  try {
+    var r = await fetch(CF_PROXY + 'api/brokerage/status', { cache: 'no-store' });
+    var d = await r.json();
+    _brokerageEnabled = !!(d && d.enabled);
+  } catch (e) { _brokerageEnabled = false; }
+  var tab = document.getElementById('tab-holdings');
+  var btn = document.getElementById('brokerage-settings-btn');
+  var sec = document.getElementById('holding-alerts-section');
+  if (tab) tab.hidden = !_brokerageEnabled;
+  if (btn) btn.hidden = !_brokerageEnabled;
+  if (sec) sec.hidden = !_brokerageEnabled;
+}
+
+function openBrokerageModal() {
+  var el = document.getElementById('brokerage-modal');
+  if (el) el.classList.add('open');
+  loadBrokerageAccounts();
+}
+function closeBrokerageModal() {
+  var el = document.getElementById('brokerage-modal');
+  if (el) el.classList.remove('open');
+}
+document.getElementById('brokerage-modal').addEventListener('click', function(e) {
+  if (e.target.id === 'brokerage-modal') closeBrokerageModal();
+});
+
+async function loadBrokerageAccounts() {
+  if (!_authToken || !_brokerageEnabled) return;
+  var line = document.getElementById('brokerage-status-line');
+  var list = document.getElementById('brokerage-accounts-list');
+  if (line) line.textContent = 'Loading…';
+  try {
+    var r = await fetch(CF_PROXY + 'api/brokerage/accounts', { headers: { Authorization: 'Bearer ' + _authToken } });
+    var d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Could not load accounts');
+    var accounts = d.accounts || [];
+    if (line) line.textContent = d.connected ? (accounts.length ? accounts.length + ' connected account(s)' : 'Connected — finish linking in the portal if you just connected') : 'Not connected yet';
+    if (list) {
+      list.innerHTML = accounts.length ? accounts.map(function(a) {
+        return '<div class="brokerage-account-row"><strong>' + (a.institution_name || 'Broker') + '</strong> · ' + (a.name || a.number || a.id) + '</div>';
+      }).join('') : '<p style="font-size:12px;color:var(--text-muted)">No accounts yet.</p>';
+    }
+  } catch (e) {
+    if (line) line.textContent = e.message || 'Error';
+  }
+}
+
+async function connectBrokerage() {
+  if (!_authToken || !_brokerageEnabled) return;
+  try {
+    var r = await fetch(CF_PROXY + 'api/brokerage/connect', {
+      method: 'POST',
+      headers: _mrAuthHeaders(),
+      body: JSON.stringify({ returnUrl: window.location.href }),
+    });
+    var d = await r.json();
+    if (!r.ok || !d.redirectURI) throw new Error(d.error || 'Connect failed');
+    window.location.href = d.redirectURI;
+  } catch (e) { alert(e.message || 'Could not open connection portal'); }
+}
+
+async function disconnectBrokerage() {
+  if (!_authToken || !_brokerageEnabled) return;
+  if (!confirm('Disconnect brokerage? This removes SnapTrade linkage for your account.')) return;
+  try {
+    var r = await fetch(CF_PROXY + 'api/brokerage/connection', { method: 'DELETE', headers: { Authorization: 'Bearer ' + _authToken } });
+    var d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Disconnect failed');
+    _brokerageHoldings = [];
+    renderHoldingsTable();
+    loadBrokerageAccounts();
+  } catch (e) { alert(e.message || 'Disconnect failed'); }
+}
+
+function formatHoldingsRefreshed(ts) {
+  if (!ts) return '';
+  try { return 'Updated ' + new Date(Number(ts)).toLocaleString(); } catch (e) { return ''; }
+}
+
+async function refreshBrokerageHoldings(manual) {
+  if (!_authToken || !_brokerageEnabled) return;
+  var wrap = document.getElementById('holdings-table-wrap');
+  var stamp = document.getElementById('holdings-refreshed-at');
+  if (manual && wrap) wrap.innerHTML = '<p style="font-size:12px;color:var(--text-muted)">Refreshing…</p>';
+  try {
+    var url = CF_PROXY + 'api/brokerage/holdings' + (manual ? '?refresh=1' : '');
+    var r = await fetch(url, { headers: { Authorization: 'Bearer ' + _authToken }, cache: 'no-store' });
+    var d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Could not load holdings');
+    if (d.refreshRateLimited && manual) alert('Manual refresh is rate-limited — try again in about an hour.');
+    _brokerageHoldings = d.holdings || [];
+    if (stamp) stamp.textContent = formatHoldingsRefreshed(d.refreshed_at);
+    renderHoldingsTable();
+  } catch (e) {
+    if (wrap) wrap.innerHTML = '<p style="color:var(--bad)">' + (e.message || 'Error') + '</p>';
+  }
+}
+
+function renderHoldingsTable() {
+  var wrap = document.getElementById('holdings-table-wrap');
+  if (!wrap) return;
+  if (!_brokerageHoldings.length) {
+    wrap.innerHTML = '<p style="font-size:12px;color:var(--text-muted)">No positions cached yet. Connect a brokerage and refresh.</p>';
+    return;
+  }
+  var rows = _brokerageHoldings.map(function(h) {
+    var typ = h.type === 'option'
+      ? ('Option ' + (h.option && h.option.right) + ' $' + (h.option && h.option.strike) + ' ' + (h.option && h.option.expiry || ''))
+      : 'Stock';
+    var sym = h.symbol || '—';
+    return '<tr><td>' + sym + '</td><td>' + typ + '</td><td>' + h.qty + '</td><td>' + (h.avgCost != null ? ('$' + Number(h.avgCost).toFixed(2)) : '—') + '</td><td><button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="promptHoldingAlert(\'' + String(h.id).replace(/'/g, '') + '\',\'' + sym + '\')">Add alert</button></td></tr>';
+  }).join('');
+  wrap.innerHTML = '<table class="holdings-table"><thead><tr><th>Symbol</th><th>Type</th><th>Qty</th><th>Avg cost</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
+}
+
+function promptHoldingAlert(positionId, symbol) {
+  if (!_authToken || !_brokerageEnabled) return;
+  var choice = window.prompt(
+    'Alert type for ' + symbol + ':\n' +
+    '1 = Price above\n2 = Price below\n3 = MR +2\n4 = MR −2\n5 = Short option near strike (%)\n6 = Option DTE',
+    '1'
+  );
+  if (!choice) return;
+  var body = { symbol: symbol, positionId: positionId };
+  if (choice === '1') {
+    var up = window.prompt('Alert when price is above:', '100');
+    if (!up) return;
+    body.type = 'price_above'; body.params = { price: Number(up) };
+  } else if (choice === '2') {
+    var dn = window.prompt('Alert when price is below:', '50');
+    if (!dn) return;
+    body.type = 'price_below'; body.params = { price: Number(dn) };
+  } else if (choice === '3') { body.type = 'mr_plus_2'; body.params = {}; body.positionId = null; }
+  else if (choice === '4') { body.type = 'mr_minus_2'; body.params = {}; body.positionId = null; }
+  else if (choice === '5') {
+    var pct = window.prompt('Within how many % of strike?', '3');
+    if (!pct) return;
+    body.type = 'option_near_strike_pct'; body.params = { pct: Number(pct) };
+  } else if (choice === '6') {
+    var days = window.prompt('Alert when DTE is at most:', '7');
+    if (!days) return;
+    body.type = 'option_dte'; body.params = { days: Number(days) };
+  } else return;
+  createHoldingAlert(body);
+}
+
+async function createHoldingAlert(body) {
+  try {
+    var r = await fetch(CF_PROXY + 'api/holding-alerts', {
+      method: 'POST', headers: _mrAuthHeaders(), body: JSON.stringify(body),
+    });
+    var d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Could not save alert');
+    loadHoldingAlerts(true);
+  } catch (e) { alert(e.message || 'Error'); }
+}
+
+async function loadHoldingAlerts(alsoRenderList) {
+  if (!_authToken || !_brokerageEnabled) return;
+  try {
+    var r = await fetch(CF_PROXY + 'api/holding-alerts', { headers: { Authorization: 'Bearer ' + _authToken } });
+    var d = await r.json();
+    if (!r.ok) return;
+    _holdingAlertDefs = d.alerts || [];
+    var events = d.events || [];
+  var newEvents = events.filter(function(ev) { return !_lastHoldingEventIds[ev.id]; });
+    events.forEach(function(ev) { _lastHoldingEventIds[ev.id] = true; });
+    _holdingAlertEvents = events;
+    if (newEvents.length && _alertsOn && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification('Holding alert', { body: newEvents[0].message, tag: 'oep-holding-alert' });
+      } catch (e) {}
+    }
+    renderHoldingAlertInbox();
+    if (alsoRenderList) renderHoldingAlertsList();
+  } catch (e) {}
+}
+
+function renderHoldingAlertInbox() {
+  var box = document.getElementById('holding-alert-events');
+  if (!box) return;
+  if (!_holdingAlertEvents.length) {
+    box.innerHTML = '<p style="font-size:11px;color:var(--text-muted);padding:4px 8px">No triggered alerts yet.</p>';
+    return;
+  }
+  box.innerHTML = _holdingAlertEvents.slice(0, 20).map(function(ev) {
+    var unread = !ev.read_at;
+    return '<div class="holding-event-item' + (unread ? ' unread' : '') + '">' + ev.message + '</div>';
+  }).join('');
+  updateAlertBtn();
+}
+
+function renderHoldingAlertsList() {
+  var el = document.getElementById('holdings-alerts-list');
+  if (!el) return;
+  if (!_holdingAlertDefs.length) {
+    el.innerHTML = '<p style="font-size:12px;color:var(--text-muted)">No active alerts.</p>';
+    return;
+  }
+  el.innerHTML = _holdingAlertDefs.map(function(a) {
+    return '<div class="brokerage-account-row" style="display:flex;justify-content:space-between;gap:8px"><span>' + (a.label || a.type) + (a.armed ? '' : ' (fired)') + '</span><span><button type="button" class="btn-cancel" style="padding:2px 8px;font-size:11px;margin-right:6px" onclick="rearmHoldingAlert(\'' + a.id + '\')">Re-arm</button><button type="button" class="btn-cancel" style="padding:2px 8px;font-size:11px" onclick="deleteHoldingAlert(\'' + a.id + '\')">Delete</button></span></div>';
+  }).join('');
+}
+
+async function rearmHoldingAlert(id) {
+  await fetch(CF_PROXY + 'api/holding-alerts/' + encodeURIComponent(id), {
+    method: 'PUT', headers: _mrAuthHeaders(), body: JSON.stringify({ rearm: true }),
+  });
+  loadHoldingAlerts(true);
+}
+async function deleteHoldingAlert(id) {
+  await fetch(CF_PROXY + 'api/holding-alerts/' + encodeURIComponent(id), {
+    method: 'DELETE', headers: { Authorization: 'Bearer ' + _authToken },
+  });
+  loadHoldingAlerts(true);
+}
+async function markHoldingAlertEventsRead(all) {
+  await fetch(CF_PROXY + 'api/holding-alerts/events/read', {
+    method: 'POST', headers: _mrAuthHeaders(), body: JSON.stringify({ all: !!all }),
+  });
+  loadHoldingAlerts(false);
+}
+
+function toggleAlertsPanel(ev) {
+  if (ev) ev.stopPropagation();
+  var panel = document.getElementById('alerts-panel');
+  if (!panel) return;
+  var opening = panel.hidden;
+  closeSettingsMenu();
+  panel.hidden = !opening;
+  if (opening && _brokerageEnabled && _authToken) loadHoldingAlerts(false);
+}
+document.addEventListener('click', function(e) {
+  var wrap = document.getElementById('alerts-menu-wrap');
+  var panel = document.getElementById('alerts-panel');
+  if (!wrap || !panel || panel.hidden) return;
+  if (!wrap.contains(e.target)) panel.hidden = true;
+});
+
+document.addEventListener('DOMContentLoaded', function() {
+  loadBrokerageFeatureFlag();
+  setInterval(function() {
+    if (_brokerageEnabled && _authToken) loadHoldingAlerts(false);
+  }, 5 * 60 * 1000);
+});
+
 // ── A-grade alert: banner (always shown when an A exists) + opt-in browser notification on the
 //    transition into A (de-duped so it doesn't re-fire every refresh while it stays A). ──
 var _alertsOn = false;
@@ -7013,8 +7340,11 @@ function checkGradeAlerts() {
 function updateAlertBtn() {
   var b = document.getElementById('alert-btn');
   if (!b) return;
-  b.classList.toggle('on', !!_alertsOn);
-  b.innerHTML = (_alertsOn ? '🔔' : '🔕') + ' ALERTS';
+  var unread = (_holdingAlertEvents || []).some(function(ev) { return !ev.read_at; });
+  b.classList.toggle('on', !!_alertsOn || unread);
+  b.innerHTML = ((_alertsOn || unread) ? '🔔' : '🔕') + ' ALERTS';
+  var gt = document.getElementById('alerts-toggle-grade-btn');
+  if (gt) gt.textContent = _alertsOn ? 'Disable desktop notifications' : 'Enable desktop notifications';
 }
 function toggleAlerts() {
   if (typeof Notification === 'undefined') { alert('This browser doesn\'t support desktop notifications.'); return; }
