@@ -14,6 +14,11 @@ import {
 import { daysToExpiry } from './snaptrade-holdings.mjs';
 import { countActiveAlertsForGroup, countActiveAlertsForPosition } from './holding-alert-display.mjs';
 import { formatHealthPrice, formatHealthStrike } from './holding-quote.mjs';
+import {
+  buildUngradedStockShareHealth,
+  normalizeMrTicker,
+  resolveHoldingsMr,
+} from './holding-mr.mjs';
 
 function num(v) {
   if (v == null || v === '') return null;
@@ -538,7 +543,7 @@ function stripHealthReasonPrefix(text) {
 
 function formatMrShort(mr) {
   const n = num(mr);
-  if (n == null) return 'MR —';
+  if (n == null) return 'No MR feed';
   return `MR ${n > 0 ? '+' : ''}${n.toFixed(2)}`;
 }
 
@@ -612,8 +617,16 @@ function scoreSimplePnlHealth(group, ctx, strat) {
 
 export function scorePositionHealth(position, ctx) {
   const typ = position && position.type;
+  if (typ === 'stock') {
+    const sym = normalizeMrTicker(position.symbol);
+    const mrResolved = (ctx && ctx.mrResolved) || resolveHoldingsMr(sym, {
+      ethMr: ctx && ctx.ethMr,
+      apiSignal: ctx && ctx.mrApiSignal,
+    });
+    return buildUngradedStockShareHealth(sym, mrResolved, ctx && ctx.now);
+  }
   const pseudo = {
-    strategy: typ === 'stock' ? 'Stock' : 'Other',
+    strategy: 'Other',
     symbol: position.symbol,
     legs: [{ position, units: position.units != null ? position.units : position.qty }],
   };

@@ -73,6 +73,9 @@ const replacers = [
   [/^function scoreSimplePnlHealth/gm, 'function hhScoreSimplePnl'],
   [/^function applyPnlPenalties/gm, 'function hhApplyPnlPenalties'],
   [/\bapplyPnlPenalties\(/g, 'hhApplyPnlPenalties('],
+  [/\bresolveHoldingsMr\(/g, 'hmResolveHoldingsMr('],
+  [/\bbuildUngradedStockShareHealth\(/g, 'hmStockShareHealth('],
+  [/\bnormalizeMrTicker\(/g, 'hmMrNormTicker('],
 ];
 
 for (const [re, to] of replacers) chunk = chunk.replace(re, () => to);

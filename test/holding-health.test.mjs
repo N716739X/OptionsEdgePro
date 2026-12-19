@@ -132,8 +132,12 @@ test('missing price is neutral (not act alone)', () => {
   assert.notEqual(h.level, 'act');
 });
 
-test('stock position uses P&L only', () => {
+test('stock position is ungraded shares line (not Laura health)', () => {
   const pos = { id: 's1', type: 'stock', symbol: 'AAPL', units: 10, price: 150, avgCost: 100, openPnl: 500 };
-  const h = scorePositionHealth(pos, { alerts: [{ armed: true, symbol: 'AAPL', positionId: 's1' }] });
-  assert.equal(h.level, 'good');
+  const h = scorePositionHealth(pos, {
+    alerts: [{ armed: true, symbol: 'AAPL', positionId: 's1' }],
+    mrApiSignal: { mr_value: 0.5, source: 'webhook', updated_at: Date.now() - 3600000 },
+  });
+  assert.equal(h.ungraded, true);
+  assert.match(h.primaryLine, /Shares — MR \+0\.50/);
 });

@@ -74,6 +74,12 @@ test('HOLDING_ALERT_DISPLAY sync block has no un-renamed holding-alerts helpers'
   );
 });
 
+test('HOLDING_MR sync block has no un-renamed holding-mr exports', () => {
+  const block = syncBlockBetween('HOLDING_MR_SYNC_START', 'HOLDING_MR_SYNC_END');
+  const exports = exportedBindingNames('holding-mr.mjs');
+  assertNoBareIdentifiers(block, exports, 'holding-mr');
+});
+
 test('HOLDING_LAURA_AUTO sync block has no un-renamed holding-laura-auto exports', () => {
   const block = syncBlockBetween('HOLDING_LAURA_AUTO_SYNC_START', 'HOLDING_LAURA_AUTO_SYNC_END');
   const exports = exportedBindingNames('holding-laura-auto.mjs');
