@@ -3,6 +3,7 @@
  */
 
 function num(v) {
+  if (v == null || v === '') return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }
@@ -16,6 +17,57 @@ export function fmtMoneyStrike(strike) {
 function unitsOf(position, units) {
   if (units != null) return num(units);
   return num(position && position.units);
+}
+
+function groupOptionContractQty(group) {
+  for (const leg of group.legs || []) {
+    if (leg.position && leg.position.type === 'option' && leg.qty != null) {
+      return num(leg.qty);
+    }
+  }
+  return null;
+}
+
+/** SnapTrade avgCost on short options is premium per share received. */
+function shortPremiumPerShare(group, right) {
+  for (const leg of group.legs || []) {
+    const p = leg.position || {};
+    if (p.type === 'option' && p.option && p.option.right === right && unitsOf(p, leg.units) < 0) {
+      const c = num(p.avgCost);
+      if (c != null) return Math.abs(c);
+    }
+  }
+  return null;
+}
+
+function stockBasisPerShare(group) {
+  for (const leg of group.legs || []) {
+    const p = leg.position || {};
+    if (p.type === 'stock' && unitsOf(p, leg.units) > 0) {
+      const b = num(p.avgCost);
+      if (b != null) return b;
+    }
+  }
+  return null;
+}
+
+/** Group netCost is total $ for matched legs when large; otherwise per-share net from allocCost. */
+function leapsNetDebitPerShare(group) {
+  const net = num(group.netCost);
+  const q = groupOptionContractQty(group);
+  if (net == null || q == null) return null;
+  if (Math.abs(net) >= 100) return net / (q * 100);
+  return net;
+}
+
+function cspCreditPerShare(group) {
+  const prem = shortPremiumPerShare(group, 'put');
+  if (prem != null) return prem;
+  const net = num(group.netCost);
+  const q = groupOptionContractQty(group) || 1;
+  if (net == null) return null;
+  if (Math.abs(net) < 100) return Math.abs(net);
+  return Math.abs(net) / (q * 100);
 }
 
 /**
@@ -111,38 +163,114 @@ export function strikeLadderPct(strike, domainMin, domainMax) {
 export function estimateLadderBreakeven(group) {
   if (!group) return null;
   const strat = group.strategy;
-  const optLeg = (group.legs || []).find((l) => l.position && l.position.type === 'option');
-  const contracts = optLeg ? num(optLeg.qty) : null;
-  const mult = contracts != null ? contracts * 100 : null;
-  const net = num(group.netCost);
-  const netPerShare = net != null && mult ? net / mult : null;
 
   if (strat === 'SL' || strat === 'MSL') {
     const k = num(group.callStrike);
-    if (k == null || netPerShare == null) return null;
-    return k + Math.max(netPerShare, 0);
+    const debit = leapsNetDebitPerShare(group);
+    if (k == null || debit == null) return null;
+    return k + Math.max(debit, 0);
   }
-  if (strat === 'CC' || strat === 'Collar') {
-    const callK = num(group.callStrike);
-    if (callK == null) return null;
-    for (const leg of group.legs || []) {
-      const p = leg.position || {};
-      if (p.type === 'option' && p.option && p.option.right === 'call' && unitsOf(p, leg.units) < 0) {
-        const credit = num(p.avgCost);
-        if (credit == null) return null;
-        return callK + Math.abs(credit);
-      }
-    }
-    return null;
+  if (strat === 'CC') {
+    const basis = stockBasisPerShare(group);
+    const credit = shortPremiumPerShare(group, 'call');
+    if (basis == null || credit == null) return null;
+    return basis - credit;
   }
   if (strat === 'CSP') {
     const k = num(group.strike);
-    const leg = (group.legs || [])[0];
-    const credit = leg && leg.position ? num(leg.position.avgCost) : null;
+    const credit = cspCreditPerShare(group);
     if (k == null || credit == null) return null;
-    return k - Math.abs(credit);
+    return k - credit;
+  }
+  if (strat === 'Collar') {
+    const basis = stockBasisPerShare(group);
+    const callCredit = shortPremiumPerShare(group, 'call');
+    const putDebit = (() => {
+      for (const leg of group.legs || []) {
+        const p = leg.position || {};
+        if (p.type === 'option' && p.option && p.option.right === 'put' && unitsOf(p, leg.units) > 0) {
+          const c = num(p.avgCost);
+          if (c != null) return Math.abs(c);
+        }
+      }
+      return null;
+    })();
+    if (basis == null) return null;
+    const netCredit = (callCredit || 0) - (putDebit || 0);
+    return basis - netCredit;
   }
   return null;
+}
+
+export function ladderBreakevenLineLabel(strike) {
+  const px = fmtMoneyStrike(strike);
+  return `Breakeven ${px}`;
+}
+
+export function ladderMarkerTooltip(marker) {
+  const k = num(marker && marker.strike);
+  const px = fmtMoneyStrike(k);
+  const kind = marker && marker.kind;
+  if (kind === 'breakeven') {
+    return 'Breakeven: stock price where this position starts losing money at expiration';
+  }
+  if (kind === 'spot') return `Current price ${px}`;
+  if (kind === 'long_call') return `Long ${px} call`;
+  if (kind === 'short_call') return `Short ${px} call`;
+  if (kind === 'long_put') return `Long ${px} put`;
+  if (kind === 'short_put') return `Short ${px} put`;
+  if (marker && marker.tooltip) return marker.tooltip;
+  return px;
+}
+
+const LADDER_LEGEND_ORDER = [
+  { kinds: ['long_call', 'short_call'], key: 'call', text: 'Call', swatch: 'is-legend-call' },
+  { kinds: ['short_put'], key: 'short_put', text: 'Short put', swatch: 'is-legend-short-put' },
+  { kinds: ['long_put'], key: 'long_put', text: 'Long put', swatch: 'is-legend-long-put' },
+  { kinds: ['spot'], key: 'price', text: 'Price', swatch: 'is-legend-price' },
+  { kinds: ['breakeven'], key: 'breakeven', text: 'Breakeven', swatch: 'is-legend-breakeven' },
+];
+
+export function ladderLegendForMarkers(markers) {
+  const kinds = new Set((markers || []).map((m) => m.kind));
+  const out = [];
+  for (const row of LADDER_LEGEND_ORDER) {
+    if (row.kinds.some((k) => kinds.has(k))) out.push({ key: row.key, text: row.text, swatch: row.swatch });
+  }
+  return out;
+}
+
+export function resolveLadderLabelOverlaps(markers, domainMin, domainMax, thresholdPct = 8) {
+  const enriched = (markers || []).map((m) => ({
+    ...m,
+    pct: strikeLadderPct(m.strike, domainMin, domainMax),
+    labelStack: 0,
+  }));
+  enriched.sort((a, b) => a.pct - b.pct);
+  for (let i = 1; i < enriched.length; i++) {
+    for (let j = 0; j < i; j++) {
+      if (Math.abs(enriched[i].pct - enriched[j].pct) < thresholdPct) {
+        enriched[i].labelStack = Math.max(enriched[i].labelStack, enriched[j].labelStack + 1);
+      }
+    }
+  }
+  return enriched;
+}
+
+export function buildStrikeLadderLayout(group, spot) {
+  const be = estimateLadderBreakeven(group);
+  const pack = collectStrikeLadderPoints(group, spot, be);
+  if (!pack.domain || !(pack.markers || []).length) return null;
+  const dom = pack.domain;
+  const raw = pack.markers.map((m) => {
+    const tooltip = ladderMarkerTooltip(m);
+    let lineLabel = m.label;
+    if (m.kind === 'breakeven') lineLabel = ladderBreakevenLineLabel(m.strike);
+    else if (m.kind === 'spot') lineLabel = fmtMoneyStrike(m.strike);
+    return { ...m, tooltip, lineLabel };
+  });
+  const markers = resolveLadderLabelOverlaps(raw, dom.min, dom.max);
+  return { domain: dom, markers, legend: ladderLegendForMarkers(raw) };
 }
 
 /**
@@ -164,9 +292,15 @@ export function collectStrikeLadderPoints(group, spot, breakeven) {
     }
   }
   const s = num(spot);
-  if (s != null) markers.push({ kind: 'spot', strike: s, label: 'Spot' });
+  if (s != null) markers.push({ kind: 'spot', strike: s, label: fmtMoneyStrike(s) });
   const be = num(breakeven);
-  if (be != null) markers.push({ kind: 'breakeven', strike: be, label: 'BE' });
+  if (be != null) {
+    markers.push({
+      kind: 'breakeven',
+      strike: be,
+      label: ladderBreakevenLineLabel(be),
+    });
+  }
 
   const strikes = markers.map((m) => m.strike).filter((x) => x != null);
   if (!strikes.length) return { markers: [], domain: null };

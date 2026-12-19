@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildStrikeLadderLayout,
   collectStrikeLadderPoints,
   estimateLadderBreakeven,
   holdingLegRoleLabel,
+  ladderBreakevenLineLabel,
+  ladderLegendForMarkers,
   legExpiryExtra,
+  resolveLadderLabelOverlaps,
   sortGroupLegsForDisplay,
   strikeLadderPct,
   strikeLadderPadding,
@@ -96,6 +100,95 @@ test('estimateLadderBreakeven MSL from net basis', () => {
   };
   const be = estimateLadderBreakeven(group);
   assert.equal(be, 90 + 25);
+});
+
+test('estimateLadderBreakeven CSP strike minus credit per share', () => {
+  const group = {
+    strategy: 'CSP',
+    strike: 115,
+    netCost: 185.6,
+    legs: [{
+      position: {
+        type: 'option',
+        avgCost: 1.856,
+        option: { strike: 115, right: 'put', expiry: '2028-12-15' },
+        units: -1,
+      },
+      units: -1,
+      qty: 1,
+    }],
+  };
+  assert.equal(estimateLadderBreakeven(group), 115 - 1.856);
+  group.legs[0].position.avgCost = null;
+  assert.ok(Math.abs(estimateLadderBreakeven(group) - (115 - 1.856)) < 0.01);
+});
+
+test('estimateLadderBreakeven CC share basis minus call credit', () => {
+  const group = {
+    strategy: 'CC',
+    callStrike: 220,
+    legs: [
+      { position: { type: 'stock', avgCost: 200, units: 100 }, units: 100, qty: 100 },
+      {
+        position: {
+          type: 'option',
+          avgCost: 4.5,
+          option: { strike: 220, right: 'call', expiry: '2028-12-15' },
+          units: -1,
+        },
+        units: -1,
+        qty: 1,
+      },
+    ],
+  };
+  assert.equal(estimateLadderBreakeven(group), 200 - 4.5);
+});
+
+test('ladder breakeven label and legend', () => {
+  assert.equal(ladderBreakevenLineLabel(96.44), 'Breakeven $96.44');
+  const legend = ladderLegendForMarkers([
+    { kind: 'short_put' },
+    { kind: 'spot' },
+    { kind: 'breakeven' },
+  ]);
+  assert.deepEqual(legend.map((x) => x.key), ['short_put', 'price', 'breakeven']);
+});
+
+test('resolveLadderLabelOverlaps stacks close markers', () => {
+  const dom = { min: 90, max: 210 };
+  const placed = resolveLadderLabelOverlaps(
+    [
+      { kind: 'short_put', strike: 115 },
+      { kind: 'breakeven', strike: 113 },
+    ],
+    dom.min,
+    dom.max,
+    8,
+  );
+  assert.equal(placed.length, 2);
+  assert.ok(placed.some((m) => m.labelStack >= 1));
+});
+
+test('buildStrikeLadderLayout includes breakeven tooltip and label', () => {
+  const group = {
+    strategy: 'CSP',
+    strike: 115,
+    legs: [{
+      position: {
+        type: 'option',
+        avgCost: 18.56,
+        option: { strike: 115, right: 'put', expiry: '2028-12-15' },
+        units: -1,
+      },
+      units: -1,
+      qty: 1,
+    }],
+  };
+  const layout = buildStrikeLadderLayout(group, 204.26);
+  const be = layout.markers.find((m) => m.kind === 'breakeven');
+  assert.ok(be);
+  assert.equal(be.lineLabel, 'Breakeven $96.44');
+  assert.match(be.tooltip, /starts losing money/i);
 });
 
 test('sortGroupLegsForDisplay orders MSL upside before income', () => {
