@@ -292,6 +292,23 @@ header {
 .holdings-health-safety { font-size: 10px; flex: 1 1 100%; min-width: 0; line-height: 1.3; color: var(--text-muted); }
 .holdings-health-ungraded .holdings-health-laura { font-weight: 600; color: var(--text); }
 .holdings-health-ungraded .holdings-share-line { font-weight: 600; }
+.mr-gauge-wrap { display: inline-block; max-width: 100%; font-size: 10px; line-height: 1.25; }
+.mr-gauge-wrap.is-stale { opacity: 0.45; }
+.mr-gauge-layout { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.mr-gauge-track { position: relative; width: 160px; min-width: 140px; max-width: 180px; height: 10px; border-radius: 5px; overflow: visible; flex: 0 0 auto; }
+.mr-gauge-gradient { display: block; width: 100%; height: 100%; border-radius: 5px; background: linear-gradient(to right,
+  #1b7a45 0%, #1b7a45 10%, #4caf7a 10%, #4caf7a 30%, #6b7280 30%, #6b7280 70%, #e6953d 70%, #e6953d 90%, #c94a4a 90%, #c94a4a 100%); box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25); }
+.mr-gauge-tick { position: absolute; top: -2px; width: 1px; height: 14px; background: rgba(255,255,255,0.35); transform: translateX(-50%); pointer-events: none; }
+.mr-gauge-marker { position: absolute; top: 50%; width: 10px; height: 10px; margin-top: -5px; margin-left: -5px; border-radius: 50%; background: #fff; border: 2px solid #111; box-shadow: 0 0 0 1px rgba(255,255,255,0.5); transform: translateX(-50%); pointer-events: none; }
+.mr-gauge-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; color: var(--text); }
+.mr-gauge-val { font-weight: 800; font-size: 11px; }
+.mr-gauge-zone { font-weight: 600; color: var(--text-muted); }
+.mr-gauge-age { color: var(--text-muted); font-size: 9px; }
+.mr-gauge-stale-tag { font-size: 9px; color: var(--yellow); font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
+.mr-gauge-track.mr-gauge-empty { height: 12px; background: transparent; border: 1px dashed rgba(255,255,255,0.2); border-radius: 6px; display: flex; align-items: center; justify-content: center; }
+.mr-gauge-empty-label { font-size: 9px; color: var(--text-muted); }
+.holdings-health-mr-stack { flex: 1 1 100%; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.holdings-health-laura-gauge { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 10px; flex: 1 1 100%; }
 .holdings-health-cell { min-width: 140px; }
 .holdings-leg-line { font-size: 11px; padding: 3px 0; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .holdings-leg-line:first-of-type { border-top: none; }
@@ -9123,6 +9140,7 @@ function hhScoreHealth(group, ctx) {
     reasons: bucket.map((r) => r.text),
     lauraLine: lines.lauraLine,
     safetyLine: lines.safetyLine,
+    mrGauge: hhMrGaugeFromCtx(ctx),
   };
 }
 
@@ -9133,10 +9151,13 @@ function hhStripReason(text) {
   return text;
 }
 
-function hhFmtMrShort(mr) {
-  const n = hmNum(mr);
-  if (n == null) return 'No MR feed';
-  return `MR ${n > 0 ? '+' : ''}${n.toFixed(2)}`;
+function hhMrGaugeFromCtx(ctx) {
+  let resolved = (ctx && ctx.mrResolved) || null;
+  if (!resolved && ctx && ctx.mr != null) {
+    resolved = { value: ctx.mr, updatedAt: ctx.mrUpdatedAt || null };
+  }
+  if (!resolved) resolved = { value: null, updatedAt: null };
+  return hmMrGaugeModel(resolved, ctx && ctx.now);
 }
 
 /** @param {Array<{ kind?: string, source?: string, text: string }>} bucket */
@@ -9156,15 +9177,14 @@ function hhLauraVerdict(group, ctx, bucket) {
     if (/breakeven/i.test(raw)) return 'Laura: At/above breakeven — roll if you do not want assignment';
     if (/Through the cap/.test(raw)) return 'Laura: Through the cap — roll the collar forward';
     if (/Close short put/.test(raw)) return 'Laura: Close short put — worth 10–20% of credit';
-    if (/hold the short call/i.test(raw)) return `Laura: Hold — MR extended (${hhFmtMrShort(ctx && ctx.mr)})`;
+    if (/hold the short call/i.test(raw)) return 'Laura: Hold — MR extended';
     return `Laura: ${raw.replace(/\s*\(Laura\)\s*$/i, '').trim()}`;
   }
-  const mr = hhFmtMrShort(ctx && ctx.mr);
-  if (strat === 'MSL' || strat === 'SL') return `Laura: Hold — no bottom signal (${mr})`;
-  if (strat === 'CSP') return `Laura: Hold — no roll trigger (${mr})`;
-  if (strat === 'CC') return `Laura: Hold — short call OK (${mr})`;
-  if (strat === 'Collar') return `Laura: Hold — cap OK (${mr})`;
-  return `Laura: Hold (${mr})`;
+  if (strat === 'MSL' || strat === 'SL') return 'Laura: Hold — no bottom signal';
+  if (strat === 'CSP') return 'Laura: Hold — no roll trigger';
+  if (strat === 'CC') return 'Laura: Hold — short call OK';
+  if (strat === 'Collar') return 'Laura: Hold — cap OK';
+  return 'Laura: Hold';
 }
 
 function hhSafetyLine(bucket) {
@@ -9204,6 +9224,7 @@ function hhScoreSimplePnl(group, ctx, strat) {
     reasons: bucket.map((r) => r.text),
     lauraLine: lines.lauraLine,
     safetyLine: lines.safetyLine,
+    mrGauge: hhMrGaugeFromCtx(ctx),
   };
 }
 
@@ -9377,24 +9398,142 @@ function hmResolveHoldingsMr(symbol, sources = {}) {
   return { value: null, updatedAt: null, source: null };
 }
 
+const MR_GAUGE_MIN = -2.5;
+const MR_GAUGE_MAX = 2.5;
+const MR_GAUGE_STALE_MS = 8 * 60 * 60 * 1000;
+const MR_GAUGE_TOOLTIP =
+  "Mean reversion (4h). −2 = oversold, Laura's buy zone; +2 = stretched.";
+
 const STOCK_SHARE_HINT = 'Not graded — tap Group if this is part of an options trade';
+
+function hmMrClampGauge(value) {
+  const n = hmMrFinite(value);
+  if (n == null) return null;
+  return Math.max(MR_GAUGE_MIN, Math.min(MR_GAUGE_MAX, n));
+}
+
+/** @param {number} value */
+function hmMrGaugePct(value) {
+  const c = hmMrClampGauge(value);
+  if (c == null) return null;
+  return ((c - MR_GAUGE_MIN) / (MR_GAUGE_MAX - MR_GAUGE_MIN)) * 100;
+}
+
+/** Tick position % for −2, 0, +2 on the −2.5..+2.5 scale */
+function hmMrGaugeTickPct(tickValue) {
+  return hmMrGaugePct(tickValue);
+}
+
+/** @param {number} value */
+function hmMrGaugeLabel(value) {
+  const n = hmMrFinite(value);
+  if (n == null) return null;
+  if (n <= -2) return 'Oversold';
+  if (n <= -1) return 'Leaning low';
+  if (n < 1) return 'Neutral';
+  if (n < 2) return 'Leaning high';
+  return 'Stretched';
+}
+
+function hmMrGaugeStale(updatedAt, now = Date.now()) {
+  const t = hmMrFinite(updatedAt);
+  if (t == null) return false;
+  const n = now instanceof Date ? now.getTime() : now;
+  return (n - t) > MR_GAUGE_STALE_MS;
+}
+
+/** Age for gauge chip: "20h", "5m", "now" — no "ago" suffix */
+function hmFmtMrAgeCompact(ts, now = Date.now()) {
+  const n = hmMrFinite(ts);
+  if (n == null || n <= 0) return '';
+  const m = (now - n) / 60000;
+  if (m < 1) return 'now';
+  if (m < 60) return `${Math.max(1, Math.round(m))}m`;
+  const h = m / 60;
+  if (h < 24) return `${Math.round(h)}h`;
+  return `${Math.round(h / 24)}d`;
+}
+
+/**
+ * @param {{ value?: number|null, updatedAt?: number|null }} mrResolved
+ * @param {Date|number} [now]
+ */
+function hmMrGaugeModel(mrResolved, now = Date.now()) {
+  if (!mrResolved || mrResolved.value == null) {
+    return {
+      hasFeed: false,
+      stale: false,
+      ageCompact: '',
+      label: null,
+      value: null,
+      markerPct: null,
+      signed: null,
+    };
+  }
+  const value = mrResolved.value;
+  const stale = hmMrGaugeStale(mrResolved.updatedAt, now);
+  return {
+    hasFeed: true,
+    value,
+    signed: hmFmtMrSigned(value),
+    markerPct: hmMrGaugePct(value),
+    label: hmMrGaugeLabel(value),
+    ageCompact: hmFmtMrAgeCompact(mrResolved.updatedAt, now),
+    stale,
+  };
+}
+
+function escHtml(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** @param {ReturnType<typeof hmMrGaugeModel>} model */
+function hmMrGaugeHtml(model) {
+  const tip = escHtml(MR_GAUGE_TOOLTIP);
+  if (!model || !model.hasFeed) {
+    return (
+      `<span class="mr-gauge-wrap" title="${tip}">` +
+      '<span class="mr-gauge-track mr-gauge-empty" role="img" aria-label="No MR feed">' +
+      '<span class="mr-gauge-empty-label">No MR feed</span></span></span>'
+    );
+  }
+  const pct = model.markerPct != null ? model.markerPct : 50;
+  const staleCls = model.stale ? ' is-stale' : '';
+  const staleTag = model.stale ? '<span class="mr-gauge-stale-tag">stale</span>' : '';
+  const age = model.ageCompact
+    ? `<span class="mr-gauge-age">${escHtml(model.ageCompact)}</span>`
+    : '';
+  return (
+    `<span class="mr-gauge-wrap${staleCls}" title="${tip}">` +
+    '<span class="mr-gauge-layout">' +
+    `<span class="mr-gauge-track" role="img" aria-label="MR ${escHtml(model.signed)} ${escHtml(model.label)}">` +
+  '<span class="mr-gauge-gradient"></span>' +
+  '<span class="mr-gauge-tick" style="left:10%"></span>' +
+  '<span class="mr-gauge-tick" style="left:50%"></span>' +
+  '<span class="mr-gauge-tick" style="left:90%"></span>' +
+  `<span class="mr-gauge-marker" style="left:${pct}%"></span>` +
+    '</span>' +
+    '<span class="mr-gauge-meta">' +
+    `<span class="mr-gauge-val">${escHtml(model.signed)}</span>` +
+    `<span class="mr-gauge-zone">${escHtml(model.label)}</span>` +
+    age +
+    staleTag +
+    '</span></span></span>'
+  );
+}
 
 /**
  * Plain share rows are not Laura-scored options health.
  * @param {string} symbol
- * @param {ReturnType<typeof resolveHoldingsMr>} mrResolved
+ * @param {ReturnType<typeof hmResolveHoldingsMr>} mrResolved
  * @param {Date|number} [now]
  */
 function hmStockShareHealth(symbol, mrResolved, now = Date.now()) {
-  const age = mrResolved && mrResolved.value != null
-    ? hmFmtMrAge(mrResolved.updatedAt, now instanceof Date ? now.getTime() : now)
-    : '';
-  let mrPart = 'No MR feed';
-  if (mrResolved && mrResolved.value != null) {
-    const signed = hmFmtMrSigned(mrResolved.value);
-    mrPart = `MR ${signed}${age ? ` (${age})` : ''}`;
-  }
-  const primaryLine = `Shares — ${mrPart}`;
+  const mrGauge = hmMrGaugeModel(mrResolved, now);
+  const primaryLine = 'Shares';
   return {
     ungraded: true,
     excludeFromSummary: true,
@@ -9405,6 +9544,7 @@ function hmStockShareHealth(symbol, mrResolved, now = Date.now()) {
     safetyLine: STOCK_SHARE_HINT,
     hintLine: STOCK_SHARE_HINT,
     primaryLine,
+    mrGauge,
   };
 }
 /* HOLDING_MR_SYNC_END */
@@ -9629,15 +9769,20 @@ function sortHoldingsByHealth(items, scoreFn) {
     return a.i - b.i;
   }).map(function(x) { return x.it; });
 }
+function renderHoldingsMrGaugeHtml(health) {
+  var g = (health && health.mrGauge) || hmMrGaugeModel({ value: null, updatedAt: null });
+  return hmMrGaugeHtml(g);
+}
 function renderHoldingsHealthBarHtml(health) {
   if (!health) return '';
   if (health.ungraded) {
-    var shareLine = health.primaryLine || health.lauraLine || 'Shares';
     var hint = health.hintLine || health.safetyLine || '';
     var uhtml = '<div class="holdings-health-row holdings-health-ungraded">';
-    uhtml += '<span class="holdings-health-laura holdings-share-line">' + holdingEsc(shareLine) + '</span>';
+    uhtml += '<div class="holdings-health-mr-stack">';
+    uhtml += renderHoldingsMrGaugeHtml(health);
     if (hint) uhtml += '<span class="holdings-health-safety">' + holdingEsc(hint) + '</span>';
-    return uhtml + '</div>';
+    uhtml += '</div></div>';
+    return uhtml;
   }
   var tip = (health.reasons && health.reasons.length) ? health.reasons.join('\n') : 'All checks look fine';
   var laura = health.lauraLine || ((health.reasons && health.reasons[0]) ? health.reasons[0] : 'Looks healthy');
@@ -9646,7 +9791,10 @@ function renderHoldingsHealthBarHtml(health) {
   var html = '<div class="holdings-health-row" title="' + holdingEsc(tip) + '">' +
     '<div class="holdings-health-bar-wrap" aria-hidden="true"><div class="holdings-health-bar-fill ' + cls + '" style="width:' + Math.round(health.score) + '%"></div></div>' +
     '<span class="holdings-health-score">' + Math.round(health.score) + '</span>' +
-    '<span class="holdings-health-laura">' + holdingEsc(laura) + '</span>';
+    '<div class="holdings-health-laura-gauge">' +
+    '<span class="holdings-health-laura">' + holdingEsc(laura) + '</span>' +
+    renderHoldingsMrGaugeHtml(health) +
+    '</div>';
   if (safety) html += '<span class="holdings-health-safety">' + holdingEsc(safety) + '</span>';
   return html + '</div>';
 }

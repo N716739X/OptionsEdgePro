@@ -139,5 +139,5 @@ test('stock position is ungraded shares line (not Laura health)', () => {
     mrApiSignal: { mr_value: 0.5, source: 'webhook', updated_at: Date.now() - 3600000 },
   });
   assert.equal(h.ungraded, true);
-  assert.match(h.primaryLine, /Shares — MR \+0\.50/);
+  assert.equal(h.mrGauge.signed, '+0.50');
 });

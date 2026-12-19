@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const mjs = readFileSync(join(root, 'holding-mr.mjs'), 'utf8');
 const start = mjs.indexOf('function finiteMr');
-const end = mjs.lastIndexOf('export function buildUngradedStockShareHealth');
+const end = mjs.lastIndexOf('export function buildMrGaugeHtml');
 if (start < 0 || end < 0) throw new Error('holding-mr.mjs slice anchors missing');
 let chunk = mjs.slice(start);
 
@@ -18,12 +18,34 @@ const replacers = [
   [/^export function formatMrAgeShort/gm, 'function hmFmtMrAge'],
   [/^export function formatMrSigned/gm, 'function hmFmtMrSigned'],
   [/^export function resolveHoldingsMr/gm, 'function hmResolveHoldingsMr'],
+  [/^export function clampMrGaugeValue/gm, 'function hmMrClampGauge'],
+  [/^export function mrGaugeMarkerPct/gm, 'function hmMrGaugePct'],
+  [/^export function mrGaugeTickPct/gm, 'function hmMrGaugeTickPct'],
+  [/^export function mrGaugeLabel/gm, 'function hmMrGaugeLabel'],
+  [/^export function mrGaugeStale/gm, 'function hmMrGaugeStale'],
+  [/^export function formatMrAgeCompact/gm, 'function hmFmtMrAgeCompact'],
+  [/^export function buildMrGaugeModel/gm, 'function hmMrGaugeModel'],
+  [/^export function buildMrGaugeHtml/gm, 'function hmMrGaugeHtml'],
   [/^export function buildUngradedStockShareHealth/gm, 'function hmStockShareHealth'],
+  [/^export const MR_GAUGE_MIN/gm, 'const MR_GAUGE_MIN'],
+  [/^export const MR_GAUGE_MAX/gm, 'const MR_GAUGE_MAX'],
+  [/^export const MR_GAUGE_STALE_MS/gm, 'const MR_GAUGE_STALE_MS'],
+  [/^export const MR_GAUGE_TOOLTIP/gm, 'const MR_GAUGE_TOOLTIP'],
+  [/\bbuildMrGaugeModel\(/g, 'hmMrGaugeModel('],
+  [/\bmrGaugeStale\(/g, 'hmMrGaugeStale('],
+  [/\bformatMrAgeCompact\(/g, 'hmFmtMrAgeCompact('],
+  [/\bbuildMrGaugeHtml\(/g, 'hmMrGaugeHtml('],
   [/\bfiniteMr\(/g, 'hmMrFinite('],
   [/\bformatMrAgeShort\(/g, 'hmFmtMrAge('],
   [/\bformatMrSigned\(/g, 'hmFmtMrSigned('],
   [/\bresolveHoldingsMr\(/g, 'hmResolveHoldingsMr('],
   [/\bnormalizeMrTicker\(/g, 'hmMrNormTicker('],
+  [/\bclampMrGaugeValue\(/g, 'hmMrClampGauge('],
+  [/\bmrGaugeMarkerPct\(/g, 'hmMrGaugePct('],
+  [/\bmrGaugeTickPct\(/g, 'hmMrGaugeTickPct('],
+  [/\bmrGaugeLabel\(/g, 'hmMrGaugeLabel('],
+  [/typeof buildMrGaugeModel/g, 'typeof hmMrGaugeModel'],
+  [/typeof resolveHoldingsMr/g, 'typeof hmResolveHoldingsMr'],
 ];
 
 for (const [re, to] of replacers) chunk = chunk.replace(re, () => to);

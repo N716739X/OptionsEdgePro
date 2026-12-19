@@ -77,7 +77,11 @@ test('HOLDING_ALERT_DISPLAY sync block has no un-renamed holding-alerts helpers'
 test('HOLDING_MR sync block has no un-renamed holding-mr exports', () => {
   const block = syncBlockBetween('HOLDING_MR_SYNC_START', 'HOLDING_MR_SYNC_END');
   const exports = exportedBindingNames('holding-mr.mjs');
-  assertNoBareIdentifiers(block, exports, 'holding-mr');
+  const allowed = new Set([
+    'MR_GAUGE_MIN', 'MR_GAUGE_MAX', 'MR_GAUGE_STALE_MS', 'MR_GAUGE_TOOLTIP',
+  ]);
+  const forbidden = exports.filter((n) => !allowed.has(n));
+  assertNoBareIdentifiers(block, forbidden, 'holding-mr');
 });
 
 test('HOLDING_LAURA_AUTO sync block has no un-renamed holding-laura-auto exports', () => {

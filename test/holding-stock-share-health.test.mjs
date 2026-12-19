@@ -11,7 +11,7 @@ test('stock position health is ungraded share line', () => {
   assert.equal(h.ungraded, true);
   assert.equal(h.excludeFromSummary, true);
   assert.equal(h.score, null);
-  assert.match(h.lauraLine, /Shares — MR \+0\.45/);
+  assert.equal(h.mrGauge.signed, '+0.45');
 });
 
 test('option-like other position still uses graded health', () => {
