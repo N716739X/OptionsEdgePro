@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { groupHoldingsByStrategy, positionSide } from '../holding-strategies.mjs';
+
+test('positionSide from units sign', () => {
+  assert.equal(positionSide(2), 'long');
+  assert.equal(positionSide(-1), 'short');
+  assert.equal(positionSide(0), null);
+});
+
+function leg(id, symbol, type, units, opt) {
+  return {
+    id,
+    accountId: 'a1',
+    accountName: 'Test',
+    symbol,
+    qty: Math.abs(units),
+    units,
+    side: units > 0 ? 'long' : 'short',
+    avgCost: 100,
+    type,
+    option: opt || null,
+  };
+}
+
+test('PLTR: SL at 140 + ungrouped long put x2 at 115', () => {
+  const holdings = [
+    leg('c1', 'PLTR', 'option', 1, { strike: 140, expiry: '2029-01-19', right: 'call' }),
+    leg('p1', 'PLTR', 'option', -1, { strike: 140, expiry: '2029-01-19', right: 'put' }),
+    leg('p2', 'PLTR', 'option', 2, { strike: 115, expiry: '2029-01-19', right: 'put' }),
+  ];
+  const { groups, ungrouped } = groupHoldingsByStrategy(holdings);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].strategy, 'SL');
+  assert.equal(groups[0].strike, 140);
+  assert.equal(ungrouped.length, 1);
+  assert.equal(ungrouped[0].units, 2);
+  assert.equal(ungrouped[0].option.strike, 115);
+});
+
+test('MSL groups three option legs on same expiry', () => {
+  const holdings = [
+    leg('c', 'NVDA', 'option', 1, { strike: 200, expiry: '2028-06-16', right: 'call' }),
+    leg('sp', 'NVDA', 'option', -1, { strike: 180, expiry: '2028-06-16', right: 'put' }),
+    leg('bp', 'NVDA', 'option', 1, { strike: 150, expiry: '2028-06-16', right: 'put' }),
+  ];
+  const { groups, ungrouped } = groupHoldingsByStrategy(holdings);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].strategy, 'MSL');
+  assert.equal(groups[0].soldPutStrike, 180);
+  assert.equal(groups[0].boughtPutStrike, 150);
+  assert.equal(ungrouped.length, 0);
+});
+
+test('CSP labels naked short put', () => {
+  const holdings = [
+    leg('p', 'AAPL', 'option', -2, { strike: 170, expiry: '2026-03-20', right: 'put' }),
+  ];
+  const { groups } = groupHoldingsByStrategy(holdings);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].strategy, 'CSP');
+  assert.equal(groups[0].legs[0].qty, 2);
+});
+
+test('index.html is byte-identical to marketwatch-dev.html', () => {
+  const idx = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
+  assert.equal(idx, dev);
+});
