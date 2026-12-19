@@ -263,8 +263,50 @@ header {
 .holdings-table th { color: var(--text-muted); font-weight: 600; font-size: 10px; text-transform: uppercase; }
 .holdings-side-long { color: var(--green); font-weight: 800; font-size: 10px; text-transform: uppercase; }
 .holdings-side-short { color: var(--red); font-weight: 800; font-size: 10px; text-transform: uppercase; }
-.holdings-group-card { border: 1px solid var(--border2); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: rgba(0,0,0,0.12); }
-.holdings-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
+.holdings-group-card { border: 1px solid var(--border2); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; background: rgba(0,0,0,0.12); overflow: visible; }
+.holdings-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; overflow: visible; }
+.holdings-group-head-spacer { flex: 1 1 16px; min-width: 8px; }
+.holdings-group-actions { display: flex; flex-shrink: 0; align-items: center; gap: 6px; margin-left: auto; order: 20; }
+.holdings-more-menu { position: relative; flex-shrink: 0; }
+.holdings-more-btn { min-width: 58px; width: 58px; padding: 4px 6px; font-size: 11px; box-sizing: border-box; text-align: center; }
+.holdings-more-placeholder { display: inline-block; flex-shrink: 0; width: 58px; min-width: 58px; height: 1px; }
+.holdings-more-drop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 210px;
+  max-width: min(280px, calc(100vw - 24px));
+  background: var(--surface);
+  border: 1px solid var(--border2);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), var(--glow);
+  z-index: 90;
+  padding: 6px;
+}
+.holdings-more-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 12px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.holdings-more-item:hover { background: rgba(255,255,255,0.06); }
+.holdings-roll-window-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: rgba(0, 255, 204, 0.12);
+  color: var(--green);
+  border: 1px solid var(--green);
+  white-space: nowrap;
+}
 .holdings-strategy-badge { font-size: 10px; font-weight: 800; letter-spacing: 0.5px; padding: 3px 8px; border-radius: 4px; background: var(--accent); color: #03121f; }
 .holdings-group-meta { font-size: 11px; color: var(--text-muted); }
 .holdings-symbol-spot { font-size: 12px; font-weight: 700; color: var(--text); display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
@@ -3165,6 +3207,41 @@ document.addEventListener('click', function(e) {
   var wrap = document.getElementById('settings-menu-wrap');
   if (!wrap || wrap.contains(e.target)) return;
   closeSettingsMenu();
+});
+function closeHoldingsMoreMenus(exceptWrap) {
+  var menus = document.querySelectorAll('[data-holdings-more-menu]');
+  menus.forEach(function(menuWrap) {
+    if (exceptWrap && menuWrap === exceptWrap) return;
+    var drop = menuWrap.querySelector('.holdings-more-drop');
+    var btn = menuWrap.querySelector('.holdings-more-btn');
+    if (drop) drop.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  });
+}
+function toggleHoldingsMoreMenu(ev, btn) {
+  if (ev) ev.stopPropagation();
+  var wrap = btn && btn.closest ? btn.closest('[data-holdings-more-menu]') : null;
+  if (!wrap) return;
+  var drop = wrap.querySelector('.holdings-more-drop');
+  if (!drop) return;
+  var willOpen = drop.hidden;
+  if (!willOpen) {
+    closeHoldingsMoreMenus();
+    return;
+  }
+  closeHoldingsMoreMenus(wrap);
+  drop.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+}
+document.addEventListener('click', function(e) {
+  if (e.target.closest && e.target.closest('[data-holdings-more-menu]')) return;
+  closeHoldingsMoreMenus();
+});
+document.addEventListener('keydown', function(e) {
+  if (e.key !== 'Escape') return;
+  var openDrop = document.querySelector('[data-holdings-more-menu] .holdings-more-drop:not([hidden])');
+  if (!openDrop) return;
+  closeHoldingsMoreMenus();
 });
 document.addEventListener('keydown', function(e) {
   var menu = document.getElementById('settings-menu');
@@ -9083,30 +9160,57 @@ function buildHoldingAlertsCtxForSymbol(sym) {
     mr: mr != null && isFinite(mr) ? Number(mr) : null,
   });
 }
+function holdingsMrRecordForRoll(sym) {
+  var s = hmMrNormTicker(sym);
+  var api = _holdingsMrByTicker[s];
+  if (!api) return null;
+  return {
+    value: api.mr_value != null ? Number(api.mr_value) : null,
+    signal: api.signal,
+    barKey: api.bar_key,
+    updated_at: api.updated_at,
+    updatedAt: api.updated_at,
+  };
+}
+function holdingsGroupRollWindowOpen(group) {
+  if (!group || (group.strategy !== 'MSL' && group.strategy !== 'SL')) return false;
+  var st = hraRollWindowOpenFromMr(holdingsMrRecordForRoll(group.symbol), false);
+  return !!(st.open && !st.stale);
+}
+var _proactiveRollEvalPromise = null;
+function scheduleProactiveRollEvaluate() {
+  if (!_authToken || !_brokerageEnabled) return;
+  if (_proactiveRollEvalPromise) return;
+  _proactiveRollEvalPromise = fetch(CF_PROXY + 'api/holding-roll-evaluate', { method: 'POST', headers: _mrAuthHeaders() })
+    .then(function() { return loadHoldingAlerts(false); })
+    .catch(function() {})
+    .finally(function() { _proactiveRollEvalPromise = null; });
+}
 function renderHoldingsAlertBadgeHtml(group) {
   var gkey = haGroupKey(group);
   var ek = holdingEsc(gkey);
   var strat = group && group.strategy;
+  var rollBadge = holdingsGroupRollWindowOpen(group) ? '<span class="holdings-roll-window-badge">Roll window open</span>' : '';
   if (AUTO_STRATEGIES.has(strat)) {
     var lc = lauraCountForGroup(group, _holdingAlertDefs || []);
     if (lc.active > 0) {
-      return '<button type="button" class="holdings-alert-badge" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">Laura alerts ✓ (' + lc.active + ')</button>';
+      return rollBadge + '<button type="button" class="holdings-alert-badge" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">Laura alerts ✓ (' + lc.active + ')</button>';
     }
     if (lc.total > 0) {
-      return '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">Laura alerts (' + lc.active + '/' + lc.total + ')</button>';
+      return rollBadge + '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">Laura alerts (' + lc.active + '/' + lc.total + ')</button>';
     }
   }
   var panel = haGroupPanel(group, _holdingAlertDefs || [], buildHoldingAlertsCtxForSymbol(group.symbol));
   var active = panel.activeCount;
   var total = panel.total;
   if (total === 0) {
-    return '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">No alerts</button>';
+    return rollBadge + '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">No alerts</button>';
   }
   var label = active === 1 ? '🔔 1 alert' : ('🔔 ' + active + ' alerts');
   if (active === 0) {
     return '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">No active alerts</button>';
   }
-  return '<button type="button" class="holdings-alert-badge" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">' + label + '</button>';
+  return rollBadge + '<button type="button" class="holdings-alert-badge" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">' + label + '</button>';
 }
 function renderHoldingsAlertsPanelHtml(group) {
   var gkey = haGroupKey(group);
@@ -11215,6 +11319,192 @@ function hsSectionAlwaysVisible(sectionKey) {
   return HS_ALWAYS_VISIBLE.has(sectionKey);
 }
 /* HOLDING_HOLDINGS_SECTIONS_SYNC_END */
+/* HOLDING_CARD_ACTIONS_SYNC_START — scripts/sync-holding-card-actions-front.mjs */
+var HCA_MANAGE_STRATEGIES = [
+  'SL',
+  'MSL',
+  'CC',
+  'CSP',
+  'Collar',
+  'Custom',
+];
+
+function hcaGroupCanManage(strategy) {
+  return HCA_MANAGE_STRATEGIES.includes(strategy);
+}
+
+function hcaGroupCanPlanRoll(strategy) {
+  return strategy === 'SL' || strategy === 'MSL';
+}
+
+/** Secondary actions for the More menu (order matters). */
+function hcaGroupMoreMenuKeys(group) {
+  var keys = ['alert_underlying', 'ungroup'];
+  if (group && group.manual) keys.push('reset_auto');
+  return keys;
+}
+
+var MORE_LABELS = {
+  alert_underlying: 'Add alert (underlying)',
+  ungroup: 'Ungroup',
+  reset_auto: 'Reset to auto',
+};
+
+/**
+ * @param {object} opts
+ * @param {string|null} opts.planRollOnclick
+ * @param {boolean} [opts.planRollPrimary]
+ * @param {string|null} opts.manageOnclick
+ * @param {Array<{ key: string, onclick: string }>} opts.menuEntries
+ */
+function hcaBuildGroupCardActionsHtml(opts) {
+  var o = opts || {};
+  var menu = o.menuEntries || [];
+  var rollBtnCls = o.planRollPrimary ? 'btn-primary' : 'btn-cancel';
+  let html = '<div class="holdings-group-actions">';
+  if (o.planRollOnclick) {
+    html +=
+      '<button type="button" class="' + rollBtnCls + ' holdings-card-plan-roll" style="padding:4px 10px;font-size:11px" onclick="' +
+      o.planRollOnclick +
+      '">Plan a roll</button>';
+  }
+  if (o.manageOnclick) {
+    html +=
+      '<button type="button" class="btn-primary holdings-card-manage" style="padding:4px 10px;font-size:11px" onclick="' +
+      o.manageOnclick +
+      '">Manage</button>';
+  }
+  if (menu.length) {
+    html += '<div class="holdings-more-menu" data-holdings-more-menu>';
+    html +=
+      '<button type="button" class="btn-cancel holdings-more-btn" aria-haspopup="menu" aria-expanded="false" onclick="toggleHoldingsMoreMenu(event, this)">More &#9662;</button>';
+    html += '<div class="holdings-more-drop" role="menu" hidden>';
+    for (var entry of menu) {
+      var label = MORE_LABELS[entry.key] || entry.key;
+      html +=
+        '<button type="button" class="holdings-more-item" role="menuitem" onclick="' +
+        entry.onclick +
+        '">' +
+        label +
+        '</button>';
+    }
+    html += '</div></div>';
+  } else {
+    html += '<span class="holdings-more-placeholder" aria-hidden="true"></span>';
+  }
+  html += '</div>';
+  return html;
+}
+/* HOLDING_CARD_ACTIONS_SYNC_END */
+/* HOLDING_ROLL_AUTO_SYNC_START — scripts/sync-holding-roll-auto-front.mjs */
+var HRA_ROLL_STRATEGIES = new Set(['MSL', 'SL']);
+
+function hraRollGroupKey(group) {
+  if (group?.manual && group?.id) return `manual|${group.id}`;
+  if (group?.autoGroupKey) return `auto|${group.autoGroupKey}`;
+  var legPart = (group?.legs || [])
+    .map((l) => `${l.id || ''}:${l.units}`)
+    .sort()
+    .join(',');
+  return [
+    group?.strategy || '',
+    String(group?.symbol || '').toUpperCase(),
+    group?.expiry || '',
+    group?.accountId || '',
+    legPart,
+  ].join('|');
+}
+
+function hraBuyDivFromMr(mrRec) {
+  if (!mrRec || !mrRec.signal) return false;
+  var s = String(mrRec.signal).toLowerCase();
+  return s.includes('buy') && s.includes('div');
+}
+
+/** @param {object|null} mrRec */
+function hraRollWindowOpenFromMr(mrRec, buyDivConfirmed, nowMs = Date.now()) {
+  if (!mrRec || isMrStale(mrRec, nowMs)) {
+    return { open: false, stale: true, hasMR: false };
+  }
+  var mrVal = mrRec.value != null ? Number(mrRec.value) : null;
+  var hasMR = mrVal != null && Number.isFinite(mrVal);
+  var mrDeep = hasMR && mrVal <= -2;
+  var buyDiv = !!buyDivConfirmed;
+  var open = mrDeep || buyDiv;
+  return {
+    open,
+    stale: false,
+    hasMR,
+    mrDeep,
+    mrVal: hasMR ? mrVal : null,
+    buyDivConfirmed: buyDiv,
+    barKey: mrRec.barKey != null ? mrRec.barKey : mrRec.bar_key,
+  };
+}
+
+function hraRollVerdictNotify(verdict) {
+  if (!verdict) return false;
+  return verdict.kind === 'roll_now' || verdict.kind === 'window_no_price';
+}
+
+function hraRollDedupeKey(groupKey, barKey, buyDivOnly) {
+  var bk = barKey != null && barKey !== '' ? String(barKey) : (buyDivOnly ? 'buydiv' : 'open');
+  return `${groupKey}|${bk}`;
+}
+
+function hraFormatRollAlertMsg(group, state, opts = {}) {
+  var sym = String(group?.symbol || '').toUpperCase();
+  var strat = group?.strategy || 'MSL';
+  let detail = '';
+  if (state.buyDivConfirmed && !state.mrDeep) {
+    detail = 'buy divergence at support';
+  } else if (opts.atSupport && state.mrVal != null) {
+    detail = `MR ${state.mrVal.toFixed(1)} at support`;
+  } else if (state.mrVal != null) {
+    detail = `MR ${state.mrVal.toFixed(1)}`;
+  } else {
+    detail = 'roll timing';
+  }
+  var verdictHint = opts.verdictKind === 'roll_now'
+    ? ' Cheapest roll passes Laura\'s pricing rules.'
+    : '';
+  return `${sym} ${strat}: roll window open (${detail}). Open Plan a roll to see the cheapest roll.${verdictHint}`;
+}
+
+/**
+ * @param {object} input
+ * @returns {{ fire: boolean, dedupeKey?: string, message?: string }}
+ */
+function hraPlanRollNotify(input) {
+  var group = input.group;
+  if (!group || !HRA_ROLL_STRATEGIES.has(group.strategy)) return { fire: false };
+  var sym = String(group.symbol || '').toUpperCase();
+  var mrRec = input.mrMap && input.mrMap[sym];
+  var buyDiv = input.buyDivConfirmed != null
+    ? !!input.buyDivConfirmed
+    : hraBuyDivFromMr(mrRec);
+  var window = hraRollWindowOpenFromMr(mrRec, buyDiv, input.nowMs);
+  if (window.stale || !window.open) return { fire: false };
+
+  var verdict = input.verdict || null;
+  if (verdict && verdict.kind === 'wait') return { fire: false };
+
+  var notify = hraRollVerdictNotify(verdict) || window.open;
+  if (!notify) return { fire: false };
+
+  var groupKey = hraRollGroupKey(group);
+  var dedupeKey = hraRollDedupeKey(groupKey, window.barKey, window.buyDivConfirmed && !window.mrDeep);
+  if (input.dedupeKeys && input.dedupeKeys.has(dedupeKey)) return { fire: false, dedupeKey };
+
+  var message = hraFormatRollAlertMsg(group, window, {
+    atSupport: !!input.atSupport,
+    verdictKind: verdict && verdict.kind,
+  });
+  return { fire: true, dedupeKey, message, groupKey };
+}
+/* HOLDING_ROLL_AUTO_SYNC_END */
+
+
 
 
 var _holdingsMrByTicker = Object.create(null);
@@ -11863,8 +12153,8 @@ function renderHoldingsLegRow(h, showSelect, ctx) {
   '</div>';
 }
 function renderHoldingsGroupCard(g, health) {
-  var canManage = ['SL', 'MSL', 'CC', 'CSP', 'Collar', 'Custom'].indexOf(g.strategy) >= 0;
-  var canPlanRoll = g.strategy === 'SL' || g.strategy === 'MSL';
+  var canManage = hcaGroupCanManage(g.strategy);
+  var canPlanRoll = hcaGroupCanPlanRoll(g.strategy);
   var payloadId = canManage ? stashHoldingManagePayload(g) : null;
   var rollPayloadId = canPlanRoll ? stashMslRollPayload(g) : null;
   var alertKey = haGroupKey(g);
@@ -11874,6 +12164,24 @@ function renderHoldingsGroupCard(g, health) {
   var dissolveKey = g.autoGroupKey || holdingsAutoGroupKey(g);
   var ung = 'dissolveHoldingGroup(\'' + holdingEsc(g.manual ? '' : dissolveKey) + '\',' + (g.manual ? '\'' + holdingEsc(g.id || g.autoGroupKey) + '\'' : 'null') + ')';
   var h = health || hhScoreHealth(g, holdingHealthCtxForGroup(g));
+  var menuEntries = hcaGroupMoreMenuKeys(g).map(function(key) {
+    var onclick = '';
+    if (key === 'alert_underlying') {
+      onclick = 'openHoldingAlertModal(null,\'' + holdingEsc(g.symbol) + '\',\'' + holdingEsc(alertKey) + '\'); closeHoldingsMoreMenus()';
+    } else if (key === 'ungroup') {
+      onclick = ung + '; closeHoldingsMoreMenus()';
+    } else if (key === 'reset_auto') {
+      onclick = 'resetHoldingsSymbolToAuto(\'' + holdingEsc(g.symbol) + '\',\'' + holdingEsc(g.accountId || '') + '\'); closeHoldingsMoreMenus()';
+    }
+    return { key: key, onclick: onclick };
+  });
+  var rollOpen = holdingsGroupRollWindowOpen(g);
+  var actionsHtml = hcaBuildGroupCardActionsHtml({
+    planRollOnclick: rollPayloadId ? 'planRollFromHolding(\'' + rollPayloadId + '\')' : null,
+    planRollPrimary: rollOpen,
+    manageOnclick: payloadId ? 'manageHoldingGroup(\'' + payloadId + '\')' : null,
+    menuEntries: menuEntries,
+  });
   var html = '<div class="holdings-group-card" data-health-level="' + h.level + '">' +
     '<div class="holdings-group-head">' +
       '<span class="holdings-strategy-badge">' + badge + '</span>' +
@@ -11883,11 +12191,8 @@ function renderHoldingsGroupCard(g, health) {
       renderHoldingsSymbolSpotHtml(g.symbol, g) +
       '<span class="holdings-group-meta">' + (g.expiry || '') + ' · ' + net + '</span>' +
       renderHoldingsAlertBadgeHtml(g) +
-      (payloadId ? '<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11px;margin-left:auto" onclick="manageHoldingGroup(\'' + payloadId + '\')">Manage</button>' : '') +
-      (rollPayloadId ? '<button type="button" class="btn-cancel" style="padding:4px 10px;font-size:11px" onclick="planRollFromHolding(\'' + rollPayloadId + '\')">Plan a roll</button>' : '') +
-      (g.manual ? '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="resetHoldingsSymbolToAuto(\'' + holdingEsc(g.symbol) + '\',\'' + holdingEsc(g.accountId || '') + '\')">Reset to auto</button>' : '') +
-      '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="' + ung + '">Ungroup</button>' +
-      '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="openHoldingAlertModal(null,\'' + holdingEsc(g.symbol) + '\',\'' + holdingEsc(alertKey) + '\')">Add alert (underlying)</button>' +
+      '<span class="holdings-group-head-spacer"></span>' +
+      actionsHtml +
       renderHoldingsHealthBarHtml(h) +
     '</div>';
   html += renderHoldingsStrikeLadderHtml(g);
@@ -12009,6 +12314,7 @@ function renderHoldingsTable() {
   updateHoldingsPlanRollManualBtn();
   scheduleHoldingsMrRefresh();
   scheduleHoldingsSpotRefresh();
+  scheduleProactiveRollEvaluate();
 }
 
 var _holdingAlertModalPlan = null;

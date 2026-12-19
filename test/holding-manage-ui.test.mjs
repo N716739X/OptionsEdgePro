@@ -5,7 +5,7 @@ import { test } from 'node:test';
 const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
 
 test('grouped holdings use Manage not Analyze', () => {
-  assert.match(dev, /onclick="manageHoldingGroup\(/);
+  assert.match(dev, /manageHoldingGroup\(/);
   assert.doesNotMatch(dev, /analyzeHoldingGroup/);
   assert.doesNotMatch(dev, />Analyze<\/button>/);
 });
