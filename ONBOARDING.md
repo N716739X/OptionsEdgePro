@@ -185,6 +185,24 @@ Each grouped strategy (SL, MSL, CC, CSP, Collar) opens **Manage** with a plain-E
 | **Collar** | `option_dte` (≤21d) | Short-call leg DTE | **Safety net (app)** — Laura BTC 80–90% on call is manual (`collarStatus`) |
 | **SL** | `option_dte` (≤90d) | LEAPS reminder | **Safety only** — no Laura SL roll trigger in repo; exit both legs if thesis breaks (ONBOARDING exit line) |
 
+### My Holdings — trade health check
+
+Pure scoring lives in **`holding-health.mjs`** (`scoreHoldingHealth`). Every threshold is in the exported **`HEALTH_RULES`** object (each field tagged `source: 'laura'` or `'app'`) so Laura OG numbers can be updated without changing logic. The browser copy is synced between `HOLDING_HEALTH_SYNC_START` / `END` via:
+
+`node scripts/sync-holding-health-front.mjs`
+
+| Area | Strategy | Laura rule (`source: laura`) | Safety net (`source: app`) |
+| --- | --- | --- | --- |
+| Roll / entry signal | **MSL** | 4H MR ≤ −2 or buy divergence → roll window open (ONBOARDING §4 MSL Adjust); call down ≤30% width debit, long put down ≥60% width credit, short put fixed — health flags the **open window**, not strike math | LEAPS DTE ≤120 watch / ≤90 act; put cushion %; P&amp;L loss; no alerts |
+| Income entry | **CSP** | MR ≤ −2 | Put cushion ≥15% good, 5–15% watch, &lt;5% or ITM act; income DTE ≤21 watch / ≤7 act; P&amp;L; no alerts |
+| Income entry | **CC** | MR ≥ +2 | Call distance same % bands as puts; income DTE ≤21 / ≤7; P&amp;L; no alerts |
+| Cap roll | **Collar** | Spot at/above short call cap → roll forward | Long-put floor cushion %; short-call distance %; income DTE; P&amp;L; no alerts |
+| LEAPS | **SL** | *(none in repo)* | DTE ≤90 act (≤120 watch); put cushion %; P&amp;L; no alerts |
+| Ungrouped | **Stock / Other** | — | P&amp;L loss bands only; no alerts on leg |
+| Score bands | **all** | — | 75+ good (green), 50–74 watch (yellow), &lt;50 act (red); no-alert penalty 8 pts |
+
+Reason strings on each card prefix **Laura rule** or **Safety net (app)** to match the Manage modal alert tags. Cards sort act → watch → good within each section; toolbar summary supports **Show problems only** (`localStorage` key `oep_holdings_show_problems_only`).
+
 ---
 
 ## 8. Quick verification after any change
