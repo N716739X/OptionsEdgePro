@@ -1,4 +1,5 @@
 import { daysToExpiry } from './snaptrade-holdings.mjs';
+import { isRetiredAutoHoldingAlert } from './holding-alerts-retired.mjs';
 
 export const HOLDING_ALERT_TYPES = new Set([
   'price_above',
@@ -49,6 +50,7 @@ export function validateHoldingAlertInput(body) {
  */
 export function evaluateHoldingAlert(alert, ctx) {
   if (!alert || alert.armed === 0 || alert.armed === false) return null;
+  if (isRetiredAutoHoldingAlert(alert)) return null;
   const type = alert.type;
   const sym = String(alert.symbol || '').toUpperCase();
   const quote = ctx.quotes && ctx.quotes[sym];

@@ -3,6 +3,7 @@
  */
 
 import { alertSummaryLabel, evaluateHoldingAlert } from './holding-alerts.mjs';
+import { isRetiredAutoHoldingAlert } from './holding-alerts-retired.mjs';
 import { daysToExpiry } from './snaptrade-holdings.mjs';
 import { holdingAlertFingerprint, lauraHoldingAlertPresets } from './holding-manage.mjs';
 
@@ -34,7 +35,7 @@ export function groupLegPositionIds(group) {
 }
 
 export function isAlertActive(alert) {
-  if (!alert) return false;
+  if (!alert || isRetiredAutoHoldingAlert(alert)) return false;
   return alert.armed !== false && alert.armed !== 0;
 }
 

@@ -8912,7 +8912,7 @@ function haGroupLegIds(group) {
 }
 
 function haIsActive(alert) {
-  if (!alert) return false;
+  if (!alert || haRetiredAutoAlert(alert)) return false;
   return alert.armed !== false && alert.armed !== 0;
 }
 
@@ -8979,8 +8979,19 @@ function haAlertLabel(alert) {
     default: return alert.type;
   }
 }
+function haRetiredAutoAlert(alert) {
+  if (!alert || !alert.type) return false;
+  var p = (alert.params && typeof alert.params === 'object') ? alert.params : {};
+  if (alert.type === 'option_dte') {
+    var days = Number(p.days);
+    if (days === 90 || days === 21) return true;
+  }
+  if (alert.type === 'option_near_strike_pct' && Number(p.pct) === 10) return true;
+  return false;
+}
 function haEvaluate(alert, ctx) {
   if (!alert || alert.armed === 0 || alert.armed === false) return null;
+  if (haRetiredAutoAlert(alert)) return null;
   var type = alert.type, sym = String(alert.symbol || '').toUpperCase();
   var quote = ctx.quotes && ctx.quotes[sym];
   var mrV = haMrVal(ctx.mrMap, sym);
@@ -9235,7 +9246,7 @@ function renderHoldingsAlertBadgeHtml(group) {
   }
   var label = active === 1 ? '🔔 1 alert' : ('🔔 ' + active + ' alerts');
   if (active === 0) {
-    return '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">No active alerts</button>';
+    return rollBadge + '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">No active alerts</button>';
   }
   return rollBadge + '<button type="button" class="holdings-alert-badge" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">' + label + '</button>';
 }
@@ -9913,25 +9924,6 @@ function hmLauraAlertPresets(group) {
       description: `When ${sym} 4H MR hits −2, Laura opens the MSL roll window — use MSL Adjust instead of ad-hoc rolls.`,
       body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
     });
-    const spLeg = hmShortPutLegId(group);
-    if (spLeg) {
-      presets.push({
-        label: `Short put within 10% of strike (credit decay)`,
-        kind: 'laura',
-        source: 'Laura tracks when the short put has decayed ~80–90% — spot near strike is your BTC/roll nudge',
-        description: 'When spot closes within 10% of the short put, Laura treats it like the 10–20% of original credit zone — buy-to-close or roll the put, not hold blindly.',
-        body: { type: 'option_near_strike_pct', symbol: sym, positionId: spLeg, params: { pct: 10 } },
-      });
-    }
-    const optLeg = hmAnyOptionLegId(group);
-    if (optLeg) {
-      presets.push({
-        label: `Option ≤ 90 DTE reminder`,
-        kind: 'safety',
-        source: 'App safety guideline (90–120 DTE LEAPS review — not Laura roll rule)',
-        body: { type: 'option_dte', symbol: sym, positionId: optLeg, params: { days: 90 } },
-      });
-    }
     return presets;
   }
 
@@ -9943,33 +9935,6 @@ function hmLauraAlertPresets(group) {
       description: `When ${sym} 4H MR is −2 or lower, Laura flags the income entry zone for a new cash-secured put.`,
       body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
     });
-    const spLeg = hmShortPutLegId(group);
-    if (spLeg) {
-      presets.push({
-        label: `Laura: 80–90% profit → buy to close`,
-        kind: 'laura',
-        source: 'ONBOARDING.md §CSP — pin GTC buy-to-close when 10–20% of credit remains',
-        description: 'At ~14–21 DTE or when premium is mostly gone, Laura buys back the short put to keep 80–90% of the credit.',
-        body: { type: 'option_dte', symbol: sym, positionId: spLeg, params: { days: 21 } },
-      });
-      presets.push({
-        label: `Short put within 10% of strike`,
-        kind: 'safety',
-        source: 'App safety net — assignment risk near short put',
-        description: 'When spot crowds your short put strike, assignment risk is elevated — Laura would close or roll.',
-        body: { type: 'option_near_strike_pct', symbol: sym, positionId: spLeg, params: { pct: 10 } },
-      });
-    }
-    const optLeg = hmAnyOptionLegId(group);
-    if (optLeg && !spLeg) {
-      presets.push({
-        label: `Income leg ≤ 21 DTE`,
-        kind: 'safety',
-        source: 'App income roll/close window (14–21 DTE); ONBOARDING.md §CSP buy-back 80–90%',
-        description: 'Reminder as DTE shrinks — check 80–90% buy-to-close or roll the put.',
-        body: { type: 'option_dte', symbol: sym, positionId: optLeg, params: { days: 21 } },
-      });
-    }
     return presets;
   }
 
@@ -10003,28 +9968,11 @@ function hmLauraAlertPresets(group) {
     }
     if (scLeg) {
       presets.push({
-        label: `Laura: 80–90% profit → buy to close`,
-        kind: 'laura',
-        source: 'ONBOARDING.md §CC — GTC buy-to-close when 10–20% of premium remains',
-        description: 'Laura buys back the short call when 80–90% of the premium is captured — this DTE reminder prompts that review.',
-        body: { type: 'option_dte', symbol: sym, positionId: scLeg, params: { days: 21 } },
-      });
-      presets.push({
         label: `Short call within 8% of strike`,
         kind: 'safety',
         source: 'App safety net — assignment risk near short call',
         description: 'When spot is within 8% of the short call strike, assignment is likely — Laura would roll or close.',
         body: { type: 'option_near_strike_pct', symbol: sym, positionId: scLeg, params: { pct: 8 } },
-      });
-    }
-    const optLeg = hmAnyOptionLegId(group);
-    if (optLeg && !scLeg) {
-      presets.push({
-        label: `Short call ≤ 21 DTE`,
-        kind: 'safety',
-        source: 'App income roll/close window; ONBOARDING.md §CC buy-back 80–90%',
-        description: 'Income window reminder — check buy-to-close at 80–90% profit or roll.',
-        body: { type: 'option_dte', symbol: sym, positionId: optLeg, params: { days: 21 } },
       });
     }
     return presets;
@@ -10050,15 +9998,6 @@ function hmLauraAlertPresets(group) {
         body: { type: 'option_near_strike_pct', symbol: sym, positionId: scLeg, params: { pct: 5 } },
       });
     }
-    const optLeg = hmShortCallLegId(group) || hmAnyOptionLegId(group);
-    if (optLeg) {
-      presets.push({
-        label: `Collar short leg ≤ 21 DTE`,
-        kind: 'safety',
-        source: 'collarStatus DTE tag; Laura BTC 80–90% on short call (manage manually)',
-        body: { type: 'option_dte', symbol: sym, positionId: optLeg, params: { days: 21 } },
-      });
-    }
     return presets;
   }
 
@@ -10070,15 +10009,6 @@ function hmLauraAlertPresets(group) {
       description: `When ${sym} 4H MR hits −2, Laura treats it as a bottom signal to roll the long call down (~30¢ on the dollar), not an exit.`,
       body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
     });
-    const optLeg = hmAnyOptionLegId(group);
-    if (optLeg) {
-      presets.push({
-        label: `LEAPS ≤ 90 DTE reminder`,
-        kind: 'safety',
-        source: 'App safety guideline only — ONBOARDING.md has no Laura SL roll trigger; exit both legs if thesis breaks',
-        body: { type: 'option_dte', symbol: sym, positionId: optLeg, params: { days: 90 } },
-      });
-    }
     return presets;
   }
 
@@ -11001,6 +10931,27 @@ function hhScorePosition(position, ctx) {
 }
 /* HOLDING_HEALTH_SYNC_END */
 /* HOLDING_LAURA_AUTO_SYNC_START — generated by scripts/sync-holding-laura-auto-front.mjs */
+/* holding-alerts-retired (browser) */
+function haRetiredAutoAlert(alert) {
+  if (!alert || !alert.type) return false;
+  const p = alert.params && typeof alert.params === 'object' ? alert.params : {};
+  if (alert.type === 'option_dte') {
+    const days = Number(p.days);
+    if (days === 90 || days === 21) return true;
+  }
+  if (alert.type === 'option_near_strike_pct' && Number(p.pct) === 10) return true;
+  return false;
+}
+
+function haRetiredFp(fp) {
+  const parts = String(fp || '').split('|');
+  if (parts.length < 4) return false;
+  const type = parts[0];
+  const paramStr = parts[3];
+  if (type === 'option_dte' && (paramStr === 'days:90' || paramStr === 'days:21')) return true;
+  if (type === 'option_near_strike_pct' && paramStr === 'pct:10') return true;
+  return false;
+}
 const LAURA_ALERTS_AUTO_KEY = 'oep_laura_alerts_auto';
 const LAURA_ALERTS_DISMISSED_KEY = 'oep_laura_alert_dismissed_fps';
 
@@ -11045,6 +10996,22 @@ function lauraAutoDismissFp(storage, fingerprint) {
   try { storage.setItem(LAURA_ALERTS_DISMISSED_KEY, JSON.stringify([...set])); } catch (e) { /* ignore */ }
 }
 
+/** Drop dismissed fingerprints for retired auto alert types (browser storage cleanup). */
+function lauraPruneDismissed(storage) {
+  if (!storage) return;
+  const set = lauraAutoLoadDismissed(storage);
+  if (!set.size) return;
+  let changed = false;
+  for (const fp of [...set]) {
+    if (haRetiredFp(fp)) {
+      set.delete(fp);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  try { storage.setItem(LAURA_ALERTS_DISMISSED_KEY, JSON.stringify([...set])); } catch (e) { /* ignore */ }
+}
+
 /**
  * @param {object[]} groups
  * @param {object[]} existingAlerts
@@ -11056,9 +11023,10 @@ function lauraPlanAutoCreates(groups, existingAlerts, dismissed) {
   const seen = new Set();
   for (const group of groups || []) {
     if (!AUTO_STRATEGIES.has(group.strategy)) continue;
-    const presets = hmLauraAlertPresets(group);
+    const presets = hmLauraAlertPresets(group).filter((p) => !haRetiredAutoAlert(p.body));
     const plan = hmPlanLauraAlerts(presets, existingAlerts || []);
     for (const preset of plan.toCreate) {
+      if (haRetiredAutoAlert(preset.body)) continue;
       const fp = hmAlertFingerprint(preset.body);
       if (dismissed && dismissed.has(fp)) continue;
       if (seen.has(fp)) continue;
@@ -12524,6 +12492,7 @@ async function loadHoldingAlerts(alsoRenderList) {
     var d = await r.json();
     if (!r.ok) return;
     _holdingAlertDefs = d.alerts || [];
+    try { lauraPruneDismissed(localStorage); } catch (ePrune) {}
     var events = d.events || [];
   var newEvents = events.filter(function(ev) { return !_lastHoldingEventIds[ev.id]; });
     events.forEach(function(ev) { _lastHoldingEventIds[ev.id] = true; });

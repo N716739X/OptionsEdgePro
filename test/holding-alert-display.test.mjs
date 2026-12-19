@@ -12,6 +12,7 @@ import {
   HOLDING_ALERT_CHECK_SCHEDULE,
   isAlertActive,
 } from '../holding-alert-display.mjs';
+import { isRetiredAutoHoldingAlert } from '../holding-alerts-retired.mjs';
 
 const TSLA_MSL = {
   strategy: 'MSL',
@@ -87,20 +88,16 @@ test('TSLA MSL example — distances and labels', () => {
   });
 
   assert.equal(formatAlertDistanceText(ALERTS[0], ctx), 'TSLA MR ≤ −2: now 0.45');
-  assert.equal(
-    formatAlertDistanceText(ALERTS[1], ctx),
-    'Short put $300 within 10%: TSLA $393.33 is 31.1% away',
-  );
-  const dteLine = formatAlertDistanceText(ALERTS[2], ctx);
-  assert.match(dteLine, /≤ 90 days left: \d+ days left/);
-  assert.equal(dteLine, '≤ 90 days left: 727 days left');
+  assert.equal(isRetiredAutoHoldingAlert(ALERTS[1]), true);
+  assert.equal(isRetiredAutoHoldingAlert(ALERTS[2]), true);
+  assert.equal(isAlertActive(ALERTS[1]), false);
+  assert.equal(isAlertActive(ALERTS[2]), false);
 
   assert.equal(classifyAlertSourceTag(ALERTS[0], TSLA_MSL), 'Laura rule');
-  assert.equal(classifyAlertSourceTag(ALERTS[1], TSLA_MSL), 'Laura rule');
 
-  assert.equal(countActiveAlertsForGroup(TSLA_MSL, ALERTS), 3);
+  assert.equal(countActiveAlertsForGroup(TSLA_MSL, ALERTS), 1);
   const panel = buildGroupAlertPanelModel(TSLA_MSL, ALERTS, ctx);
-  assert.equal(panel.activeCount, 3);
+  assert.equal(panel.activeCount, 1);
   assert.equal(panel.items.length, 3);
   assert.equal(isAlertActive({ armed: 0 }), false);
   assert.equal(alertsForGroup(TSLA_MSL, ALERTS).length, 3);

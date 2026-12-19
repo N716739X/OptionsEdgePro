@@ -3,6 +3,7 @@
  */
 
 import { holdingAlertFingerprint, lauraHoldingAlertPresets, planLauraHoldingAlerts } from './holding-manage.mjs';
+import { isRetiredAutoHoldingAlert, isRetiredHoldingAlertFingerprint } from './holding-alerts-retired.mjs';
 
 export const LAURA_ALERTS_AUTO_KEY = 'oep_laura_alerts_auto';
 export const LAURA_ALERTS_DISMISSED_KEY = 'oep_laura_alert_dismissed_fps';
@@ -48,6 +49,22 @@ export function dismissLauraAlertFingerprint(storage, fingerprint) {
   try { storage.setItem(LAURA_ALERTS_DISMISSED_KEY, JSON.stringify([...set])); } catch (e) { /* ignore */ }
 }
 
+/** Drop dismissed fingerprints for retired auto alert types (browser storage cleanup). */
+export function pruneDismissedLauraFingerprints(storage) {
+  if (!storage) return;
+  const set = loadDismissedLauraFingerprints(storage);
+  if (!set.size) return;
+  let changed = false;
+  for (const fp of [...set]) {
+    if (isRetiredHoldingAlertFingerprint(fp)) {
+      set.delete(fp);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  try { storage.setItem(LAURA_ALERTS_DISMISSED_KEY, JSON.stringify([...set])); } catch (e) { /* ignore */ }
+}
+
 /**
  * @param {object[]} groups
  * @param {object[]} existingAlerts
@@ -59,9 +76,10 @@ export function planAutoLauraAlertCreates(groups, existingAlerts, dismissed) {
   const seen = new Set();
   for (const group of groups || []) {
     if (!AUTO_STRATEGIES.has(group.strategy)) continue;
-    const presets = lauraHoldingAlertPresets(group);
+    const presets = lauraHoldingAlertPresets(group).filter((p) => !isRetiredAutoHoldingAlert(p.body));
     const plan = planLauraHoldingAlerts(presets, existingAlerts || []);
     for (const preset of plan.toCreate) {
+      if (isRetiredAutoHoldingAlert(preset.body)) continue;
       const fp = holdingAlertFingerprint(preset.body);
       if (dismissed && dismissed.has(fp)) continue;
       if (seen.has(fp)) continue;
