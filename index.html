@@ -2347,7 +2347,6 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <div class="tab" data-tab="cc">Covered Calls</div>
   <div class="tab" data-tab="synth">Synthetic Long (SL)</div>
   <div class="tab" data-tab="msl">Modified Synthetic Long (MSL)</div>
-  <div class="tab" data-tab="msl-adjust">MSL Adjust</div>
   <div class="tab" data-tab="collar">Collars</div>
   <div class="tab" data-tab="compare">SL vs MSL</div>
   <div class="tab" id="tab-holdings" data-tab="holdings" hidden>My Holdings</div>
@@ -2426,6 +2425,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <div class="holdings-toolbar">
     <span class="analyzer-label">My Holdings</span>
     <button type="button" class="btn-primary" id="holdings-refresh-btn" onclick="refreshBrokerageHoldings(true)">Refresh</button>
+    <button type="button" class="btn-cancel" id="holdings-plan-roll-manual-btn" style="display:none" onclick="openMslRollPanel(null)">Plan a roll manually</button>
     <label class="holdings-health-toggle" title="Add Laura course alerts (and bundled safety nets) when holdings load">
       <input type="checkbox" id="holdings-laura-auto-toggle" onchange="setHoldingsLauraAuto(this.checked)">Laura alerts on automatically
     </label>
@@ -2448,6 +2448,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <button type="button" class="btn-primary" style="padding:4px 10px;font-size:11px" onclick="applyHoldingsManualGroup()">Group</button>
     <button type="button" class="btn-cancel" style="padding:4px 10px;font-size:11px" onclick="clearHoldingsLegSelection()">Clear</button>
   </div>
+  <div id="holdings-tracked-msl-wrap"></div>
   <div id="holdings-table-wrap" class="holdings-table-wrap">
     <p style="font-size:12px;color:var(--text-muted)">Connect a brokerage in Settings → Brokerage to import positions (read-only, refreshed about once per day).</p>
   </div>
@@ -2602,18 +2603,17 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   </div>
 </div>
 
-<!-- ═══ MSL ADJUST PANEL ═══ -->
-<div id="panel-msl-adjust" class="panel">
-  <div class="analyzer-container">
-    <div class="analyzer-status-row">
-      <span class="analyzer-label">MSL Adjust</span>
-      <span class="status-msg" id="msladj-status"></span>
+<!-- ═══ PLAN A ROLL (MSL / SL roll-down scanner) ═══ -->
+<div class="modal-overlay" id="msl-roll-modal">
+  <div class="modal holding-manage-modal msl-roll-modal" style="max-width:min(980px,96vw);max-height:92vh;overflow:auto">
+    <div class="holding-manage-head" style="align-items:flex-start">
+      <h3 id="msl-roll-title" style="margin:0">Plan a roll</h3>
+      <p id="msladj-roll-window-banner" style="flex:1;margin:0;font-size:12px;line-height:1.45;color:var(--text)"></p>
+      <span class="status-msg" id="msladj-status" style="margin-left:8px"></span>
+      <button type="button" class="btn-cancel" onclick="closeMslRollModal()">Close</button>
     </div>
     <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;line-height:1.5">
-      Roll an underwater MSL <strong>down</strong> using Laura's two pricing rules (call debit ≤30% of roll width; put credit ≥60% of width). Pick <strong>your expiration</strong> from the dropdown to price the roll on the contract you hold — or leave it on <em>Farthest LEAPS</em>. Quotes use conservative natural prices (buy at ask, sell at bid) with mids shown for reference. Roll each side as its own vertical — you don't have to roll both.
-    </div>
-    <div style="border:1px solid var(--border);border-left:3px solid var(--accent);background:rgba(0,0,0,0.16);border-radius:8px;padding:10px 13px;margin-bottom:14px;font-size:11.5px;line-height:1.55;color:var(--text)">
-      <b style="color:var(--accent)">When do you roll?</b> Only at a <b>fresh bottom — never on the way down.</b> The roll window opens when <b>4H IA-Mean-Reversion (Mean-BT) is ≤ −2</b> from your TradingView webhook or manual MR — or you tick <b>Buy divergence confirmed</b> after your own chart check. Price at/below the <b>200-day SMA</b> or <b>support</b> is <em>confluence context only</em>; it never opens the window by itself. Enter your legs below — the tool shows whether a roll is allowed <em>right now</em> and highlights strikes that pass Laura's pricing rules.
+      Roll an underwater <strong>MSL or SL</strong> <strong>down</strong> using Laura's pricing rules (call debit ≤30% of roll width; put credit ≥60% of width for MSL). Natural prices, farthest LEAPS or your expiration. SL rolls scan the <strong>call</strong> only.
     </div>
     <div class="msl-adj-form" style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:16px">
       <label style="display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:0.6px;color:var(--text-muted)">Ticker
@@ -2625,7 +2625,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
       <label style="display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:0.6px;color:var(--text-muted)">Short-Put Strike
         <input id="msladj-short" type="number" step="0.5" placeholder="fixed leg" onkeydown="if(event.key==='Enter')runMslAdjust()" style="width:120px;padding:7px 9px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:14px" />
       </label>
-      <label style="display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:0.6px;color:var(--text-muted)">Current Long-Put Strike
+      <label id="msladj-longput-wrap" style="display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:0.6px;color:var(--text-muted)">Current Long-Put Strike
         <input id="msladj-put" type="number" step="0.5" placeholder="55" onkeydown="if(event.key==='Enter')runMslAdjust()" style="width:140px;padding:7px 9px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:14px" />
       </label>
       <label style="display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:0.6px;color:var(--text-muted)">Your Expiration
@@ -2636,18 +2636,17 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
       <label style="display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:0.6px;color:var(--text-muted)">Call cost paid ($/sh)
         <input id="msladj-call-cost" type="number" step="0.01" placeholder="optional" style="width:120px;padding:7px 9px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:14px" />
       </label>
-      <label style="display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:0.6px;color:var(--text-muted)">Put-spread credit ($/sh)
+      <label id="msladj-putcredit-wrap" style="display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:0.6px;color:var(--text-muted)">Put-spread credit ($/sh)
         <input id="msladj-put-credit" type="number" step="0.01" placeholder="optional" style="width:120px;padding:7px 9px;background:var(--surface2);border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:14px" />
       </label>
       <label style="display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text);padding-bottom:4px;cursor:pointer">
-        <input id="msladj-buydiv" type="checkbox" style="width:16px;height:16px;accent-color:var(--accent)" />
+        <input id="msladj-buydiv" type="checkbox" onchange="refreshMslRollWindowBanner()" style="width:16px;height:16px;accent-color:var(--accent)" />
         <span>Buy divergence confirmed (opens roll window)</span>
       </label>
       <button id="msladj-btn" onclick="runMslAdjust()" style="padding:9px 18px;background:var(--accent);border:none;border-radius:6px;color:#03121f;font-size:13px;font-weight:800;cursor:pointer">Scan Roll-Downs</button>
       <button id="msltrack-btn" onclick="mslPosAdd()" title="Save these legs so the app flags them when a roll window opens" style="padding:9px 16px;background:transparent;border:1px solid var(--accent);border-radius:6px;color:var(--accent);font-size:13px;font-weight:800;cursor:pointer">＋ Track this MSL</button>
     </div>
-    <div id="msl-positions"></div>
-    <div id="msladj-results"><div class="placeholder"><div class="ph-icon">↔</div><p>Enter your current MSL legs — the tool scans the chain and highlights the best strikes to roll down to</p></div></div>
+    <div id="msladj-results"><div class="placeholder"><div class="ph-icon">↔</div><p>Enter your legs — scan highlights strikes that pass Laura's roll-down pricing rules</p></div></div>
   </div>
 </div>
 
@@ -2678,7 +2677,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <div id="holding-manage-body" class="holding-manage-grid"></div>
     <div class="modal-footer" style="margin-top:12px;flex-wrap:wrap;gap:8px">
       <button type="button" class="btn-primary" id="holding-manage-laura-alerts-btn" onclick="holdingManageSetLauraAlerts()">Set Laura's alerts</button>
-      <button type="button" class="btn-cancel" id="holding-manage-msl-adjust-btn" style="display:none" onclick="holdingManageGoMslAdjust()">Open MSL Adjust for this trade</button>
+      <button type="button" class="btn-cancel" id="holding-manage-plan-roll-btn" style="display:none" onclick="holdingManagePlanRoll()">Plan a roll</button>
     </div>
     <div id="holding-manage-laura-result" class="holding-manage-laura-result" style="display:none"></div>
   </div>
@@ -3035,9 +3034,14 @@ function authSuccess(data) {
   refreshDashboard();
   hydratePositionsFromAccount('msl', MSL_POS_KEY, mslPosLoad);
   hydratePositionsFromAccount('collar', COLLAR_POS_KEY, collarPosLoad);
-  // If MSL Adjust is the restored tab, render tracked positions (now that _authUser is set)
-  var mp = document.getElementById('panel-msl-adjust');
-  if (mp && mp.classList.contains('active')) { renderMslPositions(); checkMslRollStatus(false); }
+  var savedTab = null;
+  try { savedTab = localStorage.getItem('owp-tab'); } catch (e) {}
+  if (savedTab === 'msl-adjust' && _brokerageEnabled) {
+    activateHoldingsTab({ openRollManual: true });
+  } else {
+    renderHoldingsTrackedMslShell();
+    checkMslRollStatus(false);
+  }
   var cp = document.getElementById('panel-collar');
   if (cp && cp.classList.contains('active')) { renderCollarPositions(); checkCollarStatus(false); }
 }
@@ -3364,9 +3368,16 @@ document.querySelectorAll('.tab').forEach(function(tab) {
       scheduleMiniRankingsRefresh();
       maybeAutoOpenAnalyzerTab(tid);
     }
-    if (tid === 'msl-adjust') { renderMslPositions(); checkMslRollStatus(false); } // show saved MSLs + refresh flags if stale
     if (tid === 'collar') { renderCollarPositions(); checkCollarStatus(false); } // show tracked collars + refresh flags if stale
-    if (tid === 'holdings') { scheduleHoldingsMrRefresh(); loadHoldingGroupOverrides(); refreshBrokerageHoldings(false); loadHoldingAlerts(true); }
+    if (tid === 'holdings') {
+      scheduleHoldingsMrRefresh();
+      loadHoldingGroupOverrides();
+      refreshBrokerageHoldings(false);
+      loadHoldingAlerts(true);
+      refreshBrokerageConnectionState();
+      renderHoldingsTrackedMslShell();
+      checkMslRollStatus(false);
+    }
   });
 });
 
@@ -7241,6 +7252,7 @@ async function loadBrokerageFeatureFlag() {
   if (tab) tab.hidden = !_brokerageEnabled;
   if (btn) btn.hidden = !_brokerageEnabled;
   if (sec) sec.hidden = !_brokerageEnabled;
+  refreshBrokerageConnectionState();
 }
 
 function openBrokerageModal() {
@@ -11005,41 +11017,11 @@ function closeHoldingManageModal() {
   if (el) el.classList.remove('open');
   _holdingManageGroupActive = null;
 }
-function holdingManageGoMslAdjust() {
-  var g = _holdingManageGroupActive;
-  closeHoldingManageModal();
-  if (!g) return;
-  var sym = (g.symbol || '').toUpperCase();
-  document.querySelectorAll('.tab').forEach(function(t) { t.classList.remove('active'); });
-  document.querySelectorAll('.panel').forEach(function(p) { p.classList.remove('active'); });
-  document.querySelector('.tab[data-tab="msl-adjust"]').classList.add('active');
-  document.getElementById('panel-msl-adjust').classList.add('active');
-  try { localStorage.setItem('owp-tab', 'msl-adjust'); } catch (e) {}
-  activeStripTicker = sym;
-  var t = document.getElementById('msladj-ticker');
-  var c = document.getElementById('msladj-call');
-  var s = document.getElementById('msladj-short');
-  var p = document.getElementById('msladj-put');
-  if (t) t.value = sym;
-  if (c && g.callStrike != null) c.value = g.callStrike;
-  if (s && g.soldPutStrike != null) s.value = g.soldPutStrike;
-  if (p && g.boughtPutStrike != null) p.value = g.boughtPutStrike;
-  var done = loadMslAdjExpirations();
-  Promise.resolve(done).then(function() {
-    var sel = document.getElementById('msladj-exp');
-    if (!sel || !g.expiry) return;
-    for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].value === g.expiry) { sel.value = g.expiry; break; }
-    }
-  });
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-}
 function renderHoldingManageModal(snap) {
   var body = document.getElementById('holding-manage-body');
   var title = document.getElementById('holding-manage-title');
   var badge = document.getElementById('holding-manage-signal-badge');
   var reason = document.getElementById('holding-manage-action-reason');
-  var mslBtn = document.getElementById('holding-manage-msl-adjust-btn');
   if (!body || !title) return;
   title.textContent = 'Manage ' + snap.symbol + ' · ' + snap.strategy;
   if (badge) {
@@ -11048,7 +11030,8 @@ function renderHoldingManageModal(snap) {
     badge.className = 'holding-manage-signal ' + (sig === 'Hold' ? 'hold' : sig === 'Watch' ? 'watch' : 'roll');
   }
   if (reason) reason.style.display = 'none';
-  if (mslBtn) mslBtn.style.display = snap.mslAdjustLink ? '' : 'none';
+  var planBtn = document.getElementById('holding-manage-plan-roll-btn');
+  if (planBtn) planBtn.style.display = (snap.strategy === 'SL' || snap.strategy === 'MSL') ? '' : 'none';
   var lauraRes = document.getElementById('holding-manage-laura-result');
   if (lauraRes) { lauraRes.style.display = 'none'; lauraRes.textContent = ''; }
   var pnlTxt = '—';
@@ -11213,7 +11196,9 @@ function renderHoldingsLegRow(h, showSelect) {
 }
 function renderHoldingsGroupCard(g, health) {
   var canManage = ['SL', 'MSL', 'CC', 'CSP', 'Collar', 'Custom'].indexOf(g.strategy) >= 0;
+  var canPlanRoll = g.strategy === 'SL' || g.strategy === 'MSL';
   var payloadId = canManage ? stashHoldingManagePayload(g) : null;
+  var rollPayloadId = canPlanRoll ? stashMslRollPayload(g) : null;
   var alertKey = haGroupKey(g);
   _holdingAlertGroupsByKey[alertKey] = g;
   var net = g.netCost != null ? ('$' + Number(g.netCost).toFixed(2) + ' net basis (allocated)') : '—';
@@ -11231,6 +11216,7 @@ function renderHoldingsGroupCard(g, health) {
       '<span class="holdings-group-meta">' + (g.expiry || '') + ' · ' + net + '</span>' +
       renderHoldingsAlertBadgeHtml(g) +
       (payloadId ? '<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11px;margin-left:auto" onclick="manageHoldingGroup(\'' + payloadId + '\')">Manage</button>' : '') +
+      (rollPayloadId ? '<button type="button" class="btn-cancel" style="padding:4px 10px;font-size:11px" onclick="planRollFromHolding(\'' + rollPayloadId + '\')">Plan a roll</button>' : '') +
       (g.manual ? '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="resetHoldingsSymbolToAuto(\'' + holdingEsc(g.symbol) + '\',\'' + holdingEsc(g.accountId || '') + '\')">Reset to auto</button>' : '') +
       '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="' + ung + '">Ungroup</button>' +
       '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="openHoldingAlertModal(null,\'' + holdingEsc(g.symbol) + '\',\'' + holdingEsc(alertKey) + '\')">Add alert (underlying)</button>' +
@@ -11270,6 +11256,8 @@ function renderHoldingsTable() {
   if (!_brokerageHoldings.length) {
     wrap.innerHTML = '<p style="font-size:12px;color:var(--text-muted)">No positions cached yet. Connect a brokerage and refresh.</p>';
     if (summaryEl) summaryEl.hidden = true;
+    renderHoldingsTrackedMslShell();
+    updateHoldingsPlanRollManualBtn();
     return;
   }
   var grouped = applyHoldingGroupOverridesFront(_brokerageHoldings, _holdingGroupOverrides);
@@ -11346,6 +11334,8 @@ function renderHoldingsTable() {
     summaryEl.innerHTML = renderHoldingsHealthSummaryHtml(counts);
     summaryEl.hidden = !healthEntries.length;
   }
+  renderHoldingsTrackedMslShell();
+  updateHoldingsPlanRollManualBtn();
   scheduleHoldingsMrRefresh();
 }
 
@@ -14434,26 +14424,15 @@ function openGradeMineFromResult() {
 function openAdjustFromResult() {
   var h = _mslLive;
   if (!h) return;
-  activateAnalyzerTab('msl-adjust');
-  var t = document.getElementById('msladj-ticker');
-  var c = document.getElementById('msladj-call');
-  var s = document.getElementById('msladj-short');
-  var p = document.getElementById('msladj-put');
-  if (t) t.value = h.ticker;
-  if (c) c.value = h.call;
-  if (s) s.value = h.sold;
-  if (p) p.value = h.bought;
-  activeStripTicker = h.ticker;
-  var done = loadMslAdjExpirations();
-  Promise.resolve(done).then(function() {
-    var sel = document.getElementById('msladj-exp');
-    if (!sel || !h.expiry) return;
-    for (var i = 0; i < sel.options.length; i++) {
-      if (sel.options[i].value === h.expiry) { sel.value = h.expiry; break; }
-    }
+  activateHoldingsTab();
+  openMslRollPanel({
+    mode: 'msl',
+    ticker: h.ticker,
+    callStrike: h.call,
+    shortPutStrike: h.sold,
+    longPutStrike: h.bought,
+    expiry: h.expiry,
   });
-  if (typeof renderMslPositions === 'function') renderMslPositions();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 function mslGradePrep(ticker, preferExpiry) {
   var sel = document.getElementById('msl-grade-expiry');
@@ -15818,6 +15797,267 @@ async function loadMslAdjExpirations() {
 }
 
 // ═══════════════════════════════════════════════════════
+/* MSL_ROLL_HOLDINGS_SYNC_START — scripts/sync-msl-roll-holdings-front.mjs */
+function legAvgCost(position) {
+  if (!position) return null;
+  return hmNum(position.avgCost);
+}
+
+/**
+ * @param {object} group holdings strategy group (SL or MSL)
+ * @returns {null | {
+ *   mode: 'sl' | 'msl',
+ *   ticker: string,
+ *   callStrike: number | null,
+ *   shortPutStrike: number | null,
+ *   longPutStrike: number | null,
+ *   expiry: string | null,
+ *   entryCallCost: number | null,
+ *   entryPutSpreadCredit: number | null,
+ * }}
+ */
+function mrhRollPrefillFromHoldingGroup(group) {
+  if (!group || (group.strategy !== 'SL' && group.strategy !== 'MSL')) return null;
+  var ticker = String(group.symbol || '').toUpperCase();
+  if (!ticker) return null;
+
+  let callStrike = group.callStrike != null ? hmNum(group.callStrike) : null;
+  let shortPutStrike = group.soldPutStrike != null ? hmNum(group.soldPutStrike) : null;
+  let longPutStrike = group.boughtPutStrike != null ? hmNum(group.boughtPutStrike) : null;
+  let entryCallCost = null;
+  let shortPutCost = null;
+  let longPutCost = null;
+
+  var legs = group.legs || [];
+  for (var leg of legs) {
+    var pos = leg.position;
+    if (!pos || pos.type !== 'option' || !pos.option) continue;
+    var strike = hmNum(pos.option.strike);
+    var right = pos.option.right;
+    var units = leg.units != null ? Number(leg.units) : 0;
+    var avg = legAvgCost(pos);
+
+    if (right === 'call' && units > 0) {
+      if (callStrike == null) callStrike = strike;
+      if (avg != null) entryCallCost = avg;
+    }
+    if (right === 'put' && units < 0) {
+      shortPutStrike = strike != null ? strike : shortPutStrike;
+      if (avg != null) shortPutCost = avg;
+    }
+    if (right === 'put' && units > 0) {
+      longPutStrike = strike != null ? strike : longPutStrike;
+      if (avg != null) longPutCost = avg;
+    }
+  }
+
+  if (group.strategy === 'SL') {
+    if (shortPutStrike == null && group.putStrike != null) shortPutStrike = hmNum(group.putStrike);
+    return {
+      mode: 'sl',
+      ticker,
+      callStrike,
+      shortPutStrike,
+      longPutStrike: null,
+      expiry: group.expiry || null,
+      entryCallCost,
+      entryPutSpreadCredit: null,
+    };
+  }
+
+  let entryPutSpreadCredit = null;
+  if (shortPutCost != null && longPutCost != null) {
+    entryPutSpreadCredit = shortPutCost - longPutCost;
+  }
+
+  return {
+    mode: 'msl',
+    ticker,
+    callStrike,
+    shortPutStrike,
+    longPutStrike,
+    expiry: group.expiry || null,
+    entryCallCost,
+    entryPutSpreadCredit,
+  };
+}
+
+/**
+ * Plain-language roll window line for the modal header (live MR).
+ */
+function mrhFormatMslRollWindowPlain({ mr, buyDivConfirmed, hasMR }) {
+  if (buyDivConfirmed) {
+    return 'Roll window open: buy divergence confirmed — you may scan roll-downs that pass Laura\'s pricing rules.';
+  }
+  if (hasMR && mr <= -2) {
+    var s = mr > 0 ? '+' : '';
+    return `Roll window open: MR ${s}${Number(mr).toFixed(2)} (≤ −2).`;
+  }
+  if (hasMR) {
+    var s = mr > 0 ? '+' : '';
+    return `Roll window closed: MR ${s}${Number(mr).toFixed(2)}, wait for −2 or a buy divergence.`;
+  }
+  return 'Roll window unknown: set 4H MR in TV MR Setup, or confirm buy divergence after your chart check.';
+}
+/* MSL_ROLL_HOLDINGS_SYNC_END */
+var _mslRollMode = 'msl';
+var _mslRollPayloadCounter = 0;
+var _mslRollPayloads = {};
+var _brokerageConnected = false;
+var _mslRollModalOpen = false;
+
+function stashMslRollPayload(g) {
+  var id = 'mr' + (++_mslRollPayloadCounter);
+  _mslRollPayloads[id] = g;
+  return id;
+}
+function syncMslRollSlFields() {
+  var sl = _mslRollMode === 'sl';
+  var lp = document.getElementById('msladj-longput-wrap');
+  var pc = document.getElementById('msladj-putcredit-wrap');
+  if (lp) lp.style.display = sl ? 'none' : '';
+  if (pc) pc.style.display = sl ? 'none' : '';
+}
+function syncMslRollTrackButton() {
+  var btn = document.getElementById('msltrack-btn');
+  if (btn) btn.style.display = _brokerageConnected ? 'none' : '';
+}
+function updateHoldingsPlanRollManualBtn() {
+  var btn = document.getElementById('holdings-plan-roll-manual-btn');
+  if (!btn) return;
+  btn.style.display = (_brokerageEnabled && !_brokerageConnected) ? '' : 'none';
+}
+async function refreshBrokerageConnectionState() {
+  _brokerageConnected = false;
+  if (!_authToken || !_brokerageEnabled) { updateHoldingsPlanRollManualBtn(); syncMslRollTrackButton(); return; }
+  try {
+    var r = await fetch(CF_PROXY + 'api/brokerage/accounts', { headers: { Authorization: 'Bearer ' + _authToken }, cache: 'no-store' });
+    var d = await r.json();
+    if (r.ok && d) _brokerageConnected = !!d.connected;
+  } catch (e) { _brokerageConnected = false; }
+  updateHoldingsPlanRollManualBtn();
+  syncMslRollTrackButton();
+}
+function renderHoldingsTrackedMslShell() {
+  var shell = document.getElementById('holdings-tracked-msl-wrap');
+  if (!shell) return;
+  var arr = mslPosLoad();
+  if (!arr.length) { shell.innerHTML = ''; return; }
+  shell.innerHTML = '<div id="msl-positions"></div>';
+  renderMslPositions();
+}
+function activateHoldingsTab(opts) {
+  opts = opts || {};
+  document.querySelectorAll('.tab').forEach(function(t) { t.classList.remove('active'); });
+  document.querySelectorAll('.panel').forEach(function(p) { p.classList.remove('active'); });
+  var tabEl = document.querySelector('.tab[data-tab="holdings"]');
+  var panelEl = document.getElementById('panel-holdings');
+  if (tabEl) tabEl.classList.add('active');
+  if (panelEl) panelEl.classList.add('active');
+  try { localStorage.setItem('owp-tab', 'holdings'); } catch (e) {}
+  renderTickerStrip();
+  scheduleHoldingsMrRefresh();
+  loadHoldingGroupOverrides();
+  refreshBrokerageHoldings(false);
+  loadHoldingAlerts(true);
+  refreshBrokerageConnectionState();
+  renderHoldingsTrackedMslShell();
+  checkMslRollStatus(false);
+  if (opts.openRollManual) setTimeout(function() { openMslRollPanel(null); }, 120);
+}
+function closeMslRollModal() {
+  var el = document.getElementById('msl-roll-modal');
+  if (el) el.classList.remove('open');
+  _mslRollModalOpen = false;
+}
+async function refreshMslRollWindowBanner() {
+  var el = document.getElementById('msladj-roll-window-banner');
+  var ticker = (document.getElementById('msladj-ticker') && document.getElementById('msladj-ticker').value || '').trim().toUpperCase();
+  if (!el) return;
+  if (!ticker) { el.textContent = 'Enter a ticker to see roll-window status from live 4H MR.'; return; }
+  el.textContent = 'Checking roll window…';
+  try {
+    var mr = realMeanRev(ticker);
+    var buyDiv = !!(document.getElementById('msladj-buydiv') && document.getElementById('msladj-buydiv').checked);
+    var hasMR = !isNaN(mr);
+    el.textContent = mrhFormatMslRollWindowPlain({ mr: mr, buyDivConfirmed: buyDiv, hasMR: hasMR });
+  } catch (e) {
+    el.textContent = 'Could not load MR for roll-window status.';
+  }
+}
+function applyMslRollPrefill(prefill) {
+  prefill = prefill || {};
+  _mslRollMode = prefill.mode === 'sl' ? 'sl' : 'msl';
+  syncMslRollSlFields();
+  var t = document.getElementById('msladj-ticker');
+  var c = document.getElementById('msladj-call');
+  var s = document.getElementById('msladj-short');
+  var p = document.getElementById('msladj-put');
+  var cc = document.getElementById('msladj-call-cost');
+  var pc = document.getElementById('msladj-put-credit');
+  var bd = document.getElementById('msladj-buydiv');
+  var title = document.getElementById('msl-roll-title');
+  if (t) t.value = prefill.ticker || '';
+  if (c) c.value = prefill.callStrike != null ? prefill.callStrike : '';
+  if (s) s.value = prefill.shortPutStrike != null ? prefill.shortPutStrike : '';
+  if (p) p.value = prefill.longPutStrike != null ? prefill.longPutStrike : '';
+  if (cc) cc.value = prefill.entryCallCost != null ? prefill.entryCallCost : '';
+  if (pc) pc.value = prefill.entryPutSpreadCredit != null ? prefill.entryPutSpreadCredit : '';
+  if (bd) bd.checked = false;
+  if (title) title.textContent = _mslRollMode === 'sl' ? 'Plan a roll — Synthetic Long (SL)' : 'Plan a roll — Modified Synthetic Long (MSL)';
+  if (prefill.ticker) activeStripTicker = prefill.ticker;
+}
+function openMslRollPanel(prefill) {
+  syncMslRollTrackButton();
+  var modal = document.getElementById('msl-roll-modal');
+  if (!modal) return;
+  if (prefill === null) {
+    _mslRollMode = 'msl';
+    applyMslRollPrefill({ mode: 'msl', ticker: '', callStrike: null, shortPutStrike: null, longPutStrike: null });
+    document.getElementById('msladj-results').innerHTML = '<div class="placeholder"><div class="ph-icon">↔</div><p>Enter your legs — scan highlights strikes that pass Laura\'s roll-down pricing rules</p></div>';
+  } else {
+    applyMslRollPrefill(prefill);
+  }
+  modal.classList.add('open');
+  _mslRollModalOpen = true;
+  var done = loadMslAdjExpirations();
+  Promise.resolve(done).then(function() {
+    var exp = prefill && prefill.expiry;
+    var sel = document.getElementById('msladj-exp');
+    if (sel && exp) {
+      for (var i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === exp) { sel.value = exp; break; }
+      }
+    }
+    refreshMslRollWindowBanner();
+    runMslAdjust();
+  });
+}
+function planRollFromHolding(payloadId) {
+  var g = _mslRollPayloads[payloadId];
+  if (!g) return;
+  var pre = mrhRollPrefillFromHoldingGroup(g);
+  if (!pre) return;
+  openMslRollPanel(pre);
+}
+function holdingManagePlanRoll() {
+  var g = _holdingManageGroupActive;
+  if (!g) return;
+  var pre = mrhRollPrefillFromHoldingGroup(g);
+  closeHoldingManageModal();
+  openMslRollPanel(pre || null);
+}
+function planRollFromManagePayload(payloadId) {
+  var g = _holdingManagePayloads[payloadId];
+  if (!g) return;
+  openMslRollPanel(mrhRollPrefillFromHoldingGroup(g));
+}
+
+(function() {
+  var rollModal = document.getElementById('msl-roll-modal');
+  if (rollModal) rollModal.addEventListener('click', function(e) { if (e.target.id === 'msl-roll-modal') closeMslRollModal(); });
+})();
+
 // MY MSL POSITIONS — synced to account when logged in
 // ═══════════════════════════════════════════════════════
 var MSL_POS_KEY = 'owp-msl-positions';
@@ -15938,8 +16178,9 @@ function mslPosAdd() {
   });
   mslPosSave(arr);
   setStatus('msladj-status', '✓ Tracking ' + ticker + ' MSL', 'ok');
-  renderMslPositions();
+  renderHoldingsTrackedMslShell();
   checkMslRollStatus(true);
+  activateHoldingsTab();
 }
 
 function mslPosRemove(id) {
@@ -15957,36 +16198,35 @@ function mslPosToggleBuyDiv(id) {
 function mslPosLoadIntoForm(id) {
   var p = mslPosLoad().filter(function(x){ return x.id === id; })[0];
   if (!p) { setStatus('msladj-status', 'Could not find that saved position', 'error'); return; }
-  var tEl = document.getElementById('msladj-ticker'),
-      cEl = document.getElementById('msladj-call'),
-      sEl = document.getElementById('msladj-short'),
-      pEl = document.getElementById('msladj-put'),
-      ccEl = document.getElementById('msladj-call-cost'),
-      pcEl = document.getElementById('msladj-put-credit'),
-      bdEl = document.getElementById('msladj-buydiv');
-  tEl.value = p.ticker; cEl.value = p.call; sEl.value = p.short; pEl.value = p.put;
-  if (ccEl) ccEl.value = (p.entryCallCost != null ? p.entryCallCost : '');
-  if (pcEl) pcEl.value = (p.entryPutSpreadCredit != null ? p.entryPutSpreadCredit : '');
-  if (bdEl) bdEl.checked = !!p.buyDivConfirmed;
-  [tEl, cEl, sEl, pEl].forEach(function(el) {
-    if (!el) return;
-    el.style.transition = 'box-shadow .15s, border-color .15s';
-    el.style.boxShadow = '0 0 0 2px var(--accent)';
-    el.style.borderColor = 'var(--accent)';
-    setTimeout(function(){ el.style.boxShadow = ''; el.style.borderColor = ''; }, 900);
+  activateHoldingsTab();
+  openMslRollPanel({
+    mode: 'msl',
+    ticker: p.ticker,
+    callStrike: p.call,
+    shortPutStrike: p.short,
+    longPutStrike: p.put,
+    expiry: p.exp,
+    entryCallCost: p.entryCallCost,
+    entryPutSpreadCredit: p.entryPutSpreadCredit,
   });
-  setStatus('msladj-status', '✓ Loaded ' + p.ticker + ' — hit Scan Roll-Downs', 'ok');
-  try {
-    var done = loadMslAdjExpirations();
-    if (done && done.then) { done.then(function(){ if (p.exp) { var sel = document.getElementById('msladj-exp'); if (sel) sel.value = p.exp; } }); }
-  } catch (e) {}
-  try { tEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) {}
+  var bdEl = document.getElementById('msladj-buydiv');
+  if (bdEl) bdEl.checked = !!p.buyDivConfirmed;
+  refreshMslRollWindowBanner();
 }
 
 function renderMslPositions() {
-  var el = document.getElementById('msl-positions'); if (!el) return;
+  var el = document.getElementById('msl-positions');
+  if (!el) {
+    renderHoldingsTrackedMslShell();
+    el = document.getElementById('msl-positions');
+  }
+  if (!el) return;
   var arr = mslPosLoad();
-  if (!arr.length) { el.innerHTML = ''; return; }
+  if (!arr.length) {
+    var shell = document.getElementById('holdings-tracked-msl-wrap');
+    if (shell) shell.innerHTML = '';
+    return;
+  }
   var cloud = _posCloudStatus.msl ? '<span style="font-size:10px;color:var(--text-muted);margin-left:8px">' + _posCloudStatus.msl + '</span>' : '';
   var rows = arr.map(function(p) {
     var sig = mslPosDisplayStatus(p);
@@ -16010,7 +16250,7 @@ function renderMslPositions() {
   }).join('');
   el.innerHTML = '<div style="margin:4px 0 18px">' +
     '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:6px">' +
-      '<span style="font-size:12.5px;font-weight:800;color:var(--accent)">📋 My MSL Positions (' + arr.length + ')' + cloud + '</span>' +
+      '<span style="font-size:12.5px;font-weight:800;color:var(--accent)">📋 Tracked manually (' + arr.length + ')' + cloud + '</span>' +
       '<button id="mslpos-check" onclick="checkMslRollStatus(true)" style="padding:5px 12px;background:transparent;border:1px solid var(--accent);border-radius:5px;color:var(--accent);font-size:11px;font-weight:700;cursor:pointer">↻ Check roll status</button>' +
     '</div>' + rows +
     '<div style="font-size:10px;color:var(--text-muted);margin-top:2px;line-height:1.5">🟢 opens when <b>4H MR ≤ −2</b> (TradingView or manual MR for that ticker) or you tick <b>Buy div</b>. SMA / support are confluence only. Then <b>Load</b> → <b>Scan Roll-Downs</b>.</div>' +
@@ -16080,13 +16320,20 @@ async function runMslAdjust() {
   var entryPutCred = parseFloat(document.getElementById('msladj-put-credit').value);
   var buyDivConfirmed = !!(document.getElementById('msladj-buydiv') && document.getElementById('msladj-buydiv').checked);
   var resEl = document.getElementById('msladj-results');
+  var isSlRoll = _mslRollMode === 'sl';
   if (!ticker) { setStatus('msladj-status', 'Enter a ticker', 'error'); return; }
-  if (isNaN(callStrike) || isNaN(shortStrike) || isNaN(putStrike)) {
-    setStatus('msladj-status', 'Enter your call, short-put, and long-put strikes', 'error'); return;
+  if (isNaN(callStrike) || isNaN(shortStrike)) {
+    setStatus('msladj-status', isSlRoll ? 'Enter your call and short-put strikes' : 'Enter your call, short-put, and long-put strikes', 'error'); return;
   }
-  if (shortStrike <= putStrike) {
-    setStatus('msladj-status', 'Short-put strike must be ABOVE the long-put strike', 'error'); return;
+  if (!isSlRoll) {
+    if (isNaN(putStrike)) { setStatus('msladj-status', 'Enter your long-put strike', 'error'); return; }
+    if (shortStrike <= putStrike) {
+      setStatus('msladj-status', 'Short-put strike must be ABOVE the long-put strike', 'error'); return;
+    }
+  } else {
+    putStrike = NaN;
   }
+  refreshMslRollWindowBanner();
   var btn = document.getElementById('msladj-btn'); if (btn) btn.disabled = true;
   resEl.innerHTML = '';
   try {
@@ -16131,11 +16378,12 @@ async function runMslAdjust() {
     if (!callChain || !putChain) throw new Error('Option chain not available for ' + expiry + '.');
 
     var curCall = mslAdjLegAt(callChain, callStrike);
-    var curPut = mslAdjLegAt(putChain, putStrike);
+    var curPut = (!isSlRoll && !isNaN(putStrike)) ? mslAdjLegAt(putChain, putStrike) : null;
     var shortPut = !isNaN(shortStrike) ? mslAdjLegAt(putChain, shortStrike) : null;
 
-    var estBE = (curCall && curPut && shortPut)
-      ? callStrike + (curCall.mid - (shortPut.mid - curPut.mid)) : null;
+    var estBE = null;
+    if (isSlRoll && curCall && shortPut) estBE = callStrike + (curCall.mid - shortPut.mid);
+    else if (curCall && curPut && shortPut) estBE = callStrike + (curCall.mid - (shortPut.mid - curPut.mid));
     var costBE = (!isNaN(entryCallCost) && !isNaN(entryPutCred))
       ? callStrike + entryCallCost - entryPutCred : null;
 
@@ -16304,8 +16552,10 @@ async function runMslAdjust() {
         ' ★ = nearest strike that <b>passes</b> with OI ≥ 100 (natural prices). Pass/fail uses conservative debit/credit.</div></div>';
     }
 
-    html += scanTable('Roll Call Down', callCands, bestCall, 'Debit/Credit', '% of width (≤' + Math.round(CALL_MAX * 100) + ')', 'Roll the long call down for debit ≤' + Math.round(CALL_MAX * 100) + '% of roll width.' + (relax ? ' Relaxed to ~33% with MR ≤ −2 + confluence.' : ''), 'call');
-    html += scanTable('Roll Long Put Down', putCands, bestPut, 'Credit', '% of width (≥' + Math.round(PUT_MIN * 100) + ')', 'Roll the long put down for credit ≥' + Math.round(PUT_MIN * 100) + '% of roll width.' + (relax ? ' Relaxed to ~55% with MR ≤ −2 + confluence.' : ''), 'put');
+    html += scanTable('Roll Call Down', callCands, bestCall, 'Debit/Credit', '% of width (≤' + Math.round(CALL_MAX * 100) + ')', 'Roll the long call down for debit ≤' + Math.round(CALL_MAX * 100) + '% of roll width.' + (relax ? ' Relaxed to ~33% with MR ≤ −2 + confluence.' : '') + (isSlRoll ? ' (SL — call roll only.)' : ''), 'call');
+    if (!isSlRoll) {
+      html += scanTable('Roll Long Put Down', putCands, bestPut, 'Credit', '% of width (≥' + Math.round(PUT_MIN * 100) + ')', 'Roll the long put down for credit ≥' + Math.round(PUT_MIN * 100) + '% of roll width.' + (relax ? ' Relaxed to ~55% with MR ≤ −2 + confluence.' : ''), 'put');
+    }
 
     var callDebit = bestCall ? bestCall.amount : null;
     var putCredit = bestPut ? bestPut.amount : null;
@@ -16632,6 +16882,13 @@ function navigateToAnalyzer(ticker, strategy) {
 // ═══════════════════════════════════════════════════════
 (function() {
   var tab = localStorage.getItem('owp-tab') || 'dashboard';
+  var hashRoll = (window.location.hash || '').replace(/^#/, '').toLowerCase() === 'msl-adjust';
+  var openRollManual = false;
+  if (tab === 'msl-adjust' || hashRoll) {
+    tab = 'holdings';
+    openRollManual = true;
+    try { localStorage.setItem('owp-tab', 'holdings'); } catch (e) {}
+  }
   document.querySelectorAll('.tab').forEach(function(t) { t.classList.remove('active'); });
   document.querySelectorAll('.panel').forEach(function(p) { p.classList.remove('active'); });
   var tabEl = document.querySelector('.tab[data-tab="' + tab + '"]');
@@ -16654,6 +16911,9 @@ function navigateToAnalyzer(ticker, strategy) {
   scheduleMiniRankingsRefresh();
   if (tab === 'put' || tab === 'cc' || tab === 'synth' || tab === 'msl') {
     maybeAutoOpenAnalyzerTab(tab);
+  }
+  if (tab === 'holdings' && openRollManual && typeof activateHoldingsTab === 'function') {
+    activateHoldingsTab({ openRollManual: true });
   }
 })();
 
