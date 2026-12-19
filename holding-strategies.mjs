@@ -4,7 +4,7 @@
  * MSL definition (matches app MSL tab / buildMslYourTradeText):
  *   BUY deep-ITM call + SELL put + BUY lower-strike put (bull put spread wing), same expiry, equal contract counts.
  *
- * SL (Synthetic Long): long call + short put, same strike and expiry, equal counts.
+ * SL (Synthetic Long): long call + short put, same expiry, equal counts (any strikes; prefer same-strike, then nearest).
  *
  * Collar: long stock (≥100 shares per option contract) + long put + short call, same option expiry.
  *
@@ -103,26 +103,51 @@ function stockRemaining(pool) {
   return pool.filter((p) => p.type === 'stock' && p.remaining > 0);
 }
 
-function matchSl(pool) {
+function slPairRank(sameStrike, distance, n) {
+  return { sameStrike: sameStrike ? 0 : 1, distance, n: -(n || 0) };
+}
+
+function betterSlRank(a, b) {
+  if (a.sameStrike !== b.sameStrike) return a.sameStrike < b.sameStrike;
+  if (a.distance !== b.distance) return a.distance < b.distance;
+  return a.n < b.n;
+}
+
+function matchSl(pool, requireSameStrike = false) {
   const opts = optionsRemaining(pool);
-  for (const call of opts.filter((p) => p.remaining > 0 && p.option && p.option.right === 'call')) {
+  const calls = opts.filter((p) => p.remaining > 0 && p.option && p.option.right === 'call');
+  const shortPuts = opts.filter((p) => p.remaining < 0 && p.option && p.option.right === 'put');
+  let best = null;
+  let bestRank = null;
+  for (const call of calls) {
     const expiry = call.option.expiry;
-    const strike = num(call.option.strike);
-    if (strike == null) continue;
-    const puts = opts.filter((p) =>
-      p.remaining < 0
-      && p.option
-      && p.option.right === 'put'
-      && p.option.expiry === expiry
-      && num(p.option.strike) === strike
-    );
-    for (const put of puts) {
+    const callStrike = num(call.option.strike);
+    if (callStrike == null) continue;
+    for (const put of shortPuts) {
+      if (put.option.expiry !== expiry) continue;
+      const putStrike = num(put.option.strike);
+      if (putStrike == null) continue;
+      const sameStrike = callStrike === putStrike;
+      if (requireSameStrike && !sameStrike) continue;
       const n = Math.min(call.remaining, absUnits(put.remaining));
       if (n <= 0) continue;
-      return { call, put, n, expiry, strike };
+      const rank = slPairRank(sameStrike, Math.abs(callStrike - putStrike), n);
+      if (!bestRank || betterSlRank(rank, bestRank)) {
+        bestRank = rank;
+        best = {
+          call,
+          put,
+          n,
+          expiry,
+          callStrike,
+          putStrike,
+          strike: putStrike,
+          sameStrike,
+        };
+      }
     }
   }
-  return null;
+  return best;
 }
 
 function matchMsl(pool) {
@@ -236,19 +261,22 @@ export function groupHoldingsByStrategy(holdings) {
     const [accountId, symbol] = key.split('\t');
     const pool = rawPool.map((p) => ({ ...p, remaining: num(p.units) || 0 }));
 
-    // SL before MSL: same-strike call+put short is SL even if a wider put spread exists (e.g. PLTR 140c/140p + extra 115p).
+    // Same-strike SL first (PLTR 140c/140p + extra 115p → SL + puts), then MSL triples, then rolled cross-strike SL.
     for (;;) {
-      const sl = matchSl(pool);
-      if (sl) {
+      const slSame = matchSl(pool, true);
+      if (slSame) {
         const legs = [
-          { leg: sl.call, units: sl.n },
-          { leg: sl.put, units: -sl.n },
+          { leg: slSame.call, units: slSame.n },
+          { leg: slSame.put, units: -slSame.n },
         ];
-        consume(pool, sl.call, sl.n);
-        consume(pool, sl.put, -sl.n);
+        consume(pool, slSame.call, slSame.n);
+        consume(pool, slSame.put, -slSame.n);
         pushGroup(groups, 'SL', symbol, accountId, legs, {
-          expiry: sl.expiry,
-          strike: sl.strike,
+          expiry: slSame.expiry,
+          strike: slSame.strike,
+          callStrike: slSame.callStrike,
+          putStrike: slSame.putStrike,
+          sameStrike: slSame.sameStrike,
         });
         continue;
       }
@@ -265,6 +293,23 @@ export function groupHoldingsByStrategy(holdings) {
           callStrike: msl.callStrike,
           soldPutStrike: msl.soldStrike,
           boughtPutStrike: msl.boughtStrike,
+        });
+        continue;
+      }
+      const sl = matchSl(pool, false);
+      if (sl) {
+        const legs = [
+          { leg: sl.call, units: sl.n },
+          { leg: sl.put, units: -sl.n },
+        ];
+        consume(pool, sl.call, sl.n);
+        consume(pool, sl.put, -sl.n);
+        pushGroup(groups, 'SL', symbol, accountId, legs, {
+          expiry: sl.expiry,
+          strike: sl.strike,
+          callStrike: sl.callStrike,
+          putStrike: sl.putStrike,
+          sameStrike: sl.sameStrike,
         });
         continue;
       }

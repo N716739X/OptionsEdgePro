@@ -1206,6 +1206,9 @@ import {
   handleHoldingAlertsUpdate,
   handleHoldingAlertsDelete,
   handleHoldingAlertEventsMarkRead,
+  handleHoldingGroupsList,
+  handleHoldingGroupsSave,
+  handleHoldingGroupsDelete,
   runHoldingAlertCron,
 } from './brokerage.mjs';
 export {
@@ -4781,6 +4784,21 @@ export default {
         const authCheck = await requireAuth(request, env);
         if (authCheck.error) return authCheck.error;
         return await handleHoldingAlertEventsMarkRead(request, env, authCheck, responseCors);
+      }
+      if (url.pathname === '/api/holding-groups' && request.method === 'GET') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleHoldingGroupsList(env, authCheck, responseCors);
+      }
+      if (url.pathname === '/api/holding-groups' && request.method === 'POST') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleHoldingGroupsSave(request, env, authCheck, responseCors);
+      }
+      if (url.pathname === '/api/holding-groups' && request.method === 'DELETE') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleHoldingGroupsDelete(env, authCheck, responseCors);
       }
 
       if (url.pathname === '/api/mr/token' && request.method === 'GET') return await handleMrToken(request, env);
