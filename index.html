@@ -314,13 +314,16 @@ header {
 .holdings-ladder-track { position: relative; height: 28px; margin: 0 4px 34px; border-radius: 6px; background: linear-gradient(to right, rgba(255,255,255,0.06), rgba(255,255,255,0.12)); border: 1px solid var(--border2); overflow: visible; }
 .holdings-ladder-pin, .holdings-ladder-spot, .holdings-ladder-be-wrap { position: absolute; top: 0; transform: translateX(-50%); text-align: center; max-width: 72px; z-index: 1; }
 .holdings-ladder-pin::before, .holdings-ladder-spot::before { content: ''; display: block; width: 3px; height: 14px; margin: 0 auto 2px; border-radius: 2px; }
-.holdings-ladder-pin span, .holdings-ladder-spot span, .holdings-ladder-be-label { display: block; font-size: 9px; font-weight: 700; line-height: 1.2; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.holdings-ladder-pin span, .holdings-ladder-spot span { display: block; font-size: 9px; font-weight: 700; line-height: 1.2; color: var(--text-muted); white-space: nowrap; max-width: 64px; overflow: hidden; text-overflow: ellipsis; }
 .holdings-ladder-pin.is-long-call::before { background: #3ecf8e; }
 .holdings-ladder-pin.is-short-put::before { background: #e07088; }
 .holdings-ladder-pin.is-long-put::before { background: #a78bfa; }
 .holdings-ladder-pin.is-short-call::before { background: #f0a060; }
 .holdings-ladder-be-wrap .holdings-ladder-be-line { width: 2px; height: 18px; margin: 0 auto 2px; background: repeating-linear-gradient(to bottom, var(--yellow) 0, var(--yellow) 3px, transparent 3px, transparent 5px); opacity: 0.9; }
-.holdings-ladder-be-label { color: var(--yellow); font-weight: 800; max-width: 88px; }
+.holdings-ladder-be-label { color: var(--yellow); font-weight: 800; white-space: nowrap; overflow: visible; text-overflow: clip; max-width: none; }
+.holdings-ladder-pin.is-align-left, .holdings-ladder-spot.is-align-left, .holdings-ladder-be-wrap.is-align-left { transform: translateX(0); text-align: left; }
+.holdings-ladder-pin.is-align-right, .holdings-ladder-spot.is-align-right, .holdings-ladder-be-wrap.is-align-right { transform: translateX(-100%); text-align: right; }
+.holdings-ladder-pin.is-align-center, .holdings-ladder-spot.is-align-center, .holdings-ladder-be-wrap.is-align-center { transform: translateX(-50%); text-align: center; }
 .holdings-ladder-spot::before { width: 10px; height: 10px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,0.35); margin-top: 2px; height: 10px; }
 .holdings-ladder-spot span { color: var(--accent); font-weight: 800; }
 .holdings-ladder-pin.is-label-stack-1 span, .holdings-ladder-spot.is-label-stack-1 span, .holdings-ladder-be-wrap.is-label-stack-1 .holdings-ladder-be-label { margin-top: 11px; }
@@ -9257,15 +9260,6 @@ function hldStockBasisPerShare(group) {
   return null;
 }
 
-/** Group netCost is total $ for matched legs when large; otherwise per-share net from allocCost. */
-function hldLeapsNetDebitPerShare(group) {
-  var net = hmNum(group.netCost);
-  var q = hldGroupOptQty(group);
-  if (net == null || q == null) return null;
-  if (Math.abs(net) >= 100) return net / (q * 100);
-  return net;
-}
-
 function hldCspCreditPerShare(group) {
   var prem = hldShortPremiumPerShare(group, 'put');
   if (prem != null) return prem;
@@ -9274,6 +9268,75 @@ function hldCspCreditPerShare(group) {
   if (net == null) return null;
   if (Math.abs(net) < 100) return Math.abs(net);
   return Math.abs(net) / (q * 100);
+}
+
+function hldValidSpot(n) {
+  var x = hmNum(n);
+  return x != null && x > 0;
+}
+
+function hldLongCallStrike(group) {
+  var k = hmNum(group && group.callStrike);
+  if (k != null) return k;
+  for (var leg of (group && group.legs) || []) {
+    var p = leg.position || {};
+    if (p.type === 'option' && p.option && p.option.right === 'call' && hldUnitsOf(p, leg.units) > 0) {
+      var s = hmNum(p.option.strike);
+      if (s != null) return s;
+    }
+  }
+  return null;
+}
+
+/**
+ * Signed premium net per share from option legs (debit +, credit −).
+ * @returns {{ perShare: number, contracts: number }|null}
+ */
+function hldSignedOptNetPerShare(group) {
+  var net = 0;
+  var hasAny = false;
+  var missingCost = false;
+  var contracts = null;
+  for (var leg of (group && group.legs) || []) {
+    var p = leg.position || {};
+    if (p.type !== 'option') continue;
+    var c = hmNum(p.avgCost);
+    var u = hldUnitsOf(p, leg.units);
+    if (u == null || u === 0) continue;
+    if (c == null) {
+      missingCost = true;
+      continue;
+    }
+    contracts = Math.abs(u);
+    hasAny = true;
+    if (u > 0) net += Math.abs(c);
+    else net -= Math.abs(c);
+  }
+  if (!hasAny || missingCost || contracts == null) return null;
+  return { perShare: net, contracts };
+}
+
+/** Plain-English net basis line for card header (per share). */
+function hldFormatGroupNetBasisLine(group) {
+  var signed = hldSignedOptNetPerShare(group);
+  if (signed != null) {
+    var n = signed.perShare;
+    var tag = n >= 0 ? 'debit' : 'credit';
+    var abs = Math.abs(n);
+    var disp = Number.isInteger(abs) ? String(abs) : abs.toFixed(2);
+    return `$${disp}/sh net ${tag}`;
+  }
+  var nc = hmNum(group && group.netCost);
+  if (nc == null) return '—';
+  return `$${Number(nc).toFixed(2)} net basis (legacy)`;
+}
+
+function hldLadderLabelAlignClass(pct) {
+  var p = hmNum(pct);
+  if (p == null) return 'is-align-center';
+  if (p < 12) return 'is-align-left';
+  if (p > 88) return 'is-align-right';
+  return 'is-align-center';
 }
 
 /**
@@ -9371,10 +9434,10 @@ function hldEstimateLadderBreakeven(group) {
   var strat = group.strategy;
 
   if (strat === 'SL' || strat === 'MSL') {
-    var k = hmNum(group.callStrike);
-    var debit = hldLeapsNetDebitPerShare(group);
-    if (k == null || debit == null) return null;
-    return k + Math.max(debit, 0);
+    var k = hldLongCallStrike(group);
+    var signed = hldSignedOptNetPerShare(group);
+    if (k == null || signed == null) return null;
+    return k + signed.perShare;
   }
   if (strat === 'CC') {
     var basis = hldStockBasisPerShare(group);
@@ -9410,7 +9473,7 @@ function hldEstimateLadderBreakeven(group) {
 
 function hldLadderBeLineLabel(strike) {
   var px = hldFmtMoneyStrike(strike);
-  return `Breakeven ${px}`;
+  return `BE ${px}`;
 }
 
 function hldLadderMarkerTooltip(marker) {
@@ -9473,9 +9536,13 @@ function hldBuildLadderLayout(group, spot) {
     var lineLabel = m.label;
     if (m.kind === 'breakeven') lineLabel = hldLadderBeLineLabel(m.strike);
     else if (m.kind === 'spot') lineLabel = hldFmtMoneyStrike(m.strike);
-    return { ...m, tooltip, lineLabel };
+    var pct = hldLadderPct(m.strike, dom.min, dom.max);
+    return { ...m, tooltip, lineLabel, alignClass: hldLadderLabelAlignClass(pct) };
   });
   var markers = hldResolveLadderOverlaps(raw, dom.min, dom.max);
+  markers.forEach((m) => {
+    if (m.alignClass == null) m.alignClass = hldLadderLabelAlignClass(m.pct);
+  });
   return { domain: dom, markers, legend: hldLadderLegend(raw) };
 }
 
@@ -9497,8 +9564,7 @@ function hldCollectLadderPoints(group, spot, breakeven) {
       });
     }
   }
-  var s = hmNum(spot);
-  if (s != null) markers.push({ kind: 'spot', strike: s, label: hldFmtMoneyStrike(s) });
+  if (hldValidSpot(spot)) markers.push({ kind: 'spot', strike: Number(spot), label: hldFmtMoneyStrike(spot) });
   var be = hmNum(breakeven);
   if (be != null) {
     markers.push({
@@ -10028,6 +10094,15 @@ function hmWhatToDoNow(group, ctx) {
  */
 /* HOLDING_MANAGE_SYNC_END */
 /* HOLDING_HEALTH_SYNC_START — generated by scripts/sync-holding-health-front.mjs; edit holding-health.mjs then re-run */
+function hhValidSpot(n) {
+  const x = hmNum(n);
+  return x != null && x > 0;
+}
+
+function hhNormalizeSpot(n) {
+  return hhValidSpot(n) ? hmNum(n) : null;
+}
+
 function hhFmtPrice(n) {
   const x = hmNum(n);
   if (x == null) return null;
@@ -10041,8 +10116,22 @@ function hhFmtStrike(k) {
 }
 
 /**
+ * Resolve ticker for a group (manual overrides may omit group.symbol).
+ * @param {object} [group]
+ * @param {string} [fallback]
+ */
+function hhGroupSymbol(group, fallback) {
+  if (group && group.symbol) return String(group.symbol).toUpperCase();
+  for (const leg of (group && group.legs) || []) {
+    const p = leg.position || leg;
+    if (p && p.symbol) return String(p.symbol).toUpperCase();
+  }
+  return String(fallback || '').toUpperCase();
+}
+
+/**
  * @param {string} symbol
- * @param {{ cardRow?: object, holdings?: object[], holdingsRefreshedAt?: number|null }} opts
+ * @param {{ cardRow?: object, holdings?: object[], holdingsRefreshedAt?: number|null, underlyingBySymbol?: Record<string, number> }} opts
  */
 function hhResolveQuote(symbol, opts) {
   const sym = String(symbol || '').toUpperCase();
@@ -10052,7 +10141,7 @@ function hhResolveQuote(symbol, opts) {
   let asOfMs = null;
   let source = null;
 
-  if (card && card.price != null && isFinite(Number(card.price)) && !card.loading) {
+  if (card && hhValidSpot(card.price) && !card.loading) {
     price = Number(card.price);
     if (card.changePct != null && isFinite(Number(card.changePct))) changePct = Number(card.changePct);
     if (card.priceAsOf != null && isFinite(Number(card.priceAsOf))) asOfMs = Number(card.priceAsOf);
@@ -10060,17 +10149,25 @@ function hhResolveQuote(symbol, opts) {
     source = 'dashboard';
   }
 
+  const cache = opts && opts.underlyingBySymbol;
+  if (price == null && cache && hhValidSpot(cache[sym])) {
+    price = Number(cache[sym]);
+    source = 'holdings-cache';
+  }
+
   if (price == null && opts && opts.holdings) {
     for (const h of opts.holdings) {
       if (String(h.symbol || '').toUpperCase() !== sym) continue;
-      if (h.type === 'stock' && hmNum(h.price) != null) {
-        price = hmNum(h.price);
+      if (h.type === 'stock' && hhValidSpot(h.price)) {
+        price = Number(h.price);
         if (opts.holdingsRefreshedAt != null) asOfMs = Number(opts.holdingsRefreshedAt);
         source = 'broker';
         break;
       }
     }
   }
+
+  price = hhNormalizeSpot(price);
 
   return { symbol: sym, price, changePct, asOfMs, source };
 }
@@ -10541,7 +10638,7 @@ function hhScoreHealth(group, ctx) {
   /** @type {Array<{ w: number, text: string }>} */
   const bucket = [];
 
-  const spot = hmNum(ctx && ctx.underlyingPrice);
+  const spot = hhNormalizeSpot(ctx && ctx.underlyingPrice);
   const needsSpot = stratRules.usesPutCushion?.value || stratRules.usesCallDistance?.value
     || strat === 'Collar' || stratRules.lauraBreakeven;
   if (needsSpot && spot == null) {
@@ -11033,6 +11130,54 @@ function hsSectionAlwaysVisible(sectionKey) {
 var _holdingsMrByTicker = Object.create(null);
 var _holdingsMrFetchGen = 0;
 var _holdingsMrRefreshPending = false;
+var _holdingsSpotBySymbol = Object.create(null);
+var _holdingsSpotFetchGen = 0;
+var _holdingsSpotRefreshPending = false;
+
+function holdingsUniqueUnderlyingSymbols() {
+  var set = {};
+  (_brokerageHoldings || []).forEach(function(h) {
+    if (h && h.symbol) set[String(h.symbol).toUpperCase()] = true;
+  });
+  return Object.keys(set);
+}
+
+function ensureHoldingsUnderlyingQuotes() {
+  if (!_authToken || !_brokerageHoldings || !_brokerageHoldings.length) return Promise.resolve(false);
+  var syms = holdingsUniqueUnderlyingSymbols().filter(function(s) {
+    var card = cardData[s];
+    if (card && hhValidSpot(card.price) && !card.loading) return false;
+    if (hhValidSpot(_holdingsSpotBySymbol[s])) return false;
+    return true;
+  });
+  if (!syms.length) return Promise.resolve(false);
+  var gen = ++_holdingsSpotFetchGen;
+  var pending = syms.slice(0, 12).map(function(sym) {
+    return fetchPriceData(sym, '4h').then(function(pd) {
+      if (!pd || !hhValidSpot(pd.price)) return null;
+      return { sym: sym, price: Number(pd.price) };
+    }).catch(function() { return null; });
+  });
+  return Promise.all(pending).then(function(rows) {
+    if (gen !== _holdingsSpotFetchGen) return false;
+    var changed = false;
+    rows.forEach(function(row) {
+      if (!row) return;
+      if (_holdingsSpotBySymbol[row.sym] !== row.price) changed = true;
+      _holdingsSpotBySymbol[row.sym] = row.price;
+    });
+    return changed;
+  });
+}
+
+function scheduleHoldingsSpotRefresh() {
+  if (_holdingsSpotRefreshPending || !_authToken) return;
+  _holdingsSpotRefreshPending = true;
+  ensureHoldingsUnderlyingQuotes().then(function(changed) {
+    _holdingsSpotRefreshPending = false;
+    if (changed && _brokerageHoldings && _brokerageHoldings.length) renderHoldingsTable();
+  });
+}
 
 function holdingsMrResolvedForSymbol(sym) {
   var s = hmMrNormTicker(sym);
@@ -11169,12 +11314,15 @@ function setHoldingsProblemsOnly(on) {
   try { localStorage.setItem(HOLDINGS_PROBLEMS_ONLY_KEY, _holdingsProblemsOnly ? '1' : '0'); } catch (e) {}
   renderHoldingsTable();
 }
-function holdingUnderlyingQuoteForSymbol(sym) {
-  var s = String(sym || '').toUpperCase();
+function holdingUnderlyingQuoteForSymbol(sym, group) {
+  var s = typeof hhGroupSymbol === 'function'
+    ? hhGroupSymbol(group, sym)
+    : String(sym || '').toUpperCase();
   return hhResolveQuote(s, {
     cardRow: cardData[s],
     holdings: _brokerageHoldings || [],
     holdingsRefreshedAt: _brokerageHoldingsRefreshedAt,
+    underlyingBySymbol: _holdingsSpotBySymbol,
   });
 }
 function formatHoldingsQuoteAsOfLabel(asOfMs) {
@@ -11183,8 +11331,8 @@ function formatHoldingsQuoteAsOfLabel(asOfMs) {
     return 'as of ' + new Date(Number(asOfMs)).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   } catch (e) { return ''; }
 }
-function renderHoldingsSymbolSpotHtml(sym) {
-  var q = holdingUnderlyingQuoteForSymbol(sym);
+function renderHoldingsSymbolSpotHtml(sym, group) {
+  var q = holdingUnderlyingQuoteForSymbol(sym, group);
   if (q.price == null) {
     return '<span class="holdings-symbol-spot is-missing" title="Price unavailable">—</span>';
   }
@@ -11202,8 +11350,10 @@ function renderHoldingsSymbolSpotHtml(sym) {
   return html;
 }
 function holdingHealthCtxForGroup(group) {
-  var sym = String((group && group.symbol) || '').toUpperCase();
-  var q = holdingUnderlyingQuoteForSymbol(sym);
+  var sym = typeof hhGroupSymbol === 'function'
+    ? hhGroupSymbol(group, group && group.symbol)
+    : String((group && group.symbol) || '').toUpperCase();
+  var q = holdingUnderlyingQuoteForSymbol(sym, group);
   var mrRes = holdingsMrResolvedForSymbol(sym);
   var mr = mrRes.value;
   if (mr == null) {
@@ -11557,8 +11707,10 @@ async function manageHoldingGroup(payloadId) {
   renderHoldingManageModal(snap);
 }
 function renderHoldingsStrikeLadderHtml(group) {
-  var sym = String((group && group.symbol) || '').toUpperCase();
-  var q = holdingUnderlyingQuoteForSymbol(sym);
+  var sym = typeof hhGroupSymbol === 'function'
+    ? hhGroupSymbol(group, group && group.symbol)
+    : String((group && group.symbol) || '').toUpperCase();
+  var q = holdingUnderlyingQuoteForSymbol(sym, group);
   var spot = q && q.price != null ? Number(q.price) : null;
   var layout = hldBuildLadderLayout(group, spot);
   if (!layout || !(layout.markers || []).length) return '';
@@ -11569,18 +11721,19 @@ function renderHoldingsStrikeLadderHtml(group) {
     var pct = m.pct != null ? m.pct : hldLadderPct(m.strike, layout.domain.min, layout.domain.max);
     var tip = holdingEsc(m.tooltip || '');
     var stack = stackCls(m.labelStack || 0);
+    var align = m.alignClass || hldLadderLabelAlignClass(pct);
     if (m.kind === 'breakeven') {
-      html += '<div class="holdings-ladder-be-wrap' + stack + '" style="left:' + pct + '%" title="' + tip + '">';
+      html += '<div class="holdings-ladder-be-wrap ' + align + stack + '" style="left:' + pct + '%" title="' + tip + '">';
       html += '<div class="holdings-ladder-be-line"></div>';
       html += '<span class="holdings-ladder-be-label">' + holdingEsc(m.lineLabel || m.label || '') + '</span></div>';
       return;
     }
     if (m.kind === 'spot') {
-      html += '<div class="holdings-ladder-spot' + stack + '" style="left:' + pct + '%" title="' + tip + '">';
+      html += '<div class="holdings-ladder-spot ' + align + stack + '" style="left:' + pct + '%" title="' + tip + '">';
       html += '<span>' + holdingEsc(m.lineLabel || m.label || '') + '</span></div>';
       return;
     }
-    var cls = 'holdings-ladder-pin is-' + String(m.kind).replace(/_/g, '-') + stack;
+    var cls = 'holdings-ladder-pin is-' + String(m.kind).replace(/_/g, '-') + ' ' + align + stack;
     html += '<div class="' + cls + '" style="left:' + pct + '%" title="' + tip + '">';
     html += '<span>' + holdingEsc(m.lineLabel || m.label || '') + '</span></div>';
   });
@@ -11620,7 +11773,7 @@ function renderHoldingsGroupCard(g, health) {
   var rollPayloadId = canPlanRoll ? stashMslRollPayload(g) : null;
   var alertKey = haGroupKey(g);
   _holdingAlertGroupsByKey[alertKey] = g;
-  var net = g.netCost != null ? ('$' + Number(g.netCost).toFixed(2) + ' net basis (allocated)') : '—';
+  var net = hldFormatGroupNetBasisLine(g);
   var badge = g.strategy === 'Collar' ? 'Collar' : g.strategy;
   var dissolveKey = g.autoGroupKey || holdingsAutoGroupKey(g);
   var ung = 'dissolveHoldingGroup(\'' + holdingEsc(g.manual ? '' : dissolveKey) + '\',' + (g.manual ? '\'' + holdingEsc(g.id || g.autoGroupKey) + '\'' : 'null') + ')';
@@ -11631,7 +11784,7 @@ function renderHoldingsGroupCard(g, health) {
       (g.manual ? '<span class="holdings-manual-badge">Manual</span>' : '') +
       (g.manual && hgManualGroupUnevenQtyNote(g) ? '<span class="holdings-uneven-qty-note">' + hgManualGroupUnevenQtyNote(g) + '</span>' : '') +
       '<strong>' + g.symbol + '</strong>' +
-      renderHoldingsSymbolSpotHtml(g.symbol) +
+      renderHoldingsSymbolSpotHtml(g.symbol, g) +
       '<span class="holdings-group-meta">' + (g.expiry || '') + ' · ' + net + '</span>' +
       renderHoldingsAlertBadgeHtml(g) +
       (payloadId ? '<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11px;margin-left:auto" onclick="manageHoldingGroup(\'' + payloadId + '\')">Manage</button>' : '') +
@@ -11759,6 +11912,7 @@ function renderHoldingsTable() {
   renderHoldingsTrackedMslShell();
   updateHoldingsPlanRollManualBtn();
   scheduleHoldingsMrRefresh();
+  scheduleHoldingsSpotRefresh();
 }
 
 var _holdingAlertModalPlan = null;

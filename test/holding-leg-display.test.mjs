@@ -4,23 +4,27 @@ import {
   buildStrikeLadderLayout,
   collectStrikeLadderPoints,
   estimateLadderBreakeven,
+  formatGroupNetBasisLine,
   holdingLegRoleLabel,
   ladderBreakevenLineLabel,
   ladderLegendForMarkers,
   legExpiryExtra,
   resolveLadderLabelOverlaps,
+  signedOptionNetPerShare,
   sortGroupLegsForDisplay,
   strikeLadderPct,
   strikeLadderPadding,
 } from '../holding-leg-display.mjs';
 
-function optLeg(strike, right, units) {
+function optLeg(strike, right, units, avgCost) {
+  const pos = {
+    type: 'option',
+    option: { strike, right, expiry: '2028-12-15' },
+    units,
+  };
+  if (avgCost != null) pos.avgCost = avgCost;
   return {
-    position: {
-      type: 'option',
-      option: { strike, right, expiry: '2028-12-15' },
-      units,
-    },
+    position: pos,
     units,
     qty: Math.abs(units),
   };
@@ -91,15 +95,75 @@ test('collectStrikeLadderPoints includes spot and breakeven', () => {
   assert.equal(markers.filter((m) => m.kind === 'spot')[0].strike, 132.26);
 });
 
-test('estimateLadderBreakeven MSL from net basis', () => {
+test('signedOptionNetPerShare debits long legs and credits shorts', () => {
   const group = {
     strategy: 'MSL',
-    callStrike: 90,
-    netCost: 2500,
-    legs: [optLeg(90, 'call', 1)],
+    legs: [
+      optLeg(100, 'call', 1, 62),
+      optLeg(120, 'put', 1, 0.85),
+      optLeg(150, 'put', -1, 61.5),
+    ],
   };
-  const be = estimateLadderBreakeven(group);
-  assert.equal(be, 90 + 25);
+  const signed = signedOptionNetPerShare(group);
+  assert.equal(signed.perShare, 62 + 0.85 - 61.5);
+  assert.equal(formatGroupNetBasisLine(group), '$1.35/sh net debit');
+  assert.equal(estimateLadderBreakeven(group), 100 + signed.perShare);
+});
+
+test('collectStrikeLadderPoints omits invalid spot', () => {
+  const group = { strategy: 'CSP', strike: 115, legs: [optLeg(115, 'put', -1, 2)] };
+  const withZero = collectStrikeLadderPoints(group, 0, 113);
+  assert.ok(!withZero.markers.some((m) => m.kind === 'spot'));
+  const withReal = collectStrikeLadderPoints(group, 204.26, 113);
+  assert.ok(withReal.markers.some((m) => m.kind === 'spot' && m.strike === 204.26));
+});
+
+/** Example-shaped fixtures (premiums illustrative; formula is call + signed net / sh). */
+test('MSL breakeven SPCX-shaped fixture', () => {
+  const spcx = {
+    strategy: 'MSL',
+    symbol: 'SPCX',
+    callStrike: 100,
+    legs: [
+      optLeg(100, 'call', 1, 62),
+      optLeg(120, 'put', 1, 0.85),
+      optLeg(150, 'put', -1, 61.5),
+    ],
+  };
+  const be = estimateLadderBreakeven(spcx);
+  assert.equal(be, 101.35);
+});
+
+test('MSL breakeven SKHY-shaped fixture', () => {
+  const skhy = {
+    strategy: 'MSL',
+    symbol: 'SKHY',
+    callStrike: 90,
+    legs: [
+      optLeg(90, 'call', 1, 55),
+      optLeg(110, 'put', 1, 0.5),
+      optLeg(160, 'put', -1, 54.33),
+    ],
+  };
+  const be = estimateLadderBreakeven(skhy);
+  assert.equal(be, 90 + (55 + 0.5 - 54.33));
+  assert.ok(be < 120);
+});
+
+test('MSL breakeven PLTR-shaped fixture', () => {
+  const pltr = {
+    strategy: 'MSL',
+    symbol: 'PLTR',
+    callStrike: 140,
+    legs: [
+      optLeg(140, 'call', 1, 58),
+      optLeg(140, 'put', 1, 1.5),
+      optLeg(115, 'put', -1, 58.38),
+    ],
+  };
+  const be = estimateLadderBreakeven(pltr);
+  assert.equal(be, 140 + (58 + 1.5 - 58.38));
+  assert.ok(be > 140 && be < 145);
 });
 
 test('estimateLadderBreakeven CSP strike minus credit per share', () => {
@@ -145,7 +209,7 @@ test('estimateLadderBreakeven CC share basis minus call credit', () => {
 });
 
 test('ladder breakeven label and legend', () => {
-  assert.equal(ladderBreakevenLineLabel(96.44), 'Breakeven $96.44');
+  assert.equal(ladderBreakevenLineLabel(101.35), 'BE $101.35');
   const legend = ladderLegendForMarkers([
     { kind: 'short_put' },
     { kind: 'spot' },
@@ -187,7 +251,7 @@ test('buildStrikeLadderLayout includes breakeven tooltip and label', () => {
   const layout = buildStrikeLadderLayout(group, 204.26);
   const be = layout.markers.find((m) => m.kind === 'breakeven');
   assert.ok(be);
-  assert.equal(be.lineLabel, 'Breakeven $96.44');
+  assert.equal(be.lineLabel, 'BE $96.44');
   assert.match(be.tooltip, /starts losing money/i);
 });
 

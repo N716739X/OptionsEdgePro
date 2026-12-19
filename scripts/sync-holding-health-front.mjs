@@ -13,8 +13,13 @@ const quoteReplacers = [
   [/^export function formatHealthPrice/gm, 'function hhFmtPrice'],
   [/^export function formatHealthStrike/gm, 'function hhFmtStrike'],
   [/^export function resolveUnderlyingQuote/gm, 'function hhResolveQuote'],
+  [/^export function isValidUnderlyingPrice/gm, 'function hhValidSpot'],
+  [/^export function normalizeUnderlyingPrice/gm, 'function hhNormalizeSpot'],
+  [/^export function holdingsGroupUnderlyingSymbol/gm, 'function hhGroupSymbol'],
   [/\bformatHealthPrice\(/g, 'hhFmtPrice('],
   [/\bformatHealthStrike\(/g, 'hhFmtStrike('],
+  [/\bnormalizeUnderlyingPrice\(/g, 'hhNormalizeSpot('],
+  [/\bisValidUnderlyingPrice\(/g, 'hhValidSpot('],
   [/\bnum\(/g, 'hmNum('],
 ];
 for (const [re, to] of quoteReplacers) quoteChunk = quoteChunk.replace(re, () => to);
@@ -31,6 +36,7 @@ const replacers = [
   [/^import[\s\S]*?from '[^']+';?\n/gm, ''],
   [/\bformatHealthPrice\(/g, 'hhFmtPrice('],
   [/\bformatHealthStrike\(/g, 'hhFmtStrike('],
+  [/\bnormalizeUnderlyingPrice\(/g, 'hhNormalizeSpot('],
   [/^function num\(v\)[\s\S]*?^}\n\n/m, ''],
   [/^export function putCushionStrikeForGroup/gm, 'function hhPutStrike'],
   [/^export function bottomSignalOpen/gm, 'function hhBottomSignalOpen'],
