@@ -174,6 +174,13 @@ test('HOLDING_GROUPS sync block has no un-renamed holding-groups exports', () =>
   assert.doesNotMatch(block, /\bfunction num\(/, 'holding-groups: num() must be hmNum in HTML');
 });
 
+test('HOLDING_LEG_DISPLAY sync block has no un-renamed exports', () => {
+  const block = syncBlockBetween('HOLDING_LEG_DISPLAY_SYNC_START', 'HOLDING_LEG_DISPLAY_SYNC_END');
+  const exports = exportedBindingNames('holding-leg-display.mjs');
+  assertNoBareIdentifiers(block, exports, 'holding-leg-display');
+  assert.doesNotMatch(block, /\bfunction num\(/, 'holding-leg-display: num() must be hmNum in HTML');
+});
+
 test('HOLDING_MANAGE sync block has no un-renamed symbols from holding-manage front slice', () => {
   const block = syncBlockBetween('HOLDING_MANAGE_SYNC_START', 'HOLDING_MANAGE_SYNC_END');
   assertNoBareIdentifiers(

@@ -310,8 +310,28 @@ header {
 .holdings-health-mr-stack { flex: 1 1 100%; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .holdings-health-laura-gauge { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 10px; flex: 1 1 100%; }
 .holdings-health-cell { min-width: 140px; }
-.holdings-leg-line { font-size: 11px; padding: 3px 0; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
-.holdings-leg-line:first-of-type { border-top: none; }
+.holdings-strike-ladder { margin: 4px 0 10px; width: 100%; flex: 1 1 100%; min-width: 0; }
+.holdings-ladder-track { position: relative; height: 28px; margin: 0 4px 22px; border-radius: 6px; background: linear-gradient(to right, rgba(255,255,255,0.06), rgba(255,255,255,0.12)); border: 1px solid var(--border2); overflow: visible; }
+.holdings-ladder-pin, .holdings-ladder-spot { position: absolute; top: 0; transform: translateX(-50%); text-align: center; pointer-events: none; max-width: 56px; }
+.holdings-ladder-pin::before, .holdings-ladder-spot::before { content: ''; display: block; width: 3px; height: 14px; margin: 0 auto 2px; border-radius: 2px; }
+.holdings-ladder-pin span, .holdings-ladder-spot span { display: block; font-size: 9px; font-weight: 700; line-height: 1.2; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.holdings-ladder-pin.is-long-call::before { background: #3ecf8e; }
+.holdings-ladder-pin.is-short-put::before { background: #e07088; }
+.holdings-ladder-pin.is-long-put::before { background: #a78bfa; }
+.holdings-ladder-pin.is-short-call::before { background: #f0a060; }
+.holdings-ladder-be { position: absolute; top: -2px; width: 2px; height: 20px; transform: translateX(-50%); background: repeating-linear-gradient(to bottom, var(--yellow) 0, var(--yellow) 3px, transparent 3px, transparent 5px); opacity: 0.85; pointer-events: none; }
+.holdings-ladder-spot::before { width: 10px; height: 10px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,0.35); margin-top: 2px; height: 10px; }
+.holdings-ladder-spot span { color: var(--accent); font-weight: 800; }
+.holdings-leg-row { font-size: 11px; padding: 6px 0; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.holdings-leg-row:first-of-type { border-top: none; }
+.holdings-leg-pill { font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; padding: 2px 6px; border-radius: 999px; flex: 0 0 auto; }
+.holdings-leg-pill-long { background: rgba(62, 207, 142, 0.15); color: var(--green); }
+.holdings-leg-pill-short { background: rgba(224, 112, 136, 0.15); color: var(--red); }
+.holdings-leg-desc { flex: 1 1 140px; min-width: 0; font-weight: 600; line-height: 1.35; }
+.holdings-leg-tail { flex: 0 0 auto; margin-left: auto; display: inline-flex; align-items: center; gap: 8px; min-width: 88px; justify-content: flex-end; }
+.holdings-leg-qty { font-weight: 800; color: var(--text-muted); min-width: 1.5em; text-align: right; }
+.holdings-leg-alert-btn { padding: 2px 8px !important; font-size: 10px !important; white-space: nowrap; }
+.holdings-group-pick-hint { font-size: 11px; color: var(--text-muted); flex: 1 1 100%; margin: 0 0 6px; }
 .holdings-section { margin-bottom: 16px; border: 1px solid var(--border); border-radius: 8px; background: rgba(0,0,0,0.08); }
 .holdings-section > summary { cursor: pointer; padding: 10px 12px; font-size: 12px; font-weight: 800; color: var(--accent); list-style: none; display: flex; align-items: center; gap: 8px; }
 .holdings-section > summary::-webkit-details-marker { display: none; }
@@ -2438,6 +2458,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     <label class="holdings-health-toggle" title="Add Laura course alerts (and bundled safety nets) when holdings load">
       <input type="checkbox" id="holdings-laura-auto-toggle" onchange="setHoldingsLauraAuto(this.checked)">Laura alerts on automatically
     </label>
+    <button type="button" class="btn-cancel" id="holdings-group-pick-btn" style="padding:4px 10px;font-size:11px" onclick="enterHoldingsGroupPickMode()">Group legs</button>
     <span id="holdings-refreshed-at" style="font-size:11px;color:var(--text-muted)"></span>
     <div id="holdings-health-summary" class="holdings-health-summary" hidden></div>
   </div>
@@ -7566,6 +7587,7 @@ function groupHoldingsByStrategyFront(holdings) {
 var HOLDING_GROUPS_LS_KEY = 'oep_holding_group_overrides';
 var _holdingGroupOverrides = { manualGroups: [], dissolvedAutoKeys: [] };
 var _holdingLegSelection = {};
+var _holdingsGroupPickMode = false;
 
 /* HOLDING_GROUPS_SYNC_START — scripts/sync-holding-groups-front.mjs */
 function hgPosSide(units) {
@@ -8388,8 +8410,17 @@ function toggleHoldingsLegSelect(id, checked) {
   updateHoldingsGroupToolbar();
 }
 
+function enterHoldingsGroupPickMode() {
+  _holdingsGroupPickMode = true;
+  renderHoldingsTable();
+  updateHoldingsGroupToolbar();
+}
+function exitHoldingsGroupPickMode() {
+  _holdingsGroupPickMode = false;
+}
 function clearHoldingsLegSelection() {
   _holdingLegSelection = {};
+  exitHoldingsGroupPickMode();
   updateHoldingsGroupToolbar();
   renderHoldingsTable();
 }
@@ -8406,14 +8437,23 @@ function updateHoldingsGroupToolbar() {
   var preview = document.getElementById('holdings-group-preview');
   var keys = Object.keys(_holdingLegSelection);
   if (!bar) return;
-  if (!keys.length) { bar.hidden = true; if (preview) preview.hidden = true; return; }
+  if (!keys.length && !_holdingsGroupPickMode) { bar.hidden = true; if (preview) preview.hidden = true; return; }
   bar.hidden = false;
-  if (label) label.textContent = keys.length + ' leg' + (keys.length === 1 ? '' : 's') + ' selected — review below, then Group';
+  if (label) {
+    if (!keys.length && _holdingsGroupPickMode) {
+      label.textContent = 'Select legs below (checkboxes), then choose a strategy and tap Group';
+    } else if (keys.length) {
+      label.textContent = keys.length + ' leg' + (keys.length === 1 ? '' : 's') + ' selected — review below, then Group';
+    }
+  }
   if (preview) {
-    preview.hidden = false;
-    preview.innerHTML = '<strong>Preview:</strong> ' + keys.map(function(id) {
-      return holdingsLegPreviewLine(holdingsFindRowById(id));
-    }).join(' · ');
+    if (!keys.length) preview.hidden = true;
+    else {
+      preview.hidden = false;
+      preview.innerHTML = '<strong>Preview:</strong> ' + keys.map(function(id) {
+        return holdingsLegPreviewLine(holdingsFindRowById(id));
+      }).join(' · ');
+    }
   }
 }
 
@@ -9162,6 +9202,186 @@ function hmFindLegId(group, pred) {
   }
   return null;
 }
+/* HOLDING_LEG_DISPLAY_SYNC_START — scripts/sync-holding-leg-display-front.mjs */
+function hldFmtMoneyStrike(strike) {
+  var n = hmNum(strike);
+  if (n == null) return '—';
+  return `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
+}
+
+function hldUnitsOf(position, units) {
+  if (units != null) return hmNum(units);
+  return hmNum(position && position.units);
+}
+
+/**
+ * @returns {{ role: string, detail: string, sortKey: number, markerKind: string|null, strike: number|null, right: string|null, long: boolean }}
+ */
+function hldLegRoleLabel(strategy, position, units, group = {}) {
+  if (!position) {
+    return { role: '', detail: '—', sortKey: 99, markerKind: null, strike: null, right: null, long: false };
+  }
+  var strat = strategy || group.strategy || 'Custom';
+
+  if (position.type === 'stock') {
+    return {
+      role: 'Shares',
+      detail: 'Shares',
+      sortKey: 0,
+      markerKind: null,
+      strike: null,
+      right: null,
+      long: true,
+    };
+  }
+
+  var opt = position.option || {};
+  var right = opt.right;
+  var strike = hmNum(opt.strike);
+  var u = hldUnitsOf(position, units);
+  var long = u != null && u > 0;
+  var sideWord = long ? 'Long' : 'Short';
+  var strikeTxt = hldFmtMoneyStrike(strike);
+  var legName = right === 'call' ? 'call' : right === 'put' ? 'put' : 'option';
+
+  var role = '';
+  var markerKind = null;
+  if (right === 'call' && long) {
+    role = 'Upside';
+    markerKind = 'long_call';
+  } else if (right === 'put' && !long) {
+    role = 'Income';
+    markerKind = 'short_put';
+  } else if (right === 'put' && long) {
+    role = 'Protection';
+    markerKind = 'long_put';
+  } else if (right === 'call' && !long) {
+    role = strat === 'Collar' ? 'Cap' : 'Income';
+    markerKind = 'short_call';
+  } else {
+    role = sideWord;
+  }
+
+  var detail = role === sideWord
+    ? `${sideWord} ${strikeTxt} ${legName}`
+    : `${role} · ${sideWord} ${strikeTxt} ${legName}`;
+
+  var sortKey = 50;
+  if (role === 'Upside') sortKey = 10;
+  else if (role === 'Income' && right === 'put') sortKey = 20;
+  else if (role === 'Protection') sortKey = 30;
+  else if (role === 'Cap') sortKey = 35;
+  else if (role === 'Income' && right === 'call') sortKey = 40;
+
+  return { role, detail, sortKey, markerKind, strike, right, long };
+}
+
+function hldLegExpiryExtra(legExpiry, cardExpiry) {
+  if (!legExpiry) return '';
+  if (cardExpiry && legExpiry === cardExpiry) return '';
+  return ` · ${legExpiry}`;
+}
+
+function hldLadderPadding(min, max) {
+  var lo = hmNum(min);
+  var hi = hmNum(max);
+  if (lo == null || hi == null) return { min: 0, max: 1 };
+  var span = hi - lo;
+  var pad = span > 0 ? span * 0.08 : Math.max(Math.abs(lo) * 0.05, 5);
+  return { min: lo - pad, max: hi + pad };
+}
+
+function hldLadderPct(strike, domainMin, domainMax) {
+  var k = hmNum(strike);
+  var lo = hmNum(domainMin);
+  var hi = hmNum(domainMax);
+  if (k == null || lo == null || hi == null) return 50;
+  if (hi <= lo) return 50;
+  var raw = ((k - lo) / (hi - lo)) * 100;
+  return Math.min(100, Math.max(0, raw));
+}
+
+/**
+ * Display-only breakeven for the strike ladder tick (not used by health/Laura).
+ */
+function hldEstimateLadderBreakeven(group) {
+  if (!group) return null;
+  var strat = group.strategy;
+  var optLeg = (group.legs || []).find((l) => l.position && l.position.type === 'option');
+  var contracts = optLeg ? hmNum(optLeg.qty) : null;
+  var mult = contracts != null ? contracts * 100 : null;
+  var net = hmNum(group.netCost);
+  var netPerShare = net != null && mult ? net / mult : null;
+
+  if (strat === 'SL' || strat === 'MSL') {
+    var k = hmNum(group.callStrike);
+    if (k == null || netPerShare == null) return null;
+    return k + Math.max(netPerShare, 0);
+  }
+  if (strat === 'CC' || strat === 'Collar') {
+    var callK = hmNum(group.callStrike);
+    if (callK == null) return null;
+    for (var leg of group.legs || []) {
+      var p = leg.position || {};
+      if (p.type === 'option' && p.option && p.option.right === 'call' && hldUnitsOf(p, leg.units) < 0) {
+        var credit = hmNum(p.avgCost);
+        if (credit == null) return null;
+        return callK + Math.abs(credit);
+      }
+    }
+    return null;
+  }
+  if (strat === 'CSP') {
+    var k = hmNum(group.strike);
+    var leg = (group.legs || [])[0];
+    var credit = leg && leg.position ? hmNum(leg.position.avgCost) : null;
+    if (k == null || credit == null) return null;
+    return k - Math.abs(credit);
+  }
+  return null;
+}
+
+/**
+ * @param {object} group
+ * @param {number|null} spot
+ * @param {number|null} breakeven
+ */
+function hldCollectLadderPoints(group, spot, breakeven) {
+  var markers = [];
+  for (var leg of group.legs || []) {
+    var pos = leg.position || {};
+    var info = hldLegRoleLabel(group.strategy, pos, leg.units, group);
+    if (info.strike != null && info.markerKind) {
+      markers.push({
+        kind: info.markerKind,
+        strike: info.strike,
+        label: hldFmtMoneyStrike(info.strike),
+      });
+    }
+  }
+  var s = hmNum(spot);
+  if (s != null) markers.push({ kind: 'spot', strike: s, label: 'Spot' });
+  var be = hmNum(breakeven);
+  if (be != null) markers.push({ kind: 'breakeven', strike: be, label: 'BE' });
+
+  var strikes = markers.map((m) => m.strike).filter((x) => x != null);
+  if (!strikes.length) return { markers: [], domain: null };
+
+  var min = Math.min(...strikes);
+  var max = Math.max(...strikes);
+  return { markers, domain: hldLadderPadding(min, max) };
+}
+
+function hldSortGroupLegs(strategy, legs) {
+  var strat = strategy || 'Custom';
+  return (legs || []).slice().sort((a, b) => {
+    var pa = hldLegRoleLabel(strat, a.position, a.units, { strategy: strat });
+    var pb = hldLegRoleLabel(strat, b.position, b.units, { strategy: strat });
+    if (pa.sortKey !== pb.sortKey) return pa.sortKey - pb.sortKey;
+    return (pa.strike || 0) - (pb.strike || 0);
+  });
+}
+/* HOLDING_LEG_DISPLAY_SYNC_END */
 /* HOLDING_MANAGE_SYNC_START — generated by scripts/sync-holding-manage-front.mjs; edit holding-manage.mjs then re-run */
 function hmRollNote(strategy, dte) {
   if (dte == null) return 'Expiry date unknown — confirm DTE in your broker.';
@@ -11192,15 +11412,48 @@ async function manageHoldingGroup(payloadId) {
   });
   renderHoldingManageModal(snap);
 }
-function renderHoldingsLegRow(h, showSelect) {
+function renderHoldingsStrikeLadderHtml(group) {
+  var sym = String((group && group.symbol) || '').toUpperCase();
+  var q = holdingUnderlyingQuoteForSymbol(sym);
+  var spot = q && q.price != null ? Number(q.price) : null;
+  var be = hldEstimateLadderBreakeven(group);
+  var pack = hldCollectLadderPoints(group, spot, be);
+  if (!pack.domain || !(pack.markers || []).length) return '';
+  var dom = pack.domain;
+  var html = '<div class="holdings-strike-ladder">';
+  html += '<div class="holdings-ladder-track">';
+  (pack.markers || []).forEach(function(m) {
+    var pct = hldLadderPct(m.strike, dom.min, dom.max);
+    if (m.kind === 'breakeven') {
+      html += '<div class="holdings-ladder-be" style="left:' + pct + '%" title="Breakeven ' + holdingEsc(hldFmtMoneyStrike(m.strike)) + '"></div>';
+      return;
+    }
+    if (m.kind === 'spot') {
+      html += '<div class="holdings-ladder-spot" style="left:' + pct + '%" title="Spot"><span>' + holdingEsc(hldFmtMoneyStrike(m.strike)) + '</span></div>';
+      return;
+    }
+    var cls = 'holdings-ladder-pin is-' + String(m.kind).replace(/_/g, '-');
+    html += '<div class="' + cls + '" style="left:' + pct + '%" title="' + holdingEsc(m.label || '') + '"><span>' + holdingEsc(m.label || '') + '</span></div>';
+  });
+  html += '</div></div>';
+  return html;
+}
+function renderHoldingsLegRow(h, showSelect, ctx) {
+  ctx = ctx || {};
   var sym = h.symbol || '—';
   var id = h.id || '';
   var chk = showSelect && id ? '<input type="checkbox" class="holdings-leg-check"' + (_holdingLegSelection[id] ? ' checked' : '') + ' onchange="toggleHoldingsLegSelect(\'' + holdingEsc(id) + '\', this.checked)">' : '';
-  return '<div class="holdings-leg-line">' + chk +
-    '<span class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</span>' +
-    '<span>' + holdingTypeLabel(h) + holdingLegAlertBell(h) + '</span>' +
-    '<span>×' + h.qty + '</span>' +
-    '<button type="button" class="btn-cancel" style="padding:2px 8px;font-size:10px;margin-left:auto" onclick="openHoldingAlertModal(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\',null)">Add alert</button>' +
+  var pillCls = holdingSideLabel(h) === 'Short' ? 'holdings-leg-pill-short' : 'holdings-leg-pill-long';
+  var roleInfo = hldLegRoleLabel(ctx.strategy, h, h.units, ctx.group || { strategy: ctx.strategy });
+  var expExtra = '';
+  if (h.type === 'option' && h.option && h.option.expiry) {
+    expExtra = hldLegExpiryExtra(h.option.expiry, ctx.cardExpiry);
+  }
+  return '<div class="holdings-leg-row">' + chk +
+    '<span class="holdings-leg-pill ' + pillCls + '">' + holdingSideLabel(h) + '</span>' +
+    '<span class="holdings-leg-desc">' + holdingEsc(roleInfo.detail) + holdingEsc(expExtra) + '</span>' +
+    '<span class="holdings-leg-tail"><span class="holdings-leg-qty">×' + h.qty + '</span>' + holdingLegAlertBell(h) +
+    '<button type="button" class="btn-cancel holdings-leg-alert-btn" onclick="openHoldingAlertModal(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\',null)">Add alert</button></span>' +
   '</div>';
 }
 function renderHoldingsGroupCard(g, health) {
@@ -11231,9 +11484,12 @@ function renderHoldingsGroupCard(g, health) {
       '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="openHoldingAlertModal(null,\'' + holdingEsc(g.symbol) + '\',\'' + holdingEsc(alertKey) + '\')">Add alert (underlying)</button>' +
       renderHoldingsHealthBarHtml(h) +
     '</div>';
-  g.legs.forEach(function(leg) {
-    var row = Object.assign({}, leg.position, { units: leg.units, qty: leg.qty, side: leg.side });
-    html += renderHoldingsLegRow(row, true);
+  html += renderHoldingsStrikeLadderHtml(g);
+  var legCtx = { strategy: g.strategy, cardExpiry: g.expiry || '', group: g };
+  var showLegChecks = !!_holdingsGroupPickMode;
+  hldSortGroupLegs(g.strategy, g.legs).forEach(function(leg) {
+    var row = Object.assign({}, leg.position, { units: leg.units, qty: leg.qty, side: leg.side, id: leg.id || (leg.position && leg.position.id) });
+    html += renderHoldingsLegRow(row, showLegChecks, legCtx);
   });
   html += renderHoldingsAlertsPanelHtml(g);
   return html + '</div>';
@@ -11244,7 +11500,7 @@ function renderHoldingsUngroupedRows(items) {
   var rows = items.map(function(h) {
     var sym = h.symbol || '—';
     var id = h.id || '';
-    var chk = id ? '<input type="checkbox" class="holdings-leg-check"' + (_holdingLegSelection[id] ? ' checked' : '') + ' onchange="toggleHoldingsLegSelect(\'' + holdingEsc(id) + '\', this.checked)">' : '';
+    var chk = _holdingsGroupPickMode && id ? '<input type="checkbox" class="holdings-leg-check"' + (_holdingLegSelection[id] ? ' checked' : '') + ' onchange="toggleHoldingsLegSelect(\'' + holdingEsc(id) + '\', this.checked)">' : '';
     var hh = hhScorePosition(h, holdingHealthCtxForPosition(h));
     var rowAttr = hh.ungraded ? ' data-health-ungraded="1"' : (' data-health-level="' + hh.level + '"');
   return '<tr' + rowAttr + '><td>' + chk + '</td><td>' + sym + holdingLegAlertBell(h) + '</td><td class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</td><td>' + holdingTypeLabel(h) + '</td><td>' + h.qty + '</td><td>' + (h.avgCost != null ? ('$' + Number(h.avgCost).toFixed(2)) : '—') + '</td><td class="holdings-health-cell">' + renderHoldingsHealthBarHtml(hh) + '</td><td><button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="openHoldingAlertModal(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\',null)">Add alert</button></td></tr>';
