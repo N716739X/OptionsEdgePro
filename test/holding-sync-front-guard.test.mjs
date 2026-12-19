@@ -117,6 +117,16 @@ test('HOLDING_HEALTH sync block has no un-renamed holding-health exports', () =>
   assert.doesNotMatch(block, /\bHEALTH_RULES\b/, 'HEALTH_RULES must be HH_RULES in HTML');
 });
 
+test('HOLDING_ALERT_MODAL sync block has no un-renamed holding-alert-modal exports', () => {
+  const block = syncBlockBetween('HOLDING_ALERT_MODAL_SYNC_START', 'HOLDING_ALERT_MODAL_SYNC_END');
+  const exports = exportedBindingNames('holding-alert-modal.mjs');
+  const renameOnSync = new Set(['plainEnglishAlertLine', 'buildHoldingAlertModalPlan']);
+  const allowed = new Set(['haPlainEnglishAlertLine', 'haBuildAlertModalPlan']);
+  const forbidden = exports.filter((n) => !allowed.has(n) && !renameOnSync.has(n));
+  assertNoBareIdentifiers(block, forbidden, 'holding-alert-modal');
+  assertNoBareIdentifiers(block, ['lauraHoldingAlertPresets', 'holdingAlertFingerprint'], 'holding-alert-modal imports');
+});
+
 test('HOLDING_GROUPS sync block has no un-renamed holding-groups exports', () => {
   const block = syncBlockBetween('HOLDING_GROUPS_SYNC_START', 'HOLDING_GROUPS_SYNC_END');
   const exports = exportedBindingNames('holding-groups.mjs');

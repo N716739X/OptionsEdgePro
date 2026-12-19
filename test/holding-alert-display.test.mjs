@@ -96,7 +96,7 @@ test('TSLA MSL example — distances and labels', () => {
   assert.equal(dteLine, '≤ 90 days left: 727 days left');
 
   assert.equal(classifyAlertSourceTag(ALERTS[0], TSLA_MSL), 'Laura rule');
-  assert.equal(classifyAlertSourceTag(ALERTS[1], TSLA_MSL), 'Safety net (app)');
+  assert.equal(classifyAlertSourceTag(ALERTS[1], TSLA_MSL), 'Laura rule');
 
   assert.equal(countActiveAlertsForGroup(TSLA_MSL, ALERTS), 3);
   const panel = buildGroupAlertPanelModel(TSLA_MSL, ALERTS, ctx);

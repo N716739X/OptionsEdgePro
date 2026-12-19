@@ -347,6 +347,24 @@ header {
 .holding-manage-now .hm-watch { font-size: 12px; color: var(--text-muted); margin: 0; line-height: 1.4; }
 .holding-manage-now.act { border-color: var(--red); background: rgba(255, 80, 80, 0.08); }
 .holding-manage-now.watch { border-color: #e6c200; background: rgba(255, 200, 0, 0.06); }
+.holding-alert-modal { width: min(580px, 96vw); max-height: 90vh; overflow: auto; }
+.holding-alert-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: 12px; }
+.holding-alert-head .spot { font-size: 12px; color: var(--text-muted); }
+.holding-alert-section { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: rgba(0,0,0,0.12); }
+.holding-alert-section h4 { margin: 0 0 8px; font-size: 11px; display: flex; align-items: center; gap: 8px; color: var(--accent); text-transform: uppercase; letter-spacing: 0.4px; }
+.holding-alert-badge-laura { font-size: 9px; font-weight: 800; padding: 2px 6px; border-radius: 4px; background: rgba(160, 90, 255, 0.25); color: #d4b3ff; }
+.holding-alert-badge-safety { font-size: 9px; font-weight: 700; padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.08); color: var(--text-muted); }
+.holding-alert-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--border2); font-size: 11px; line-height: 1.45; }
+.holding-alert-row:first-of-type { border-top: none; padding-top: 0; }
+.holding-alert-row.is-on { opacity: 0.75; }
+.holding-alert-row label { flex: 1; cursor: pointer; }
+.holding-alert-row .title { font-weight: 700; color: var(--text); display: block; margin-bottom: 2px; }
+.holding-alert-row .desc { color: var(--text-muted); display: block; }
+.holding-alert-row .on-tag { color: var(--green); font-weight: 700; font-size: 10px; }
+.holding-alert-inputs { display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 6px; }
+.holding-alert-inputs input { width: 100px; font-size: 11px; padding: 4px 6px; }
+.holdings-toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 12000; padding: 10px 16px; border-radius: 8px; background: rgba(40, 20, 60, 0.95); border: 1px solid var(--accent); color: var(--text); font-size: 12px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,0.45); pointer-events: none; opacity: 0; transition: opacity 0.2s; }
+.holdings-toast.show { opacity: 1; }
 .holding-manage-laura-result { font-size: 11px; color: var(--text-muted); margin-top: 8px; line-height: 1.45; }
 .holdings-alert-badge { font-size: 11px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--border2); background: rgba(0, 200, 255, 0.08); color: var(--text); cursor: pointer; }
 .holdings-alert-badge.is-muted { background: transparent; color: var(--text-muted); border-color: var(--border); cursor: pointer; }
@@ -2628,6 +2646,21 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
 </div>
 
 <!-- ═══ BROKERAGE MODAL (SnapTrade) ═══ -->
+<div class="modal-overlay" id="holding-alert-modal">
+  <div class="modal holding-alert-modal">
+    <div class="holding-alert-head">
+      <h3 id="holding-alert-title" style="margin:0;flex:1">Add alerts</h3>
+      <span id="holding-alert-spot" class="spot"></span>
+      <button type="button" class="btn-cancel" onclick="closeHoldingAlertModal()">Cancel</button>
+    </div>
+    <div id="holding-alert-body"></div>
+    <div class="modal-footer" style="margin-top:12px">
+      <button type="button" class="btn-primary" id="holding-alert-save-btn" onclick="saveHoldingAlertModal()">Save</button>
+      <button type="button" class="btn-cancel" onclick="closeHoldingAlertModal()">Cancel</button>
+    </div>
+  </div>
+</div>
+<div id="holdings-toast" class="holdings-toast" aria-live="polite"></div>
 <div class="modal-overlay" id="holding-manage-modal">
   <div class="modal holding-manage-modal">
     <div class="holding-manage-head">
@@ -8433,6 +8466,242 @@ function stashHoldingManagePayload(obj) {
   _holdingManagePayloads[id] = obj;
   return id;
 }
+/* HOLDING_ALERT_MODAL_SYNC_START — scripts/sync-holding-alert-modal-front.mjs */
+function fp(body) {
+  return hmAlertFingerprint(body);
+}
+
+function isActive(existing, body) {
+  const want = fp(body);
+  return (existing || []).some((row) => fp({
+    type: row.type,
+    symbol: row.symbol,
+    positionId: row.positionId,
+    params: row.params,
+  }) === want);
+}
+
+/** @param {object} preset @param {object} [group] @param {number|null} [spot] */
+function haPlainEnglishAlertLine(preset, group, spot) {
+  if (preset && preset.description) return preset.description;
+  const body = preset && preset.body;
+  const sym = (body && body.symbol) || (group && group.symbol) || '';
+  const t = body && body.type;
+  const p = (body && body.params) || {};
+  if (t === 'mr_minus_2') {
+    if (group && group.strategy === 'CSP') {
+      return `When ${sym} 4H MR hits −2 or lower, Laura treats that as a CSP income entry window — consider selling a new put if fundamentals still fit.`;
+    }
+    return `When ${sym} 4H MR hits −2 or lower, Laura opens the roll window (MSL Adjust / roll call down on SL) — review before forcing a trade.`;
+  }
+  if (t === 'mr_plus_2') {
+    return `When ${sym} 4H MR is +2 or higher, Laura flags sell-side extension — covered-call income setup or informational “do not chase” for CC holders.`;
+  }
+  if (t === 'price_above' && p.price != null) {
+    return `When ${sym} trades at or above $${p.price}, Laura would roll the collar forward or revisit your short-call / breakeven plan.`;
+  }
+  if (t === 'option_near_strike_pct') {
+    return `When spot is within ${p.pct}% of your short strike, you are in assignment territory — Laura would buy-to-close or roll, not ignore the leg.`;
+  }
+  if (t === 'option_dte') {
+    return `When this leg has ${p.days} DTE or less, check Laura’s 80–90% buy-to-close rule or the income roll window (14–21 DTE).`;
+  }
+  if (t === 'price_below') {
+    return `When ${sym} falls to $${p.price} or below, review support and whether to defend or exit the stock.`;
+  }
+  if (preset && preset.source) return preset.source;
+  return preset && preset.label ? preset.label : 'Alert';
+}
+
+function shortCallPremium(group) {
+  for (const leg of group.legs || []) {
+    const pos = leg.position || {};
+    if (pos.type === 'option' && pos.option && pos.option.right === 'call' && hmNum(leg.units) < 0) {
+      return Math.abs(hmNum(pos.avgCost) || 0);
+    }
+  }
+  return null;
+}
+
+function pseudoGroupFromPosition(position, symbol) {
+  if (!position) return { strategy: 'Custom', symbol, legs: [] };
+  if (position.type === 'stock') return { strategy: 'Custom', symbol, legs: [{ id: position.id, units: position.units, position }] };
+  return {
+    strategy: 'Custom',
+    symbol,
+    legs: [{ id: position.id, units: position.units, position }],
+  };
+}
+
+function stockOnlyRows(symbol, spot, existing) {
+  const sym = String(symbol || '').toUpperCase();
+  const defPrice = spot != null && spot > 0 ? Math.round(spot * 100) / 100 : 100;
+  const templates = [
+    {
+      key: 'mr_plus_2',
+      label: `${sym} MR ≥ +2 (4H)`,
+      description: `When ${sym} 4H MR reaches +2, Laura flags an extended/sell-side reading — informational for shares you are holding.`,
+      body: { type: 'mr_plus_2', symbol: sym, positionId: null, params: {} },
+      section: 'laura',
+      defaultChecked: true,
+    },
+    {
+      key: 'mr_minus_2',
+      label: `${sym} MR ≤ −2 (4H)`,
+      description: `When ${sym} 4H MR hits −2, Laura treats that as a potential accumulation / buy-the-dip signal for stock positions.`,
+      body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
+      section: 'laura',
+      defaultChecked: true,
+    },
+    {
+      key: 'price_above',
+      label: `Price above $${defPrice}`,
+      description: `When ${sym} trades above your target price, decide whether to trim shares or set a trailing plan.`,
+      body: { type: 'price_above', symbol: sym, positionId: null, params: { price: defPrice } },
+      section: 'safety',
+      defaultChecked: false,
+      inputs: [{ param: 'price', label: 'Price above ($)', type: 'number', value: defPrice }],
+    },
+    {
+      key: 'price_below',
+      label: `Price below $${Math.max(1, Math.round(defPrice * 0.85 * 100) / 100)}`,
+      description: `When ${sym} breaks below your floor, review support / stop — the app does not auto-sell.`,
+      body: { type: 'price_below', symbol: sym, positionId: null, params: { price: Math.max(1, Math.round(defPrice * 0.85 * 100) / 100) } },
+      section: 'safety',
+      defaultChecked: false,
+      inputs: [{ param: 'price', label: 'Price below ($)', type: 'number', value: Math.max(1, Math.round(defPrice * 0.85 * 100) / 100) }],
+    },
+  ];
+  return templates.map((row) => ({
+    ...row,
+    alreadyActive: isActive(existing, row.body),
+    disabled: isActive(existing, row.body),
+  }));
+}
+
+function customSafetyRows(symbol, position, spot, group) {
+  const sym = String(symbol || '').toUpperCase();
+  const pid = position && position.id ? position.id : null;
+  const isShortOpt = position && position.type === 'option' && hmNum(position.units) < 0;
+  const strike = position && position.option ? hmNum(position.option.strike) : null;
+  const rows = [];
+  if (isShortOpt && strike != null) {
+    rows.push({
+      key: 'near_strike',
+      label: 'Short option near strike (%)',
+      description: 'When spot crowds your short strike, assignment risk rises — Laura would close or roll the leg.',
+      body: { type: 'option_near_strike_pct', symbol: sym, positionId: pid, params: { pct: 3 } },
+      section: 'safety',
+      defaultChecked: false,
+      inputs: [{ param: 'pct', label: 'Within % of strike', type: 'number', value: 3 }],
+    });
+  }
+  if (position && position.type === 'option') {
+    rows.push({
+      key: 'dte',
+      label: 'Option DTE reminder',
+      description: 'Fires when days-to-expiry are low so you can roll or buy-to-close before gamma picks up.',
+      body: { type: 'option_dte', symbol: sym, positionId: pid, params: { days: 7 } },
+      section: 'safety',
+      defaultChecked: false,
+      inputs: [{ param: 'days', label: 'DTE ≤', type: 'number', value: 7 }],
+    });
+  }
+  const spotNum = hmNum(spot);
+  const defUp = spotNum != null && spotNum > 0 ? Math.round(spotNum * 1.05 * 100) / 100 : 100;
+  const defDn = spotNum != null && spotNum > 0 ? Math.round(spotNum * 0.92 * 100) / 100 : 50;
+  const ccBe = group && group.strategy === 'CC' && hmNum(group.callStrike) != null
+    ? hmNum(group.callStrike) + (shortCallPremium(group) || 0)
+    : null;
+  rows.push({
+    key: 'px_above',
+    label: ccBe != null ? `Price above breakeven (~$${ccBe.toFixed(2)})` : `Price above $${defUp}`,
+    description: ccBe != null
+      ? 'When spot is at/above your covered-call breakeven, Laura decides whether to roll the call vs risk assignment.'
+      : `When ${sym} rallies above your custom level, use it as a trim or roll reminder.`,
+    body: { type: 'price_above', symbol: sym, positionId: null, params: { price: ccBe != null ? ccBe : defUp } },
+    section: 'safety',
+    defaultChecked: false,
+    inputs: [{ param: 'price', label: 'Price above ($)', type: 'number', value: ccBe != null ? ccBe : defUp }],
+  });
+  rows.push({
+    key: 'px_below',
+    label: `Price below $${defDn}`,
+    description: `When ${sym} sells off below your line, reassess thesis or hedges — app notifies only.`,
+    body: { type: 'price_below', symbol: sym, positionId: null, params: { price: defDn } },
+    section: 'safety',
+    defaultChecked: false,
+    inputs: [{ param: 'price', label: 'Price below ($)', type: 'number', value: defDn }],
+  });
+  return rows;
+}
+
+/**
+ * @param {{ group?: object, position?: object, symbol: string, spot?: number|null, existingAlerts?: object[] }} ctx
+ */
+function haBuildAlertModalPlan(ctx) {
+  const symbol = String(ctx.symbol || '').toUpperCase();
+  const existing = ctx.existingAlerts || [];
+  const position = ctx.position || null;
+  const spot = hmNum(ctx.spot);
+  const group = ctx.group || null;
+  const isPlainStock = position && position.type === 'stock' && !group;
+
+  if (isPlainStock || (!group && position && position.type === 'stock')) {
+    const rows = stockOnlyRows(symbol, spot, existing);
+    return {
+      symbol,
+      strategy: 'Stock',
+      spot,
+      laura: rows.filter((r) => r.section === 'laura'),
+      safety: rows.filter((r) => r.section === 'safety'),
+    };
+  }
+
+  const g = group || pseudoGroupFromPosition(position, symbol);
+  const presets = hmLauraAlertPresets(g);
+  const laura = [];
+  const safety = [];
+  const seenFp = new Set();
+
+  for (const preset of presets) {
+    const active = isActive(existing, preset.body);
+    const row = {
+      key: fp(preset.body),
+      label: preset.label,
+      description: haPlainEnglishAlertLine(preset, g, spot),
+      body: { ...preset.body },
+      section: preset.kind === 'laura' ? 'laura' : 'safety',
+      defaultChecked: preset.kind === 'laura' && !active,
+      alreadyActive: active,
+      disabled: active,
+    };
+    seenFp.add(row.key);
+    if (row.section === 'laura') laura.push(row);
+    else safety.push(row);
+  }
+
+  for (const row of customSafetyRows(symbol, position, spot, g)) {
+    const body = row.body;
+    const k = fp(body);
+    if (seenFp.has(k)) continue;
+    seenFp.add(k);
+    safety.push({
+      ...row,
+      alreadyActive: isActive(existing, body),
+      disabled: isActive(existing, body),
+    });
+  }
+
+  return {
+    symbol,
+    strategy: g.strategy || 'Custom',
+    spot,
+    laura,
+    safety,
+  };
+}
+/* HOLDING_ALERT_MODAL_SYNC_END */
 /* HOLDING_ALERT_DISPLAY_SYNC_START — generated by scripts/sync-holding-alert-display-front.mjs */
 const HOLDING_ALERT_CHECK_SCHEDULE =
   'Alerts are checked every 15 minutes, 8:30 AM–3:00 PM CT on weekdays.';
@@ -8963,14 +9232,16 @@ function hmLauraAlertPresets(group) {
       label: `${sym} MR ≤ −2 (4H)`,
       kind: 'laura',
       source: 'ONBOARDING.md §MSL Adjust — roll only at −2 MR or buy divergence',
+      description: `When ${sym} 4H MR hits −2, Laura opens the MSL roll window — use MSL Adjust instead of ad-hoc rolls.`,
       body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
     });
     const spLeg = hmShortPutLegId(group);
     if (spLeg) {
       presets.push({
-        label: `Short put within 10% of strike`,
-        kind: 'safety',
-        source: 'App safety net — assignment risk near short put',
+        label: `Short put within 10% of strike (credit decay)`,
+        kind: 'laura',
+        source: 'Laura tracks when the short put has decayed ~80–90% — spot near strike is your BTC/roll nudge',
+        description: 'When spot closes within 10% of the short put, Laura treats it like the 10–20% of original credit zone — buy-to-close or roll the put, not hold blindly.',
         body: { type: 'option_near_strike_pct', symbol: sym, positionId: spLeg, params: { pct: 10 } },
       });
     }
@@ -8991,23 +9262,33 @@ function hmLauraAlertPresets(group) {
       label: `${sym} MR ≤ −2 (4H)`,
       kind: 'laura',
       source: 'ONBOARDING.md §Entry triggers — CSP income entry at MR ≤ −2',
+      description: `When ${sym} 4H MR is −2 or lower, Laura flags the income entry zone for a new cash-secured put.`,
       body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
     });
     const spLeg = hmShortPutLegId(group);
     if (spLeg) {
       presets.push({
+        label: `Laura: 80–90% profit → buy to close`,
+        kind: 'laura',
+        source: 'ONBOARDING.md §CSP — pin GTC buy-to-close when 10–20% of credit remains',
+        description: 'At ~14–21 DTE or when premium is mostly gone, Laura buys back the short put to keep 80–90% of the credit.',
+        body: { type: 'option_dte', symbol: sym, positionId: spLeg, params: { days: 21 } },
+      });
+      presets.push({
         label: `Short put within 10% of strike`,
         kind: 'safety',
         source: 'App safety net — assignment risk near short put',
+        description: 'When spot crowds your short put strike, assignment risk is elevated — Laura would close or roll.',
         body: { type: 'option_near_strike_pct', symbol: sym, positionId: spLeg, params: { pct: 10 } },
       });
     }
     const optLeg = hmAnyOptionLegId(group);
-    if (optLeg) {
+    if (optLeg && !spLeg) {
       presets.push({
         label: `Income leg ≤ 21 DTE`,
         kind: 'safety',
         source: 'App income roll/close window (14–21 DTE); ONBOARDING.md §CSP buy-back 80–90%',
+        description: 'Reminder as DTE shrinks — check 80–90% buy-to-close or roll the put.',
         body: { type: 'option_dte', symbol: sym, positionId: optLeg, params: { days: 21 } },
       });
     }
@@ -9019,23 +9300,52 @@ function hmLauraAlertPresets(group) {
       label: `${sym} MR ≥ +2 (4H)`,
       kind: 'laura',
       source: 'ONBOARDING.md §Entry triggers — covered call entry at MR ≥ +2',
+      description: `When ${sym} 4H MR is +2 or above, Laura flags sell-side extension — informational for existing CC, entry signal for new calls.`,
       body: { type: 'mr_plus_2', symbol: sym, positionId: null, params: {} },
     });
     const scLeg = hmShortCallLegId(group);
+    const callK = hmNum(group.callStrike);
+    let shortPrem = null;
+    for (const leg of group.legs || []) {
+      const pos = leg.position || {};
+      if (pos.type === 'option' && pos.option && pos.option.right === 'call' && hmNum(leg.units) < 0) {
+        shortPrem = Math.abs(hmNum(pos.avgCost) || 0);
+        break;
+      }
+    }
+    if (callK != null && shortPrem != null) {
+      const be = Math.round((callK + shortPrem) * 100) / 100;
+      presets.push({
+        label: `Price at/above CC breakeven $${be}`,
+        kind: 'laura',
+        source: 'Laura CC roll rule — spot through breakeven (strike + premium)',
+        description: `When ${sym} trades at or above ~$${be} (strike + credit), Laura expects a roll decision so shares are not called away blindly.`,
+        body: { type: 'price_above', symbol: sym, positionId: null, params: { price: be } },
+      });
+    }
     if (scLeg) {
+      presets.push({
+        label: `Laura: 80–90% profit → buy to close`,
+        kind: 'laura',
+        source: 'ONBOARDING.md §CC — GTC buy-to-close when 10–20% of premium remains',
+        description: 'Laura buys back the short call when 80–90% of the premium is captured — this DTE reminder prompts that review.',
+        body: { type: 'option_dte', symbol: sym, positionId: scLeg, params: { days: 21 } },
+      });
       presets.push({
         label: `Short call within 8% of strike`,
         kind: 'safety',
         source: 'App safety net — assignment risk near short call',
+        description: 'When spot is within 8% of the short call strike, assignment is likely — Laura would roll or close.',
         body: { type: 'option_near_strike_pct', symbol: sym, positionId: scLeg, params: { pct: 8 } },
       });
     }
     const optLeg = hmAnyOptionLegId(group);
-    if (optLeg) {
+    if (optLeg && !scLeg) {
       presets.push({
         label: `Short call ≤ 21 DTE`,
         kind: 'safety',
         source: 'App income roll/close window; ONBOARDING.md §CC buy-back 80–90%',
+        description: 'Income window reminder — check buy-to-close at 80–90% profit or roll.',
         body: { type: 'option_dte', symbol: sym, positionId: optLeg, params: { days: 21 } },
       });
     }
@@ -9049,6 +9359,7 @@ function hmLauraAlertPresets(group) {
         label: `Price at/above cap ${hmStrikeMoney(cap)}`,
         kind: 'laura',
         source: 'marketwatch-dev.html collarStatus — price through cap → roll collar forward',
+        description: `When ${sym} trades through the collar cap (${hmStrikeMoney(cap)}), Laura rolls the collar forward rather than capping gains.`,
         body: { type: 'price_above', symbol: sym, positionId: null, params: { price: cap } },
       });
     }
@@ -9078,6 +9389,7 @@ function hmLauraAlertPresets(group) {
       label: `${sym} MR ≤ −2 (4H) — bottom signal`,
       kind: 'laura',
       source: 'ONBOARDING.md §4 — SL roll call down on bottom signal (~30¢ on the dollar); not a Laura DTE exit',
+      description: `When ${sym} 4H MR hits −2, Laura treats it as a bottom signal to roll the long call down (~30¢ on the dollar), not an exit.`,
       body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
     });
     const optLeg = hmAnyOptionLegId(group);
@@ -10890,7 +11202,7 @@ function renderHoldingsLegRow(h, showSelect) {
     '<span class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</span>' +
     '<span>' + holdingTypeLabel(h) + holdingLegAlertBell(h) + '</span>' +
     '<span>×' + h.qty + '</span>' +
-    '<button type="button" class="btn-cancel" style="padding:2px 8px;font-size:10px;margin-left:auto" onclick="promptHoldingAlert(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\')">Add alert</button>' +
+    '<button type="button" class="btn-cancel" style="padding:2px 8px;font-size:10px;margin-left:auto" onclick="openHoldingAlertModal(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\',null)">Add alert</button>' +
   '</div>';
 }
 function renderHoldingsGroupCard(g, health) {
@@ -10915,7 +11227,7 @@ function renderHoldingsGroupCard(g, health) {
       (payloadId ? '<button type="button" class="btn-primary" style="padding:4px 10px;font-size:11px;margin-left:auto" onclick="manageHoldingGroup(\'' + payloadId + '\')">Manage</button>' : '') +
       (g.manual ? '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="resetHoldingsSymbolToAuto(\'' + holdingEsc(g.symbol) + '\',\'' + holdingEsc(g.accountId || '') + '\')">Reset to auto</button>' : '') +
       '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="' + ung + '">Ungroup</button>' +
-      '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="promptHoldingAlert(null,\'' + holdingEsc(g.symbol) + '\')">Add alert (underlying)</button>' +
+      '<button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="openHoldingAlertModal(null,\'' + holdingEsc(g.symbol) + '\',\'' + holdingEsc(alertKey) + '\')">Add alert (underlying)</button>' +
       renderHoldingsHealthBarHtml(h) +
     '</div>';
   g.legs.forEach(function(leg) {
@@ -10934,7 +11246,7 @@ function renderHoldingsUngroupedRows(items) {
     var chk = id ? '<input type="checkbox" class="holdings-leg-check"' + (_holdingLegSelection[id] ? ' checked' : '') + ' onchange="toggleHoldingsLegSelect(\'' + holdingEsc(id) + '\', this.checked)">' : '';
     var hh = hhScorePosition(h, holdingHealthCtxForPosition(h));
     var rowAttr = hh.ungraded ? ' data-health-ungraded="1"' : (' data-health-level="' + hh.level + '"');
-  return '<tr' + rowAttr + '><td>' + chk + '</td><td>' + sym + holdingLegAlertBell(h) + '</td><td class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</td><td>' + holdingTypeLabel(h) + '</td><td>' + h.qty + '</td><td>' + (h.avgCost != null ? ('$' + Number(h.avgCost).toFixed(2)) : '—') + '</td><td class="holdings-health-cell">' + renderHoldingsHealthBarHtml(hh) + '</td><td><button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="promptHoldingAlert(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\')">Add alert</button></td></tr>';
+  return '<tr' + rowAttr + '><td>' + chk + '</td><td>' + sym + holdingLegAlertBell(h) + '</td><td class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</td><td>' + holdingTypeLabel(h) + '</td><td>' + h.qty + '</td><td>' + (h.avgCost != null ? ('$' + Number(h.avgCost).toFixed(2)) : '—') + '</td><td class="holdings-health-cell">' + renderHoldingsHealthBarHtml(hh) + '</td><td><button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="openHoldingAlertModal(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\',null)">Add alert</button></td></tr>';
   }).join('');
   return note + '<table class="holdings-table"><thead><tr><th></th><th>Symbol</th><th>Side</th><th>Type</th><th>Qty</th><th>Avg cost</th><th>Health</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
@@ -11031,46 +11343,178 @@ function renderHoldingsTable() {
   scheduleHoldingsMrRefresh();
 }
 
-function promptHoldingAlert(positionId, symbol) {
-  if (!_authToken || !_brokerageEnabled) return;
-  var choice = window.prompt(
-    'Alert type for ' + symbol + ':\n' +
-    '1 = Price above\n2 = Price below\n3 = MR +2\n4 = MR −2\n5 = Short option near strike (%)\n6 = Option DTE',
-    '1'
-  );
-  if (!choice) return;
-  var body = { symbol: symbol, positionId: positionId };
-  if (choice === '1') {
-    var up = window.prompt('Alert when price is above:', '100');
-    if (!up) return;
-    body.type = 'price_above'; body.params = { price: Number(up) };
-  } else if (choice === '2') {
-    var dn = window.prompt('Alert when price is below:', '50');
-    if (!dn) return;
-    body.type = 'price_below'; body.params = { price: Number(dn) };
-  } else if (choice === '3') { body.type = 'mr_plus_2'; body.params = {}; body.positionId = null; }
-  else if (choice === '4') { body.type = 'mr_minus_2'; body.params = {}; body.positionId = null; }
-  else if (choice === '5') {
-    var pct = window.prompt('Within how many % of strike?', '3');
-    if (!pct) return;
-    body.type = 'option_near_strike_pct'; body.params = { pct: Number(pct) };
-  } else if (choice === '6') {
-    var days = window.prompt('Alert when DTE is at most:', '7');
-    if (!days) return;
-    body.type = 'option_dte'; body.params = { days: Number(days) };
-  } else return;
-  createHoldingAlert(body);
+var _holdingAlertModalPlan = null;
+var _holdingsToastTimer = null;
+
+function showHoldingsToast(message) {
+  var el = document.getElementById('holdings-toast');
+  if (!el) return;
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(_holdingsToastTimer);
+  _holdingsToastTimer = setTimeout(function() { el.classList.remove('show'); }, 3200);
 }
 
-async function createHoldingAlert(body) {
-  try {
-    var r = await fetch(CF_PROXY + 'api/holding-alerts', {
-      method: 'POST', headers: _mrAuthHeaders(), body: JSON.stringify(body),
+function findHoldingGroupForPosition(positionId, symbol) {
+  if (!_brokerageHoldings.length) return null;
+  var merged = applyHoldingGroupOverridesFront(_brokerageHoldings, _holdingGroupOverrides);
+  for (var i = 0; i < merged.groups.length; i++) {
+    var g = merged.groups[i];
+    if (String(g.symbol || '').toUpperCase() !== String(symbol || '').toUpperCase()) continue;
+    if (!positionId) return g;
+    for (var j = 0; j < (g.legs || []).length; j++) {
+      if (g.legs[j].id === positionId) return g;
+    }
+  }
+  return null;
+}
+
+function holdingAlertModalSpot(symbol) {
+  var sym = String(symbol || '').toUpperCase();
+  var spot = null;
+  var d = cardData[sym];
+  if (d && d.price != null) spot = Number(d.price);
+  for (var i = 0; i < _brokerageHoldings.length; i++) {
+    var h = _brokerageHoldings[i];
+    if (String(h.symbol || '').toUpperCase() === sym && h.type === 'stock' && h.price != null) spot = Number(h.price);
+  }
+  return spot != null && isFinite(spot) ? spot : null;
+}
+
+function renderHoldingAlertModalRows(rows, sectionId) {
+  var html = '';
+  rows.forEach(function(row, idx) {
+    var id = sectionId + '-' + idx;
+    var checked = row.alreadyActive ? false : !!row.defaultChecked;
+    var disabled = row.disabled ? ' disabled' : '';
+    var chk = row.alreadyActive
+      ? '<span class="on-tag">✓ on</span>'
+      : '<input type="checkbox" id="' + id + '" data-alert-section="' + sectionId + '" data-alert-idx="' + idx + '"' + (checked ? ' checked' : '') + disabled + '>';
+  html += '<div class="holding-alert-row' + (row.alreadyActive ? ' is-on' : '') + '">' + chk +
+      '<label for="' + id + '"><span class="title">' + row.label + '</span><span class="desc">' + row.description + '</span>';
+    if (row.inputs && row.inputs.length && !row.alreadyActive) {
+      html += '<div class="holding-alert-inputs">';
+      row.inputs.forEach(function(inp, ii) {
+        html += '<label style="font-size:10px;color:var(--text-muted)">' + inp.label +
+          ' <input type="' + (inp.type || 'number') + '" data-alert-section="' + sectionId + '" data-alert-idx="' + idx + '" data-alert-param="' + inp.param + '" value="' + inp.value + '"' + disabled + '></label>';
+      });
+      html += '</div>';
+    }
+    html += '</label></div>';
+  });
+  return html;
+}
+
+function openHoldingAlertModal(positionId, symbol, groupAlertKey) {
+  if (!_authToken || !_brokerageEnabled) return;
+  var sym = String(symbol || '').toUpperCase();
+  var position = positionId ? holdingsFindRowById(positionId) : null;
+  var group = null;
+  if (groupAlertKey && _holdingAlertGroupsByKey[groupAlertKey]) group = _holdingAlertGroupsByKey[groupAlertKey];
+  else group = findHoldingGroupForPosition(positionId, sym);
+  if (positionId && position && position.type === 'option' && !group) {
+    group = findHoldingGroupForPosition(positionId, sym);
+  }
+  var spot = holdingAlertModalSpot(sym);
+  _holdingAlertModalPlan = haBuildAlertModalPlan({
+    symbol: sym,
+    group: group,
+    position: position,
+    spot: spot,
+    existingAlerts: _holdingAlertDefs || [],
+  });
+  var title = document.getElementById('holding-alert-title');
+  var spotEl = document.getElementById('holding-alert-spot');
+  var body = document.getElementById('holding-alert-body');
+  if (title) {
+    title.textContent = sym + ' · ' + (_holdingAlertModalPlan.strategy || 'Alerts');
+  }
+  if (spotEl) {
+    spotEl.textContent = spot != null ? ('Spot $' + spot.toFixed(2)) : 'Spot —';
+  }
+  if (body) {
+    var inner = '';
+    if ((_holdingAlertModalPlan.laura || []).length) {
+      inner += '<div class="holding-alert-section"><h4><span class="holding-alert-badge-laura">Laura</span> Laura\'s alerts for this trade</h4>';
+      inner += renderHoldingAlertModalRows(_holdingAlertModalPlan.laura, 'laura');
+      inner += '</div>';
+    }
+    if ((_holdingAlertModalPlan.safety || []).length) {
+      inner += '<div class="holding-alert-section"><h4><span class="holding-alert-badge-safety">App</span> Safety net (app)</h4>';
+      inner += renderHoldingAlertModalRows(_holdingAlertModalPlan.safety, 'safety');
+      inner += '</div>';
+    }
+    body.innerHTML = inner || '<p style="font-size:12px;color:var(--text-muted)">No alert templates for this selection.</p>';
+  }
+  var modal = document.getElementById('holding-alert-modal');
+  if (modal) modal.classList.add('open');
+}
+
+function closeHoldingAlertModal() {
+  var modal = document.getElementById('holding-alert-modal');
+  if (modal) modal.classList.remove('open');
+  _holdingAlertModalPlan = null;
+}
+
+function collectHoldingAlertModalBodies() {
+  var plan = _holdingAlertModalPlan;
+  if (!plan) return [];
+  var bodies = [];
+  ['laura', 'safety'].forEach(function(section) {
+    var rows = plan[section] || [];
+    rows.forEach(function(row, idx) {
+      if (row.alreadyActive || row.disabled) return;
+      var box = document.querySelector('input[type="checkbox"][data-alert-section="' + section + '"][data-alert-idx="' + idx + '"]');
+      if (!box || !box.checked) return;
+      var body = JSON.parse(JSON.stringify(row.body));
+      if (row.inputs) {
+        row.inputs.forEach(function(inp) {
+          var el = document.querySelector('[data-alert-section="' + section + '"][data-alert-idx="' + idx + '"][data-alert-param="' + inp.param + '"]');
+          if (!el) return;
+          var v = Number(el.value);
+          if (!isFinite(v)) return;
+          body.params = body.params || {};
+          body.params[inp.param] = v;
+        });
+      }
+      bodies.push(body);
     });
-    var d = await r.json();
-    if (!r.ok) throw new Error(d.error || 'Could not save alert');
+  });
+  return bodies;
+}
+
+async function saveHoldingAlertModal() {
+  var bodies = collectHoldingAlertModalBodies();
+  if (!bodies.length) {
+    closeHoldingAlertModal();
+    return;
+  }
+  var btn = document.getElementById('holding-alert-save-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  var ok = 0;
+  try {
+    for (var i = 0; i < bodies.length; i++) {
+      await createHoldingAlert(bodies[i], { silent: true });
+      ok++;
+    }
+    closeHoldingAlertModal();
+    showHoldingsToast(ok + ' alert' + (ok === 1 ? '' : 's') + ' on');
     loadHoldingAlerts(true);
-  } catch (e) { alert(e.message || 'Error'); }
+  } catch (e) {
+    showHoldingsToast(e.message || 'Could not save alerts');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+  }
+}
+
+async function createHoldingAlert(body, opts) {
+  opts = opts || {};
+  var r = await fetch(CF_PROXY + 'api/holding-alerts', {
+    method: 'POST', headers: _mrAuthHeaders(), body: JSON.stringify(body),
+  });
+  var d = await r.json();
+  if (!r.ok) throw new Error(d.error || 'Could not save alert');
+  if (!opts.silent) loadHoldingAlerts(true);
 }
 
 async function loadHoldingAlerts(alsoRenderList) {
