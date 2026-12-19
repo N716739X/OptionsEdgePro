@@ -15110,6 +15110,8 @@ function mslComputeGrade(pd, callChain, putChain, cIdx, sIdx, bIdx, dte) {
   m.total = _ms.total;
   m.grade = _ms.grade;
   m.weighted = _ms.score;
+  m.structScore = _ms.structScore;
+  m.structTotal = _ms.structTotal;
   m.t1Pass = m.c2 === true && m.c8 === true;
   return m;
 }
@@ -15248,7 +15250,8 @@ function synthComputeGrade(pd, callChain, putChain, callIdx, putIdx, dte) {
     callDelta: callDelta, putDelta: putDelta, callOI: callOI, putOI: putOI,
     netCost: netCost, netCostPct: netCostPct, callSpreadPct: callSpreadPct, putSpreadPct: putSpreadPct,
     sameStrike: sameStrike, breakeven: breakeven, beAboveCur: beAboveCur, maxLoss: maxLoss, marginReq: marginReq,
-    ivRank: ivRank, c1: c1, c2: c2, c2Ideal: c2Ideal, c3: c3, c4: c4, c7: c7, cSame: cSame, cLiq: cLiq, score: score, total: _sy.total, grade: _sy.grade };
+    ivRank: ivRank, c1: c1, c2: c2, c2Ideal: c2Ideal, c3: c3, c4: c4, c7: c7, cSame: cSame, cLiq: cLiq, score: score, total: _sy.total, grade: _sy.grade,
+    structScore: _sy.structScore, structTotal: _sy.structTotal };
 }
 // The app's SL pick = ATM same-strike (nearest to price, present in BOTH chains).
 function synthAtmIdx(callChain, putChain, price) {
@@ -18150,6 +18153,9 @@ var SL_MARGIN_HIGH = 8000;
 var MARGIN_RATIO = 1.35;
 var MIN_LOSS_RED_PCT = 15;
 var CLOSE_SCORE_GAP = 1;
+var HIGH_UPFRONT_MULT = 2.5;
+var BIG_LOSS_SAVE_PCT = 25;
+var BIG_MARGIN_SAVE = 3000;
 
 function hmNum(v) {
   const n = Number(v);
@@ -18167,17 +18173,89 @@ function fmtMoney(n, digits = 0) {
   return (x < 0 ? '−$' : '$') + s;
 }
 
+function fmtStrikeShort(k) {
+  const n = hmNum(k);
+  if (n == null) return '—';
+  return Math.abs(n - Math.round(n)) < 0.001 ? String(Math.round(n)) : n.toFixed(2);
+}
+
+/** SL P/L at expiry for 1 contract ($). */
+function expiryPnlSl100(breakeven, spotAtExpiry) {
+  const be = hmNum(breakeven);
+  const s = hmNum(spotAtExpiry);
+  if (be == null || s == null) return null;
+  return (s - be) * 100;
+}
+
+/** MSL P/L at expiry for 1 contract ($). */
+function expiryPnlMsl100(leg, spotAtExpiry) {
+  const s = hmNum(spotAtExpiry);
+  const callK = hmNum(leg?.callStrike);
+  const sold = hmNum(leg?.soldPutStrike);
+  const bought = hmNum(leg?.boughtPutStrike);
+  const debit = hmNum(leg?.netDebitPerShare);
+  if (s == null || callK == null || sold == null || bought == null || debit == null) return null;
+  return (
+    (Math.max(s - callK, 0) -
+      Math.max(sold - s, 0) +
+      Math.max(bought - s, 0) -
+      debit) *
+    100
+  );
+}
+
+function formatCrossoverBullet(ticker, crossoverPrice, crossoverMovePct) {
+  const sym = ticker ? String(ticker).toUpperCase() : 'the stock';
+  const px = hmNum(crossoverPrice);
+  const pct = hmNum(crossoverMovePct);
+  if (px == null) return null;
+  const pctPart =
+    pct != null
+      ? ` (${pct >= 0 ? '+' : ''}${pct.toFixed(0)}%)`
+      : '';
+  return `MSL only loses less than the SL if ${sym} falls below $${fmtStrikeShort(px)}${pctPart} at expiry.`;
+}
+
+function joinClauses(parts, { lastJoin = 'and' } = {}) {
+  const p = parts.filter(Boolean);
+  if (!p.length) return '';
+  if (p.length === 1) return p[0];
+  if (p.length === 2) return `${p[0]} ${lastJoin} ${p[1]}`;
+  return `${p.slice(0, -1).join(', ')}, ${lastJoin} ${p[p.length - 1]}`;
+}
+
+/** @param {string} text */
+function assertVerdictGrammarOk(text) {
+  if (!text) return true;
+  const bad = /\bbut\s+and\b/i.test(text) || /\band\s+and\b/i.test(text);
+  return !bad;
+}
+
+function buildMslSummary({ extraCost, mslMax, slMax, marginSaved }) {
+  const lead = [];
+  if (extraCost != null && extraCost > 0) {
+    lead.push(`costs ${fmtMoney(extraCost)} more upfront`);
+  } else if (extraCost != null && extraCost < 0) {
+    lead.push(`costs ${fmtMoney(Math.abs(extraCost))} less upfront`);
+  }
+  const tail = [];
+  if (mslMax != null && slMax != null) {
+    tail.push(
+      `caps your worst-case loss at ${fmtMoney(mslMax)} vs ${fmtMoney(slMax)} for the SL`,
+    );
+  }
+  if (marginSaved != null && marginSaved > 0) {
+    tail.push('uses less margin');
+  }
+  if (!lead.length && !tail.length) return 'Risk/cost trade-off favors the capped MSL structure.';
+  if (lead.length && tail.length) {
+    return `${lead[0]} but ${joinClauses(tail)}.`;
+  }
+  return `${joinClauses(lead.concat(tail))}.`;
+}
+
 /**
- * @param {{
- *   slNetDebit100?: number|null,
- *   mslNetDebit100?: number|null,
- *   slMaxLoss100?: number|null,
- *   mslMaxLoss100?: number|null,
- *   slBreakeven?: number|null,
- *   mslBreakeven?: number|null,
- *   slMargin100?: number|null,
- *   mslMargin100?: number|null,
- * }} input
+ * @param {object} input — costs, risk, margin, optional pnlSlAt20/30, pnlMslAt20/30, crossover, costMultiple, ticker
  */
 function svsComputeVerdict(input) {
   const slCost = hmNum(input.slNetDebit100);
@@ -18188,6 +18266,14 @@ function svsComputeVerdict(input) {
   const mslBe = hmNum(input.mslBreakeven);
   const slMargin = hmNum(input.slMargin100);
   const mslMargin = hmNum(input.mslMargin100);
+  const pnlSlM20 = hmNum(input.pnlSlAt20);
+  const pnlMslM20 = hmNum(input.pnlMslAt20);
+  const pnlSlM30 = hmNum(input.pnlSlAt30);
+  const pnlMslM30 = hmNum(input.pnlMslAt30);
+  const crossoverPrice = hmNum(input.crossoverPrice);
+  const crossoverMovePct = hmNum(input.crossoverMovePct);
+  const costMultiple = hmNum(input.costMultiple);
+  const ticker = input.ticker ? String(input.ticker) : '';
 
   const footer = 'Educational tool — Not advice.';
   const bullets = [];
@@ -18199,6 +18285,7 @@ function svsComputeVerdict(input) {
       summaryLine: 'Add leg prices or pick another expiry to compare upfront cost.',
       bullets: [],
       footer,
+      detailParagraph: '',
     };
   }
 
@@ -18226,14 +18313,43 @@ function svsComputeVerdict(input) {
   const marginSaved =
     slMargin != null && mslMargin != null ? slMargin - mslMargin : null;
 
+  const mslLosesMoreAtModerateDrop =
+    pnlSlM20 != null &&
+    pnlMslM20 != null &&
+    pnlSlM30 != null &&
+    pnlMslM30 != null &&
+    pnlMslM20 < pnlSlM20 &&
+    pnlMslM30 < pnlSlM30;
+
+  const crossoverBullet = formatCrossoverBullet(
+    ticker,
+    crossoverPrice,
+    crossoverMovePct,
+  );
+  if (crossoverBullet) bullets.push(crossoverBullet);
+
   let mslScore = 0;
   let slScore = 0;
+
+  if (mslLosesMoreAtModerateDrop) {
+    slScore += 3;
+    bullets.push(
+      'At about −20% and −30% spot moves, the MSL loses more than the SL at expiry — the extra debit hurts before the tail cap matters.',
+    );
+  }
+
+  if (costMultiple != null && costMultiple >= HIGH_UPFRONT_MULT) {
+    slScore += 2;
+    bullets.push(
+      `MSL costs ${costMultiple.toFixed(1)}× the SL upfront — you pay much more before protection shows up.`,
+    );
+  }
 
   if (extraCostRatio != null && lossSaved > 0) {
     if (extraCostRatio <= EXTRA_COST_RATIO_MSL) {
       mslScore += 3;
       bullets.push(
-        `MSL costs ${fmtMoney(extraCost)} more upfront but saves ${fmtMoney(lossSaved)} at max loss (${extraCostRatio <= 0.2 ? 'efficient' : 'within'} the ~40% premium-for-protection rule).`,
+        `MSL saves ${fmtMoney(lossSaved)} at max loss for ${fmtMoney(extraCost)} extra debit (${extraCostRatio <= 0.2 ? 'efficient' : 'within'} the ~40% premium-for-protection rule).`,
       );
     } else if (extraCostRatio > EXTRA_COST_RATIO_SL) {
       slScore += 3;
@@ -18284,11 +18400,7 @@ function svsComputeVerdict(input) {
           : ''
       }.`,
     );
-  } else if (
-    marginSaved != null &&
-    marginSaved > 500 &&
-    mslMargin != null
-  ) {
+  } else if (marginSaved != null && marginSaved > 500 && mslMargin != null) {
     mslScore += 1;
   }
 
@@ -18301,53 +18413,75 @@ function svsComputeVerdict(input) {
     winner = mslScore > slScore ? 'msl' : 'sl';
   }
 
+  const bigTailAndMargin =
+    lossRedPct != null &&
+    lossRedPct >= BIG_LOSS_SAVE_PCT &&
+    marginSaved != null &&
+    marginSaved >= BIG_MARGIN_SAVE;
+
+  if (mslLosesMoreAtModerateDrop && winner === 'msl') {
+    winner = bigTailAndMargin ? 'close' : 'sl';
+  }
+
   const uniqBullets = [];
   for (const b of bullets) {
     if (b && !uniqBullets.includes(b)) uniqBullets.push(b);
   }
-  const showBullets = uniqBullets.slice(0, 3);
+  const showBullets = uniqBullets.slice(0, 4);
 
   let headline;
   let summaryLine;
 
   if (winner === 'msl') {
     headline = 'MSL is better here';
-    const parts = [];
-    if (extraCost != null && extraCost > 0) {
-      parts.push(`costs ${fmtMoney(extraCost)} more upfront`);
-    } else if (extraCost != null && extraCost <= 0) {
-      parts.push(`costs ${fmtMoney(Math.abs(extraCost))} less upfront`);
-    }
-    if (mslMax != null && slMax != null) {
-      parts.push(
-        `caps your worst-case loss at ${fmtMoney(mslMax)} vs ${fmtMoney(slMax)} for the SL`,
-      );
-    }
-    if (marginSaved != null && marginSaved > 0) {
-      parts.push('and uses less margin');
-    }
-    summaryLine = parts.length ? parts.join(' but ') + '.' : 'Risk/cost trade-off favors the capped MSL structure.';
+    summaryLine = buildMslSummary({ extraCost, mslMax, slMax, marginSaved });
   } else if (winner === 'sl') {
     headline = 'SL is better here';
     const parts = [];
     if (extraCost != null && extraCost > 0) {
       parts.push(`MSL charges ${fmtMoney(extraCost)} more to enter`);
     }
+    if (mslLosesMoreAtModerateDrop) {
+      parts.push('loses more than the SL on moderate drops at expiry');
+    }
     if (beWorse && beDiffPct != null) {
       parts.push(`with a breakeven about ${beDiffPct.toFixed(1)}% higher`);
     }
     if (slMax != null) {
-      parts.push(`the SL keeps a lower breakeven but full ${fmtMoney(slMax)} downside to $0`);
+      parts.push(`while the SL keeps full ${fmtMoney(slMax)} downside to $0`);
     }
-    summaryLine = parts.length ? parts.join(', and ') + '.' : 'Upfront cost and breakeven favor the simpler synthetic long.';
+    summaryLine = parts.length
+      ? `${joinClauses(parts)}.`
+      : 'Upfront cost and breakeven favor the simpler synthetic long.';
   } else {
     headline = 'Close call';
-    summaryLine =
-      'Neither structure clearly wins on cost, capped loss, and margin — compare the table below and your margin buffer.';
+    summaryLine = mslLosesMoreAtModerateDrop
+      ? 'MSL caps worst-case loss and saves margin, but costs much more upfront and loses more on moderate drops — pick based on how deep a dip you expect.'
+      : 'Neither structure clearly wins on cost, capped loss, margin, and drawdown paths — compare the table below.';
     if (!showBullets.length) {
       showBullets.push('Scores are within the close-call band on the documented rules.');
     }
   }
+
+  if (!assertVerdictGrammarOk(summaryLine)) {
+    summaryLine = summaryLine.replace(/\bbut\s+and\b/gi, 'and');
+  }
+
+  const detailParagraph = formatSlVsMslDetailParagraph({
+    winner,
+    mslMax,
+    slMax,
+    lossRedPct,
+    lossSaved,
+    beDiffPct,
+    beWithin10: beDiffPct != null && beDiffPct <= 10,
+    mslBeAboveSl: mslBe != null && slBe != null && mslBe >= slBe,
+    costMultiple,
+    crossoverPrice,
+    crossoverMovePct,
+    mslLosesMoreAtModerateDrop,
+    bigTailAndMargin,
+  });
 
   return {
     winner,
@@ -18355,8 +18489,54 @@ function svsComputeVerdict(input) {
     summaryLine,
     bullets: showBullets,
     footer,
-    debug: { mslScore, slScore, extraCostRatio, lossRedPct, beDiffPct },
+    detailParagraph,
+    debug: { mslScore, slScore, extraCostRatio, lossRedPct, beDiffPct, mslLosesMoreAtModerateDrop },
   };
+}
+
+function formatSlVsMslDetailParagraph(m) {
+  const winner = m.winner;
+  const parts = [];
+  if (m.mslMax != null && m.slMax != null) {
+    parts.push(
+      `Worst-case at expiry: MSL about ${fmtMoney(m.mslMax)} vs SL ${fmtMoney(m.slMax)}${
+        m.lossRedPct != null
+          ? ` (~${Math.round(m.lossRedPct)}% less capital at risk${m.lossSaved != null ? `, ${fmtMoney(m.lossSaved)} less` : ''})`
+          : ''
+      }.`,
+    );
+  }
+  if (m.mslLosesMoreAtModerateDrop) {
+    parts.push(
+      'On −20% / −30% spot moves, the MSL typically loses more than the SL before the tail cap helps.',
+    );
+  }
+  if (m.crossoverPrice != null) {
+    const pct =
+      m.crossoverMovePct != null
+        ? ` (${m.crossoverMovePct >= 0 ? '+' : ''}${m.crossoverMovePct.toFixed(0)}% vs spot)`
+        : '';
+    parts.push(
+      `The MSL only loses less than the SL below about $${fmtStrikeShort(m.crossoverPrice)}${pct}.`,
+    );
+  }
+  if (m.costMultiple != null && m.costMultiple >= 1.2) {
+    parts.push(`Upfront debit is about ${m.costMultiple.toFixed(1)}× the SL.`);
+  }
+  if (winner === 'msl') {
+    parts.push(
+      'Net: capped tail risk and margin can justify the extra debit if you expect a deep crash more than a moderate dip.',
+    );
+  } else if (winner === 'sl') {
+    parts.push(
+      'Net: simpler entry and better moderate-drop P/L favor the SL unless you need the MSL tail cap.',
+    );
+  } else {
+    parts.push(
+      'Net: trade-off between moderate-drop P&amp;L and tail-risk cap — align with your margin buffer and dip scenario.',
+    );
+  }
+  return parts.join(' ');
 }
 /* SL_VS_MSL_VERDICT_SYNC_END */
 // SL vs MSL COMPARISON
@@ -18525,6 +18705,15 @@ async function runCompare(forceTicker) {
     var mslMargin100 = (msl.soldPutStrike != null && msl.boughtPutStrike != null)
       ? (msl.soldPutStrike - msl.boughtPutStrike) * 100 : null;
     var slMargin100 = sl.marginReq;
+    function _cmpPnlSl(pct) {
+      var S = pd.price * (1 + pct / 100);
+      return sl.breakeven != null ? (S - sl.breakeven) * 100 : null;
+    }
+    function _cmpPnlMsl(pct) {
+      var S = pd.price * (1 + pct / 100);
+      if (msl.callStrike == null || msl.netDebit == null) return null;
+      return (Math.max(S - msl.callStrike, 0) - Math.max(msl.soldPutStrike - S, 0) + Math.max(msl.boughtPutStrike - S, 0) - msl.netDebit) * 100;
+    }
     var svs = svsComputeVerdict({
       slNetDebit100: slNet100,
       mslNetDebit100: mslNet100,
@@ -18534,6 +18723,14 @@ async function runCompare(forceTicker) {
       mslBreakeven: msl.breakeven,
       slMargin100: slMargin100,
       mslMargin100: mslMargin100,
+      pnlSlAt20: _cmpPnlSl(-20),
+      pnlMslAt20: _cmpPnlMsl(-20),
+      pnlSlAt30: _cmpPnlSl(-30),
+      pnlMslAt30: _cmpPnlMsl(-30),
+      crossoverPrice: crossS,
+      crossoverMovePct: crossPct,
+      costMultiple: costMult,
+      ticker: ticker,
     });
     var svsCls = svs.winner === 'msl' ? 'strong' : (svs.winner === 'sl' ? 'moderate' : 'moderate');
     html += '<div class="plan-roll-verdict sl-vs-msl-verdict ' + svsCls + '" style="margin-bottom:14px">' +
@@ -18595,8 +18792,16 @@ async function runCompare(forceTicker) {
         '<div style="text-align:right;color:var(--accent)">SYNTHETIC LONG</div>' +
         '<div style="text-align:right;color:var(--accent)">MSL</div></div>' +
       twoCol('Structure',
-        (sl.callStrike != null ? fmtDollar(sl.callStrike) + ' call+put' : '—'),
-        (msl.callStrike != null ? fmtDollar(msl.callStrike) + 'C / ' + fmtDollar(msl.soldPutStrike) + ' / ' + fmtDollar(msl.boughtPutStrike) : '—')) +
+        (function () {
+          if (sl.callStrike == null || sl.putStrike == null) return '—';
+          var sk = function (k) { var n = Number(k); return Math.abs(n - Math.round(n)) < 0.001 ? String(Math.round(n)) : n.toFixed(2); };
+          return '+$' + sk(sl.callStrike) + 'C / −$' + sk(sl.putStrike) + 'P';
+        })(),
+        (function () {
+          if (msl.callStrike == null || msl.soldPutStrike == null || msl.boughtPutStrike == null) return '—';
+          var sk = function (k) { var n = Number(k); return Math.abs(n - Math.round(n)) < 0.001 ? String(Math.round(n)) : n.toFixed(2); };
+          return '+$' + sk(msl.callStrike) + 'C / −$' + sk(msl.soldPutStrike) + 'P / +$' + sk(msl.boughtPutStrike) + 'P';
+        })()) +
       twoCol('Risk vs owning stock',
         '≈ owning shares',
         (msl.riskVsStockPct != null ? fmt(msl.riskVsStockPct, 0) + '% (MM60 ≤50)' : '—')) +
@@ -18604,16 +18809,12 @@ async function runCompare(forceTicker) {
         (sl3x != null ? fmtDollar(sl3x) + (sl3xMove != null ? ' (+' + fmt(sl3xMove, 0) + '%)' : '') : '—'),
         (msl3x != null ? fmtDollar(msl3x) + (msl3xMove != null ? ' (+' + fmt(msl3xMove, 0) + '%)' : '') : '—')) +
       twoCol('Structure score',
-        (sl.score != null ? sl.score + '/3' : '—'),
-        (msl.score != null ? msl.score + '/7 · wt ' + msl.weighted + '/8' : '—')) +
+        (sl.structScore != null && sl.structTotal != null ? sl.structScore + '/' + sl.structTotal : '—'),
+        (msl.structScore != null && msl.structTotal != null ? msl.structScore + '/' + msl.structTotal : '—')) +
     '</div>';
 
     html += '<div class="btc-note" style="border-color:var(--accent);color:var(--text);margin-bottom:12px;line-height:1.55">' +
-      '<strong>Verdict:</strong> the MSL risks <strong>$' + (mslMaxRisk != null ? fmt(mslMaxRisk, 0) : '—') + '</strong> worst-case vs the SL\'s <strong>$' + (slMaxLoss != null ? fmt(slMaxLoss, 0) : '—') + '</strong>' +
-      (riskRedPct != null ? ' — about <strong>' + fmt(riskRedPct, 0) + '% less capital at risk</strong>' + (riskRedDollars != null ? ' ($' + fmt(riskRedDollars, 0) + ' less)' : '') : '') + '. ' +
-      (beDiffPct != null ? 'Its breakeven is <strong>' + fmt(beDiffPct, 1) + '% ' + (msl.breakeven >= sl.breakeven ? 'higher' : 'lower') + '</strong>' + (beWithin10 ? ' — ✅ within Laura\'s 10% rule' : ' — ⚠️ outside Laura\'s 10% rule') + '. ' : '') +
-      ((costMult != null || crossPct != null) ? 'But note: the MSL costs ' + (costMult != null ? '<strong>' + fmt(costMult, 1) + '×</strong> the SL up front' : 'more') + (crossPct != null ? ' and only loses less than the SL below ~<strong>' + fmtDollar(crossS) + ' (' + fmt(crossPct, 0) + '%)</strong> — in a moderate drop it can lose more (it hits its capped max sooner)' : '') + '. ' : '') +
-      'Laura favors the MSL (and collars) on volatile names for exactly this: roughly half the risk, plus roll levers, for a slightly higher breakeven. The SL keeps a cleaner 1:1 but carries full downside like owning the shares.</div>';
+      '<strong>Verdict:</strong> ' + (svs.detailParagraph || svs.summaryLine) + '</div>';
 
     var scen = [-30, -20, -10, 0, 10, 20, 50, 100];
     function slPnl(S) { return (sl.breakeven != null) ? (S - sl.breakeven) * 100 : null; }
