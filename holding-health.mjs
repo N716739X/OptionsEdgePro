@@ -375,7 +375,7 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
       penalty: r.penalty,
       weight: r.weight,
       source: r.source,
-    }, 'Bottom signal — roll long call down for ≤30% of width, long put down for ≥55–60% credit');
+    }, 'Bottom signal — roll long call down for ≤30% of width (LEAPS ~30–32%), long put down for 55–70% credit');
   }
 
   if (strat === 'Collar' && stratRules.lauraCapAtCall && spot != null) {

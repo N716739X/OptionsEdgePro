@@ -4573,10 +4573,7 @@ export function mslRollWindowState({ mr, buyDivConfirmed, price, sma200, support
   return { cls, shortLabel, label, mrDeep, mrClose, confluence, open, hasMR };
 }
 
-export function mslAdjustRuleThresholds(mr, confluence) {
-  const relax = mr != null && isFinite(Number(mr)) && Number(mr) <= -2 && confluence;
-  return { callMax: relax ? 0.33 : 0.30, putMin: relax ? 0.55 : 0.60, relaxed: relax };
-}
+export { mslAdjustRuleThresholds, pickMslRollStar } from './msl-roll-pricing.mjs';
 
 export function mslQuoteUsable(bid, ask, mid) {
   const b = Number(bid);
@@ -4595,19 +4592,6 @@ export function mslPutRollConservative(oldBid, newAsk) {
   return Number(oldBid) - Number(newAsk);
 }
 
-/** Star nearest passing strike with OI ≥ 100; tiebreak cheaper (lower debit % for calls, higher credit % for puts). */
-export function pickMslRollStar(candidates, leg) {
-  if (!Array.isArray(candidates) || !candidates.length) return null;
-  const isPut = leg === 'put';
-  const pool = candidates.filter((c) => c && c.viable && c.oi != null && c.oi >= 100);
-  if (!pool.length) return null;
-  pool.sort((a, b) => {
-    if (b.strike !== a.strike) return b.strike - a.strike;
-    if (isPut) return (b.pct ?? -Infinity) - (a.pct ?? -Infinity);
-    return (a.pct ?? Infinity) - (b.pct ?? Infinity);
-  });
-  return pool[0];
-}
 
 async function handlePositionsGet(req, env) {
   const authCheck = await requireAuth(req, env);

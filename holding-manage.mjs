@@ -439,7 +439,7 @@ function mslWhatToDo(group, ctx, spot, dte) {
     const putTxt = longPut != null ? strikeMoney(longPut) : 'your long put';
     const soldTxt = soldPut != null ? strikeMoney(soldPut) : 'the short put';
     return {
-      headline: `Roll window is open. Consider rolling the ${callTxt} call down (cost ≤30% of the strike gap) or the ${putTxt} long put down (credit ≥60% of the gap). Keep the ${soldTxt} sold put where it is.`,
+      headline: `Roll window is open. Consider rolling the ${callTxt} call down (debit ≤30% of the strike gap; LEAPS ~30–32%) or the ${putTxt} long put down (credit 55–70% of the gap). Keep the ${soldTxt} sold put where it is.`,
       watchNext: 'Open MSL Adjust to scan strikes that pass Laura\'s pricing rules.',
       urgency: 'act',
       mslAdjustReady: true,
