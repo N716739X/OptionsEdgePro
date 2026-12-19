@@ -20,11 +20,9 @@ function num(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-/** @typedef {'laura'|'app'} HealthRuleSource */
-
 /**
  * All scoring thresholds — swap Laura numbers here without touching logic.
- * `source` tags each entry for docs and reason labels (Laura rule vs Safety net).
+ * Each entry is tagged `source: 'laura'` or `'app'`.
  */
 export const HEALTH_RULES = {
   levels: {
@@ -54,7 +52,11 @@ export const HEALTH_RULES = {
     },
   },
   CSP: {
-    lauraMrMax: { value: -2, penalty: 18, weight: 55, source: 'laura' },
+    lauraTakeProfit: {
+      minProfitPctOfMax: { value: 80, source: 'laura' },
+      maxMarkPctOfCredit: { value: 20, source: 'laura' },
+      penalty: { value: 15, weight: 46, source: 'laura' },
+    },
     incomeDte: {
       watchDays: { value: 21, penalty: 18, weight: 40, source: 'app' },
       actDays: { value: 7, penalty: 35, weight: 85, source: 'app' },
@@ -62,7 +64,17 @@ export const HEALTH_RULES = {
     usesPutCushion: { value: true, source: 'app' },
   },
   CC: {
-    lauraMrMin: { value: 2, penalty: 18, weight: 55, source: 'laura' },
+    lauraTakeProfit: {
+      minProfitPctOfMax: { value: 80, source: 'laura' },
+      maxMarkPctOfCredit: { value: 20, source: 'laura' },
+      penalty: { value: 15, weight: 46, source: 'laura' },
+    },
+    lauraBreakeven: {
+      penalty: { value: 45, weight: 96, source: 'laura' },
+    },
+    lauraMrHoldInfo: {
+      mrMin: { value: 2, source: 'laura' },
+    },
     incomeDte: {
       watchDays: { value: 21, penalty: 18, weight: 40, source: 'app' },
       actDays: { value: 7, penalty: 35, weight: 85, source: 'app' },
@@ -70,17 +82,30 @@ export const HEALTH_RULES = {
     usesCallDistance: { value: true, source: 'app' },
   },
   SL: {
-    leapsDte: {
-      watchDays: { value: 120, penalty: 18, weight: 38, source: 'app' },
+    lauraBottomSignal: {
+      mrMax: { value: -2, source: 'laura' },
+      honorsBuyDivergence: { value: true, source: 'laura' },
+      penalty: 18,
+      weight: 56,
+      source: 'laura',
+    },
+    leapsDteAct: {
       actDays: { value: 90, penalty: 35, weight: 80, source: 'app' },
     },
     usesPutCushion: { value: true, source: 'app' },
   },
   MSL: {
-    lauraRollWindow: {
+    lauraBottomSignal: {
       mrMax: { value: -2, source: 'laura' },
       honorsBuyDivergence: { value: true, source: 'laura' },
-      penalty: { value: 20, weight: 58, source: 'laura' },
+      penalty: 18,
+      weight: 58,
+      source: 'laura',
+    },
+    lauraShortPutTakeProfit: {
+      minProfitPctOfMax: { value: 80, source: 'laura' },
+      maxMarkPctOfCredit: { value: 20, source: 'laura' },
+      penalty: { value: 15, weight: 44, source: 'laura' },
     },
     leapsDte: {
       watchDays: { value: 120, penalty: 18, weight: 38, source: 'app' },
@@ -128,6 +153,39 @@ export function levelFromHealthScore(score) {
   return 'act';
 }
 
+export function bottomSignalOpen(ctx, rule) {
+  if (!rule) return false;
+  if (rule.honorsBuyDivergence?.value && ctx && ctx.buyDivConfirmed) return true;
+  const mr = num(ctx && ctx.mr);
+  const maxMr = rule.mrMax?.value;
+  return mr != null && maxMr != null && mr <= maxMr;
+}
+
+/** @returns {{ creditPerShare: number, markPerShare: number, profitPctOfMax: number, markPctOfCredit: number }|null} */
+export function shortOptionCreditMetrics(position) {
+  if (!position || position.type !== 'option') return null;
+  const units = num(position.units);
+  if (units == null || units >= 0) return null;
+  const creditPerShare = num(position.avgCost);
+  const markPerShare = num(position.price);
+  if (creditPerShare == null || markPerShare == null || creditPerShare <= 0) return null;
+  const credit = Math.abs(creditPerShare);
+  const markPctOfCredit = (markPerShare / credit) * 100;
+  const profitPctOfMax = ((credit - markPerShare) / credit) * 100;
+  return { creditPerShare: credit, markPerShare, profitPctOfMax, markPctOfCredit };
+}
+
+function findShortOptionLeg(group, right) {
+  for (const leg of group.legs || []) {
+    const pos = leg.position || {};
+    const units = num(leg.units != null ? leg.units : pos.units);
+    if (pos.type !== 'option' || !pos.option || units == null || units >= 0) continue;
+    if (right && pos.option.right !== right) continue;
+    return Object.assign({}, pos, { units });
+  }
+  return null;
+}
+
 function reasonTag(source) {
   return source === 'laura' ? 'Laura rule' : 'Safety net (app)';
 }
@@ -142,6 +200,10 @@ function pushPenalty(bucket, scoreRef, rule, text) {
     w: rule.weight,
     text: formatReason(rule.source, text),
   });
+}
+
+function pushNote(bucket, source, text, weight) {
+  bucket.push({ w: weight || 1, text: formatReason(source, text) });
 }
 
 function applyPutCushionRules(group, spot, stratRules, bucket, scoreRef) {
@@ -204,34 +266,83 @@ function applyCallDistanceRules(group, spot, stratRules, bucket, scoreRef) {
   }
 }
 
+function lauraTakeProfitFired(metrics, cfg) {
+  if (!metrics || !cfg) return false;
+  const minProfit = cfg.minProfitPctOfMax?.value ?? 80;
+  const maxRemain = cfg.maxMarkPctOfCredit?.value ?? 20;
+  return metrics.profitPctOfMax >= minProfit || metrics.markPctOfCredit <= maxRemain;
+}
+
+function applyLauraTakeProfit(group, strat, stratRules, bucket, scoreRef) {
+  if (strat === 'CSP' || strat === 'CC') {
+    const cfg = stratRules.lauraTakeProfit;
+    if (!cfg) return;
+    const right = strat === 'CSP' ? 'put' : 'call';
+    const pos = findShortOptionLeg(group, right);
+    const m = shortOptionCreditMetrics(pos);
+    if (!lauraTakeProfitFired(m, cfg)) return;
+    pushPenalty(bucket, scoreRef, {
+      penalty: cfg.penalty.value,
+      weight: cfg.penalty.weight,
+      source: cfg.penalty.source,
+    }, 'Take profit: 80–90% of max (Laura)');
+    return;
+  }
+  if (strat === 'MSL' && stratRules.lauraShortPutTakeProfit) {
+    const cfg = stratRules.lauraShortPutTakeProfit;
+    const pos = findShortOptionLeg(group, 'put');
+    const m = shortOptionCreditMetrics(pos);
+    if (!lauraTakeProfitFired(m, cfg)) return;
+    pushPenalty(bucket, scoreRef, {
+      penalty: cfg.penalty.value,
+      weight: cfg.penalty.weight,
+      source: cfg.penalty.source,
+    }, 'Close short put: worth 10–20% of credit (Laura)');
+  }
+}
+
 function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) {
   const mr = num(ctx && ctx.mr);
-  if (strat === 'CSP' && stratRules.lauraMrMax && mr != null && mr <= stratRules.lauraMrMax.value) {
-    const r = stratRules.lauraMrMax;
-    pushPenalty(bucket, scoreRef, {
-      penalty: r.penalty,
-      weight: r.weight,
-      source: r.source,
-    }, 'MR is at or below −2 (Laura income / roll signal)');
-  }
-  if (strat === 'CC' && stratRules.lauraMrMin && mr != null && mr >= stratRules.lauraMrMin.value) {
-    const r = stratRules.lauraMrMin;
-    pushPenalty(bucket, scoreRef, {
-      penalty: r.penalty,
-      weight: r.weight,
-      source: r.source,
-    }, 'MR is at or above +2 (Laura covered-call signal)');
-  }
-  if (strat === 'MSL' && stratRules.lauraRollWindow) {
-    const rw = stratRules.lauraRollWindow;
-    if (mslRollWindowOpen(ctx)) {
-      pushPenalty(bucket, scoreRef, {
-        penalty: rw.penalty.value,
-        weight: rw.penalty.weight,
-        source: rw.penalty.source,
-      }, 'Roll window is open (4H MR ≤ −2 or buy divergence — Laura’s only MSL roll trigger)');
+
+  if (strat === 'CC' && stratRules.lauraBreakeven && spot != null) {
+    const callK = shortCallStrikeForGroup(group);
+    if (callK != null) {
+      const shortCall = findShortOptionLeg(group, 'call');
+      const credit = shortCall ? shortOptionCreditMetrics(shortCall)?.creditPerShare : null;
+      const be = callK + (credit != null ? credit : 0);
+      if (spot >= be) {
+        const r = stratRules.lauraBreakeven.penalty;
+        pushPenalty(bucket, scoreRef, {
+          penalty: r.value,
+          weight: r.weight,
+          source: r.source,
+        }, 'At/above breakeven — roll if you don’t want to be called away (Laura)');
+      }
     }
   }
+
+  if (strat === 'CC' && stratRules.lauraMrHoldInfo && mr != null && mr >= stratRules.lauraMrHoldInfo.mrMin.value) {
+    pushNote(bucket, 'laura', 'MR is extended — hold the short call unless you want to roll (Laura)', 2);
+  }
+
+  if (strat === 'SL' && stratRules.lauraBottomSignal && bottomSignalOpen(ctx, stratRules.lauraBottomSignal)) {
+    const r = stratRules.lauraBottomSignal;
+    pushPenalty(bucket, scoreRef, {
+      penalty: r.penalty,
+      weight: r.weight,
+      source: r.source,
+    }, 'Bottom signal — consider rolling the call down for ~30¢ on the dollar (Laura)');
+  }
+
+  if (strat === 'MSL' && stratRules.lauraBottomSignal && mslRollWindowOpen(ctx)) {
+    const r = stratRules.lauraBottomSignal;
+    pushPenalty(bucket, scoreRef, {
+      penalty: r.penalty,
+      weight: r.weight,
+      source: r.source,
+    }, 'Bottom signal — roll long call down for ≤30% of width, long put down for ≥55–60% credit (Laura)');
+  }
+
   if (strat === 'Collar' && stratRules.lauraCapAtCall && spot != null) {
     const callK = shortCallStrikeForGroup(group);
     if (callK != null && spot >= callK) {
@@ -240,9 +351,11 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
         penalty: r.value,
         weight: r.weight,
         source: r.source,
-      }, 'Price is at or above your collar cap — roll forward per Laura');
+      }, 'Through the cap — roll the collar forward (Laura)');
     }
   }
+
+  applyLauraTakeProfit(group, strat, stratRules, bucket, scoreRef);
 }
 
 function applyDteRules(strat, stratRules, dte, bucket, scoreRef) {
@@ -254,13 +367,24 @@ function applyDteRules(strat, stratRules, dte, bucket, scoreRef) {
         penalty: inc.actDays.penalty,
         weight: inc.actDays.weight,
         source: inc.actDays.source,
-      }, `Only ${dte} days left on this income leg`);
+      }, `Only ${dte} days left on this income leg (app reminder)`);
     } else if (dte <= inc.watchDays.value) {
       pushPenalty(bucket, scoreRef, {
         penalty: inc.watchDays.penalty,
         weight: inc.watchDays.weight,
         source: inc.watchDays.source,
-      }, `${dte} days left — usual roll or close window`);
+      }, `${dte} days left — income DTE reminder (not a Laura rule)`);
+    }
+    return;
+  }
+  if (stratRules.leapsDteAct) {
+    const act = stratRules.leapsDteAct.actDays;
+    if (dte <= act.value) {
+      pushPenalty(bucket, scoreRef, {
+        penalty: act.penalty,
+        weight: act.weight,
+        source: act.source,
+      }, `LEAPS has ${dte} days left — review soon (app safety; Laura goes as far out as possible on SL)`);
     }
     return;
   }
@@ -271,9 +395,7 @@ function applyDteRules(strat, stratRules, dte, bucket, scoreRef) {
         penalty: lp.actDays.penalty,
         weight: lp.actDays.weight,
         source: lp.actDays.source,
-      }, strat === 'SL'
-        ? `LEAPS has ${dte} days left — review soon (no Laura SL roll rule in app yet)`
-        : `LEAPS has ${dte} days left — review soon`);
+      }, `LEAPS has ${dte} days left — review soon`);
     } else if (dte <= lp.watchDays.value) {
       pushPenalty(bucket, scoreRef, {
         penalty: lp.watchDays.penalty,
@@ -340,7 +462,7 @@ export function scoreHoldingHealth(group, ctx) {
 
   const spot = num(ctx && ctx.underlyingPrice);
   const needsSpot = stratRules.usesPutCushion?.value || stratRules.usesCallDistance?.value
-    || strat === 'Collar';
+    || strat === 'Collar' || stratRules.lauraBreakeven;
   if (needsSpot && spot == null) {
     bucket.push({
       w: HEALTH_RULES.shared.priceMissing.weight,

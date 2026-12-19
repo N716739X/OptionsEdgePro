@@ -191,15 +191,23 @@ Pure scoring lives in **`holding-health.mjs`** (`scoreHoldingHealth`). Every thr
 
 `node scripts/sync-holding-health-front.mjs`
 
-| Area | Strategy | Laura rule (`source: laura`) | Safety net (`source: app`) |
+| Area | Strategy | Source | Rule (tune in `HEALTH_RULES`) |
 | --- | --- | --- | --- |
-| Roll / entry signal | **MSL** | 4H MR ≤ −2 or buy divergence → roll window open (ONBOARDING §4 MSL Adjust); call down ≤30% width debit, long put down ≥60% width credit, short put fixed — health flags the **open window**, not strike math | LEAPS DTE ≤120 watch / ≤90 act; put cushion %; P&amp;L loss; no alerts |
-| Income entry | **CSP** | MR ≤ −2 | Put cushion ≥15% good, 5–15% watch, &lt;5% or ITM act; income DTE ≤21 watch / ≤7 act; P&amp;L; no alerts |
-| Income entry | **CC** | MR ≥ +2 | Call distance same % bands as puts; income DTE ≤21 / ≤7; P&amp;L; no alerts |
-| Cap roll | **Collar** | Spot at/above short call cap → roll forward | Long-put floor cushion %; short-call distance %; income DTE; P&amp;L; no alerts |
-| LEAPS | **SL** | *(none in repo)* | DTE ≤90 act (≤120 watch); put cushion %; P&amp;L; no alerts |
-| Ungrouped | **Stock / Other** | — | P&amp;L loss bands only; no alerts on leg |
-| Score bands | **all** | — | 75+ good (green), 50–74 watch (yellow), &lt;50 act (red); no-alert penalty 8 pts |
+| Take profit | **CSP**, **CC** | `laura` | Short leg mark ≤20% of entry credit (≥80% of max captured) → watch: *Take profit: 80–90% of max (Laura)* |
+| Take profit | **MSL** (short put) | `laura` | Sold put worth ≤10–20% of credit → watch: *Close short put… (Laura)* |
+| Bottom / roll window | **MSL** | `laura` | 4H MR ≤ −2 or buy divergence → watch: roll long call down ≤30% width debit, long put down ≥55–60% credit, **short put fixed** |
+| Bottom / roll | **SL** | `laura` | MR ≤ −2 or buy divergence → watch: *consider rolling the call down for ~30¢ on the dollar* — **no Laura DTE rule** (she goes as far out as possible) |
+| Breakeven | **CC** | `laura` | Spot ≥ call strike + credit/share → act: roll if you don’t want assignment |
+| MR context | **CC** | `laura` | MR ≥ +2 → informational *hold the short call* (no score penalty) |
+| Cap | **Collar** | `laura` | Spot ≥ short call → act: *Through the cap — roll forward* |
+| MR entry | **CSP** | — | MR ≤ −2 is **not** penalized (Laura entry signal) |
+| Cushion % | **CSP, SL, MSL, Collar** | `app` | Near put/floor strike bands (15% / 5% / ITM) — **not** a Laura rule |
+| Cushion % | **CC, Collar** | `app` | Near short-call distance bands — **not** a Laura rule |
+| DTE | **CSP, CC, Collar** | `app` | ≤21 watch / ≤7 act income-leg reminders — **not** Laura’s 21 DTE stop |
+| DTE | **MSL** | `app` | LEAPS ≤120 watch / ≤90 act |
+| DTE | **SL** | `app` | ≤90 act only (Laura has no SL DTE roll) |
+| P&amp;L / alerts | **most** | `app` | Loss vs cost basis; no alerts set |
+| Score bands | **all** | `app` | 75+ good, 50–74 watch, &lt;50 act; no-alert −8 |
 
 Reason strings on each card prefix **Laura rule** or **Safety net (app)** to match the Manage modal alert tags. Cards sort act → watch → good within each section; toolbar summary supports **Show problems only** (`localStorage` key `oep_holdings_show_problems_only`).
 
