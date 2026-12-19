@@ -117,6 +117,41 @@ test('HOLDING_HEALTH sync block has no un-renamed holding-health exports', () =>
   assert.doesNotMatch(block, /\bHEALTH_RULES\b/, 'HEALTH_RULES must be HH_RULES in HTML');
 });
 
+test('HOLDING_GROUPS sync block has no un-renamed holding-groups exports', () => {
+  const block = syncBlockBetween('HOLDING_GROUPS_SYNC_START', 'HOLDING_GROUPS_SYNC_END');
+  const exports = exportedBindingNames('holding-groups.mjs');
+  const allowed = new Set([
+    'holdingsAutoGroupKey',
+    'hgLegFingerprint',
+    'hgManualGroupUnevenQtyNote',
+    'hgReconcileManualGroupLegIds',
+    'hgApplyHoldingGroupOverrides',
+    'applyHoldingGroupOverridesFront',
+    'hgNormalizeOverridesPayload',
+    'hgValidateManualGroupEntry',
+    'hgAssertLegConservation',
+    'hgCollapseLegsForDisplay',
+    'hgReconcileUngroupedHoldings',
+    'hgPosSide',
+  ]);
+  const renameOnSync = new Set([
+    'autoGroupKey',
+    'legFingerprint',
+    'manualGroupUnevenQtyNote',
+    'reconcileManualGroupLegIds',
+    'applyHoldingGroupOverrides',
+    'normalizeOverridesPayload',
+    'validateManualGroupEntry',
+    'assertLegConservation',
+    'collapseLegsForDisplay',
+    'reconcileUngroupedHoldings',
+  ]);
+  const forbidden = exports.filter((n) => !allowed.has(n) && !renameOnSync.has(n));
+  assertNoBareIdentifiers(block, forbidden, 'holding-groups');
+  assertNoBareIdentifiers(block, ['groupHoldingsByStrategy', 'positionSide'], 'holding-groups imports');
+  assert.doesNotMatch(block, /\bfunction num\(/, 'holding-groups: num() must be hmNum in HTML');
+});
+
 test('HOLDING_MANAGE sync block has no un-renamed symbols from holding-manage front slice', () => {
   const block = syncBlockBetween('HOLDING_MANAGE_SYNC_START', 'HOLDING_MANAGE_SYNC_END');
   assertNoBareIdentifiers(
