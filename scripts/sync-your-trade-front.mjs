@@ -11,16 +11,18 @@ const w = readFileSync(join(root, 'worker.js'), 'utf8');
 const start = w.indexOf('const BROKER_MONTHS');
 const end = w.indexOf('export function fmtSignedPct');
 let chunk = w.slice(start, end);
-chunk = chunk.replace(/^const BROKER_MONTHS/m, 'var BROKER_MONTHS');
-chunk = chunk.replace(/^export function /gm, 'function ');
-chunk = chunk.replace(/\bfunction ticketMoney\b/g, 'function ticketMoneyFront');
-chunk = chunk.replace(/\bfunction ticketStrikeMoney\b/g, 'function ticketStrikeMoneyFront');
-chunk = chunk.replace(/\bticketMoney\(/g, 'ticketMoneyFront(');
-chunk = chunk.replace(/\bticketStrikeMoney\(/g, 'ticketStrikeMoneyFront(');
-chunk = chunk.replace(/\bccStrikeTooClose\(/g, 'ccStrikeTooCloseFront(');
-chunk = chunk.replace(/\bccStrikeTooCloseSuggestion\(/g, 'ccStrikeTooCloseSuggestionFront(');
-chunk = chunk.replace(/\bpickCoveredCallStrike\(/g, 'pickCcStrike(');
-chunk = chunk.replace(/\bnearestListedCallStrikeAtOrAbove\(/g, 'nearestListedCallStrikeAtOrAboveFront(');
+for (const [re, to] of [
+  [/^const BROKER_MONTHS/m, 'var BROKER_MONTHS'],
+  [/^export function /gm, 'function '],
+  [/\bfunction ticketMoney\b/g, 'function ticketMoneyFront'],
+  [/\bfunction ticketStrikeMoney\b/g, 'function ticketStrikeMoneyFront'],
+  [/\bticketMoney\(/g, 'ticketMoneyFront('],
+  [/\bticketStrikeMoney\(/g, 'ticketStrikeMoneyFront('],
+  [/\bccStrikeTooClose\(/g, 'ccStrikeTooCloseFront('],
+  [/\bccStrikeTooCloseSuggestion\(/g, 'ccStrikeTooCloseSuggestionFront('],
+  [/\bpickCoveredCallStrike\(/g, 'pickCcStrike('],
+  [/\bnearestListedCallStrikeAtOrAbove\(/g, 'nearestListedCallStrikeAtOrAboveFront('],
+]) chunk = chunk.replace(re, () => to);
 
 // Plain string — not a template literal (would interpolate ${...} from chunk neighbors if ever merged wrongly).
 const extra = `

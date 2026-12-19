@@ -34,10 +34,25 @@ const replacers = [
   [/^function habuildGroupAlertPanelModel/gm, 'function haGroupPanel'],
   [/^function haholdingGroupKey/gm, 'function haGroupKey'],
   [/^function habuildHoldingAlertUiContext/gm, 'function haUiContext'],
+  [/\bholdingsByPositionIdFromList\(/g, 'haHoldingsByPosMap('],
+  [/\bgroupLegPositionIds\(/g, 'haGroupLegIds('],
+  [/\bisAlertActive\(/g, 'haIsActive('],
+  [/\balertMatchesGroup\(/g, 'haMatchesGroup('],
+  [/\balertMatchesPosition\(/g, 'haMatchesPosition('],
+  [/\balertsForGroup\(/g, 'haAlertsForGroup('],
+  [/\balertsForPosition\(/g, 'haAlertsForPosition('],
+  [/\bcountActiveAlertsForGroup\(/g, 'haActiveCountGroup('],
+  [/\bcountActiveAlertsForPosition\(/g, 'haActiveCountPosition('],
+  [/\bclassifyAlertSourceTag\(/g, 'haSourceTag('],
+  [/\bformatAlertDistanceText\(/g, 'haDistanceText('],
+  [/\bformatLastCheckedLabel\(/g, 'haLastChecked('],
+  [/\benrichAlertRow\(/g, 'haEnrichRow('],
+  [/\bbuildGroupAlertPanelModel\(/g, 'haGroupPanel('],
+  [/\bholdingGroupKey\(/g, 'haGroupKey('],
+  [/\bbuildHoldingAlertUiContext\(/g, 'haUiContext('],
   [/\bnum\(/g, 'hmNum('],
   [/^function num\(v\)[\s\S]*?^}\n/m, ''],
   [/\bmrValueForSymbol\(/g, 'haMrVal('],
-  [/^function haMrVal\(/m, 'function haMrVal('],
   [/\bholdingAlertFingerprint\(/g, 'hmAlertFingerprint('],
   [/\blauraHoldingAlertPresets\(/g, 'hmLauraAlertPresets('],
   [/\balertSummaryLabel\(/g, 'haAlertLabel('],
@@ -45,13 +60,12 @@ const replacers = [
   [/\bdaysToExpiry\(/g, 'hmDaysToExpiry('],
 ];
 
-for (const [re, to] of replacers) chunk = chunk.replace(re, to);
+for (const [re, to] of replacers) chunk = chunk.replace(re, () => to);
 
 chunk = chunk.replace(/^function hmNum\(v\) \{[\s\S]*?^}\n\n/m, '');
 
-chunk = chunk.replace(
-  /^function haMrVal\(mrMap, sym\) {[\s\S]*?^}\n/m,
-  `function haMrVal(mrMap, sym) {
+// Never pass a replacement string containing $' / $& — inline helpers use ' above $' + ...
+const haMrValAndEvalBlock = `function haMrVal(mrMap, sym) {
   var row = mrMap && mrMap[sym];
   if (row == null) return null;
   if (typeof row === 'number') return row;
@@ -99,7 +113,11 @@ function haEvaluate(alert, ctx) {
   }
   return null;
 }
-`,
+`;
+
+chunk = chunk.replace(
+  /^function haMrVal\(mrMap, sym\) {[\s\S]*?^}\n/m,
+  () => haMrValAndEvalBlock,
 );
 
 const block =
@@ -107,16 +125,109 @@ const block =
   chunk.trim() +
   '\n/* HOLDING_ALERT_DISPLAY_SYNC_END */\n';
 
+const frontGlue = `var _holdingAlertGroupsByKey = {};
+var _holdingAlertsExpanded = {};
+function buildHoldingAlertsCtxForSymbol(sym) {
+  var s = String(sym || '').toUpperCase();
+  var spot = null;
+  var d = cardData[s];
+  if (d && d.price != null && isFinite(Number(d.price))) spot = Number(d.price);
+  if (spot == null) {
+    (_brokerageHoldings || []).forEach(function(h) {
+      if (String(h.symbol || '').toUpperCase() === s && h.type === 'stock' && hmNum(h.price) != null) spot = hmNum(h.price);
+    });
+  }
+  var mr = realMeanRev(s);
+  return haUiContext(s, _brokerageHoldings, {
+    underlyingPrice: spot,
+    mr: mr != null && isFinite(mr) ? Number(mr) : null,
+  });
+}
+function renderHoldingsAlertBadgeHtml(group) {
+  var gkey = haGroupKey(group);
+  var panel = haGroupPanel(group, _holdingAlertDefs || [], buildHoldingAlertsCtxForSymbol(group.symbol));
+  var active = panel.activeCount;
+  var total = panel.total;
+  var ek = holdingEsc(gkey);
+  if (total === 0) {
+    return '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">No alerts</button>';
+  }
+  var label = active === 1 ? '🔔 1 alert' : ('🔔 ' + active + ' alerts');
+  if (active === 0) {
+    return '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">No active alerts</button>';
+  }
+  return '<button type="button" class="holdings-alert-badge" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">' + label + '</button>';
+}
+function renderHoldingsAlertsPanelHtml(group) {
+  var gkey = haGroupKey(group);
+  if (!_holdingAlertsExpanded[gkey]) return '';
+  var panel = haGroupPanel(group, _holdingAlertDefs || [], buildHoldingAlertsCtxForSymbol(group.symbol));
+  var html = '<div class="holdings-alerts-panel">';
+  if (!panel.items.length) {
+    html += '<p style="margin:0;color:var(--text-muted)">No alerts on this trade yet.</p>';
+  } else {
+    panel.items.forEach(function(item) {
+      html += '<div class="holdings-alert-item">';
+      html += '<div><span style="font-weight:700">' + item.sourceTag + '</span> — ' + item.summary + '</div>';
+      html += '<div class="holdings-alert-distance">' + item.distanceText + '</div>';
+      if (item.triggered || item.triggeredNow) html += '<span class="holdings-alert-triggered">Triggered</span>';
+      if (item.lastCheckedLabel) html += '<span class="holdings-alert-checked">' + item.lastCheckedLabel + '</span>';
+      html += '<button type="button" class="btn-cancel" style="padding:2px 8px;font-size:10px;margin-top:4px" onclick="deleteHoldingAlert(\\'' + holdingEsc(item.id) + '\\')">Remove</button>';
+      html += '</div>';
+    });
+  }
+  html += '<p class="holdings-alert-schedule-note">' + HOLDING_ALERT_CHECK_SCHEDULE + '</p>';
+  html += '</div>';
+  return html;
+}
+function toggleHoldingGroupAlerts(gkey) {
+  _holdingAlertsExpanded[gkey] = !_holdingAlertsExpanded[gkey];
+  renderHoldingsTable();
+}
+function holdingLegAlertBell(position) {
+  var n = haActiveCountPosition(position, _holdingAlertDefs || []);
+  if (n <= 0) return '';
+  return '<span class="holdings-leg-bell" title="' + n + ' alert(s) on this leg">🔔</span>';
+}
+function updateHoldingManageLauraButton(presets) {
+  var btn = document.getElementById('holding-manage-laura-alerts-btn');
+  if (!btn) return;
+  var plan = hmPlanLauraAlerts(presets || [], _holdingAlertDefs || []);
+  if (!plan.toCreate.length) {
+    btn.textContent = 'All set ✓';
+    btn.disabled = true;
+  } else {
+    btn.textContent = 'Set Laura\\'s alerts';
+    btn.disabled = false;
+  }
+}
+`;
+
 const htmlPath = join(root, 'marketwatch-dev.html');
 let html = readFileSync(htmlPath, 'utf8');
 const markerRe = /\/\* HOLDING_ALERT_DISPLAY_SYNC_START[\s\S]*?\/\* HOLDING_ALERT_DISPLAY_SYNC_END \*\//;
+const glueRe = /var _holdingAlertGroupsByKey = \{[\s\S]*?function updateHoldingManageLauraButton\(presets\) \{[\s\S]*?^}\n/m;
+
 if (markerRe.test(html)) {
   html = html.replace(markerRe, () => block.trimEnd());
+  if (glueRe.test(html)) html = html.replace(glueRe, () => frontGlue.trimEnd() + '\n');
+  else {
+    const after = html.indexOf('/* HOLDING_ALERT_DISPLAY_SYNC_END */');
+    if (after < 0) throw new Error('HOLDING_ALERT_DISPLAY_SYNC_END missing');
+    const ins = after + '/* HOLDING_ALERT_DISPLAY_SYNC_END */'.length;
+    html = html.slice(0, ins) + '\n' + frontGlue + html.slice(ins);
+  }
 } else {
-  const anchor = 'function hmDaysToExpiry(iso, now) {';
+  const anchor =
+    'function stashHoldingManagePayload(obj) {\n' +
+    '  var id = \'hm\' + (++_holdingManageCounter);\n' +
+    '  _holdingManagePayloads[id] = obj;\n' +
+    '  return id;\n' +
+    '}\n';
   const idx = html.indexOf(anchor);
-  if (idx < 0) throw new Error('hmDaysToExpiry anchor not found');
-  html = html.slice(0, idx) + block + html.slice(idx);
+  if (idx < 0) throw new Error('stashHoldingManagePayload anchor not found');
+  const ins = idx + anchor.length;
+  html = html.slice(0, ins) + '\n' + block + frontGlue + html.slice(ins);
 }
 writeFileSync(htmlPath, html);
 console.log('Synced holding-alert-display front block');
