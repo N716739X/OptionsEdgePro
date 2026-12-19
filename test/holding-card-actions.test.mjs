@@ -60,6 +60,15 @@ test('marketwatch-dev grouped card uses More menu not inline secondary buttons',
   assert.match(body, /hcaBuildGroupCardActionsHtml/);
 });
 
+test('holdings card actions render inside group head before health row', () => {
+  const fn = dev.slice(dev.indexOf('function renderHoldingsGroupCard'));
+  const body = fn.slice(0, fn.indexOf('function renderHoldingsUngroupedRows'));
+  assert.match(body, /actionsHtml \+\s*'\s*<\/div>'\s*\+\s*renderHoldingsHealthBarHtml/);
+  assert.doesNotMatch(body, /renderHoldingsHealthBarHtml\(h\) \+\s*'\s*<\/div>'/);
+  assert.match(dev, /\.holdings-group-head[\s\S]*flex-wrap:\s*nowrap/);
+  assert.match(dev, /\.holdings-more-btn[\s\S]*white-space:\s*nowrap/);
+});
+
 test('holdings more menu helpers and styles exist', () => {
   assert.match(dev, /function closeHoldingsMoreMenus/);
   assert.match(dev, /function toggleHoldingsMoreMenu/);

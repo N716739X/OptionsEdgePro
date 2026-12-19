@@ -46,13 +46,13 @@ export function buildHoldingsGroupCardActionsHtml(opts) {
   let html = '<div class="holdings-group-actions">';
   if (o.planRollOnclick) {
     html +=
-      '<button type="button" class="' + rollBtnCls + ' holdings-card-plan-roll" style="padding:4px 10px;font-size:11px" onclick="' +
+      '<button type="button" class="' + rollBtnCls + ' holdings-card-plan-roll" onclick="' +
       o.planRollOnclick +
       '">Plan a roll</button>';
   }
   if (o.manageOnclick) {
     html +=
-      '<button type="button" class="btn-primary holdings-card-manage" style="padding:4px 10px;font-size:11px" onclick="' +
+      '<button type="button" class="btn-primary holdings-card-manage" onclick="' +
       o.manageOnclick +
       '">Manage</button>';
   }
