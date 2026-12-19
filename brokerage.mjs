@@ -12,6 +12,7 @@ import {
   evaluateHoldingAlert,
   alertSummaryLabel,
 } from './holding-alerts.mjs';
+import { purgeRetiredAutoHoldingAlertsDb } from './holding-alerts-retired.mjs';
 import {
   normalizeOverridesPayload,
   repairManualGroupOverrides,
@@ -373,6 +374,7 @@ function parseAlertRow(row) {
 export async function handleHoldingAlertsList(env, auth, cors) {
   if (!snapTradeEnabled(env)) return jsonBrokerage({ alerts: [], events: [] }, 200, cors);
   await ensureBrokerageSchema(env.DB);
+  await purgeRetiredAutoHoldingAlertsDb(env.DB, auth.user.id);
   const rows = await env.DB.prepare(
     'SELECT * FROM holding_alerts WHERE user_id = ? ORDER BY created_at DESC'
   ).bind(auth.user.id).all();
@@ -463,6 +465,7 @@ export async function runHoldingAlertCron(env, deps) {
   if (!deps.isOptionsMarketHoursCT()) return;
   await deps.initDB(env.DB);
   await ensureBrokerageSchema(env.DB);
+  await purgeRetiredAutoHoldingAlertsDb(env.DB);
 
   const alertRows = await env.DB.prepare(
     'SELECT * FROM holding_alerts WHERE armed = 1'

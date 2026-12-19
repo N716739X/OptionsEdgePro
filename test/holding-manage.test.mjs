@@ -116,10 +116,12 @@ test('MSL roll window opens on buy divergence without MR', () => {
 test('Laura alert presets for each strategy', () => {
   const msl = lauraHoldingAlertPresets(TSLA_MSL);
   assert.ok(msl.some((p) => p.kind === 'laura' && p.body.type === 'mr_minus_2'));
-  assert.ok(msl.some((p) => p.kind === 'laura' && p.body.type === 'option_near_strike_pct'));
+  assert.ok(!msl.some((p) => p.body.type === 'option_near_strike_pct' && p.body.params?.pct === 10));
+  assert.ok(!msl.some((p) => p.body.type === 'option_dte' && p.body.params?.days === 90));
 
   const csp = lauraHoldingAlertPresets({ strategy: 'CSP', symbol: 'AAPL', legs: TSLA_MSL.legs.slice(1, 2) });
   assert.ok(csp.some((p) => p.body.type === 'mr_minus_2'));
+  assert.ok(!csp.some((p) => p.body.type === 'option_dte' && p.body.params?.days === 21));
 
   const cc = lauraHoldingAlertPresets({
     strategy: 'CC',
@@ -127,10 +129,11 @@ test('Laura alert presets for each strategy', () => {
     legs: [{ id: 'sc', units: -1, position: { id: 'sc', type: 'option', units: -1, option: { right: 'call' } } }],
   });
   assert.ok(cc.some((p) => p.body.type === 'mr_plus_2'));
+  assert.ok(!cc.some((p) => p.body.type === 'option_dte' && p.body.params?.days === 21));
 
   const sl = lauraHoldingAlertPresets({ strategy: 'SL', symbol: 'NVDA', legs: TSLA_MSL.legs.slice(0, 1) });
   assert.ok(sl.some((p) => p.kind === 'laura' && p.body.type === 'mr_minus_2'));
-  assert.ok(sl.some((p) => p.kind === 'safety' && p.body.type === 'option_dte'));
+  assert.ok(!sl.some((p) => p.body.type === 'option_dte' && p.body.params?.days === 90));
 
   const collar = lauraHoldingAlertPresets({
     strategy: 'Collar',
@@ -147,8 +150,7 @@ test('planLauraHoldingAlerts skips duplicates', () => {
   const existing = [{ type: 'mr_minus_2', symbol: 'TSLA', positionId: null, params: {} }];
   const plan = planLauraHoldingAlerts(presets, existing);
   assert.equal(plan.skipped.length, 1);
-  assert.ok(plan.toCreate.length >= 1);
-  assert.ok(plan.toCreate.every((p) => holdingAlertFingerprint(p.body) !== holdingAlertFingerprint(existing[0])));
+  assert.equal(plan.toCreate.length, 0);
 });
 
 test('computeHoldingManageSnapshot builds cushions for MSL', () => {

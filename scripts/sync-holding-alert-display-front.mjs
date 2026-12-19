@@ -59,6 +59,8 @@ const replacers = [
   [/\balertSummaryLabel\(/g, 'haAlertLabel('],
   [/\bevaluateHoldingAlert\(/g, 'haEvaluate('],
   [/\bdaysToExpiry\(/g, 'hmDaysToExpiry('],
+  [/\bisRetiredAutoHoldingAlert\(/g, 'haRetiredAutoAlert('],
+  [/\bisRetiredAutoHoldingAlert\b/g, 'haRetiredAutoAlert'],
 ];
 
 for (const [re, to] of replacers) chunk = chunk.replace(re, () => to);
@@ -85,8 +87,19 @@ function haAlertLabel(alert) {
     default: return alert.type;
   }
 }
+function haRetiredAutoAlert(alert) {
+  if (!alert || !alert.type) return false;
+  var p = (alert.params && typeof alert.params === 'object') ? alert.params : {};
+  if (alert.type === 'option_dte') {
+    var days = Number(p.days);
+    if (days === 90 || days === 21) return true;
+  }
+  if (alert.type === 'option_near_strike_pct' && Number(p.pct) === 10) return true;
+  return false;
+}
 function haEvaluate(alert, ctx) {
   if (!alert || alert.armed === 0 || alert.armed === false) return null;
+  if (haRetiredAutoAlert(alert)) return null;
   var type = alert.type, sym = String(alert.symbol || '').toUpperCase();
   var quote = ctx.quotes && ctx.quotes[sym];
   var mrV = haMrVal(ctx.mrMap, sym);
@@ -144,20 +157,57 @@ function buildHoldingAlertsCtxForSymbol(sym) {
     mr: mr != null && isFinite(mr) ? Number(mr) : null,
   });
 }
+function holdingsMrRecordForRoll(sym) {
+  var s = hmMrNormTicker(sym);
+  var api = _holdingsMrByTicker[s];
+  if (!api) return null;
+  return {
+    value: api.mr_value != null ? Number(api.mr_value) : null,
+    signal: api.signal,
+    barKey: api.bar_key,
+    updated_at: api.updated_at,
+    updatedAt: api.updated_at,
+  };
+}
+function holdingsGroupRollWindowOpen(group) {
+  if (!group || (group.strategy !== 'MSL' && group.strategy !== 'SL')) return false;
+  var st = hraRollWindowOpenFromMr(holdingsMrRecordForRoll(group.symbol), false);
+  return !!(st.open && !st.stale);
+}
+var _proactiveRollEvalPromise = null;
+function scheduleProactiveRollEvaluate() {
+  if (!_authToken || !_brokerageEnabled) return;
+  if (_proactiveRollEvalPromise) return;
+  _proactiveRollEvalPromise = fetch(CF_PROXY + 'api/holding-roll-evaluate', { method: 'POST', headers: _mrAuthHeaders() })
+    .then(function() { return loadHoldingAlerts(false); })
+    .catch(function() {})
+    .finally(function() { _proactiveRollEvalPromise = null; });
+}
 function renderHoldingsAlertBadgeHtml(group) {
   var gkey = haGroupKey(group);
+  var ek = holdingEsc(gkey);
+  var strat = group && group.strategy;
+  var rollBadge = holdingsGroupRollWindowOpen(group) ? '<span class="holdings-roll-window-badge">Roll window open</span>' : '';
+  if (AUTO_STRATEGIES.has(strat)) {
+    var lc = lauraCountForGroup(group, _holdingAlertDefs || []);
+    if (lc.active > 0) {
+      return rollBadge + '<button type="button" class="holdings-alert-badge" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">Laura alerts ✓ (' + lc.active + ')</button>';
+    }
+    if (lc.total > 0) {
+      return rollBadge + '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">Laura alerts (' + lc.active + '/' + lc.total + ')</button>';
+    }
+  }
   var panel = haGroupPanel(group, _holdingAlertDefs || [], buildHoldingAlertsCtxForSymbol(group.symbol));
   var active = panel.activeCount;
   var total = panel.total;
-  var ek = holdingEsc(gkey);
   if (total === 0) {
-    return '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">No alerts</button>';
+    return rollBadge + '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">No alerts</button>';
   }
   var label = active === 1 ? '🔔 1 alert' : ('🔔 ' + active + ' alerts');
   if (active === 0) {
-    return '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">No active alerts</button>';
+    return rollBadge + '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">No active alerts</button>';
   }
-  return '<button type="button" class="holdings-alert-badge" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">' + label + '</button>';
+  return rollBadge + '<button type="button" class="holdings-alert-badge" onclick="toggleHoldingGroupAlerts(\\'' + ek + '\\')">' + label + '</button>';
 }
 function renderHoldingsAlertsPanelHtml(group) {
   var gkey = haGroupKey(group);
