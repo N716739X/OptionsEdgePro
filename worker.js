@@ -1206,6 +1206,7 @@ import {
   handleHoldingAlertsUpdate,
   handleHoldingAlertsDelete,
   handleHoldingAlertEventsMarkRead,
+  handleHoldingRollEvaluate,
   handleHoldingGroupsList,
   handleHoldingGroupsSave,
   handleHoldingGroupsDelete,
@@ -4784,6 +4785,15 @@ export default {
         const authCheck = await requireAuth(request, env);
         if (authCheck.error) return authCheck.error;
         return await handleHoldingAlertEventsMarkRead(request, env, authCheck, responseCors);
+      }
+      if (url.pathname === '/api/holding-roll-evaluate' && request.method === 'POST') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleHoldingRollEvaluate(env, authCheck, responseCors, {
+          isOptionsMarketHoursCT,
+          loadMrMap,
+          initDB,
+        });
       }
       if (url.pathname === '/api/holding-groups' && request.method === 'GET') {
         const authCheck = await requireAuth(request, env);

@@ -181,6 +181,27 @@ test('HOLDING_LEG_DISPLAY sync block has no un-renamed exports', () => {
   assert.doesNotMatch(block, /\bfunction num\(/, 'holding-leg-display: num() must be hmNum in HTML');
 });
 
+test('HOLDING_ROLL_AUTO sync block has no un-renamed server-only symbols', () => {
+  const block = syncBlockBetween('HOLDING_ROLL_AUTO_SYNC_START', 'HOLDING_ROLL_AUTO_SYNC_END');
+  assertNoBareIdentifiers(
+    block,
+    [
+      'applyHoldingGroupOverrides',
+      'computeMslRollVerdict',
+      'collectRollStrategyGroups',
+      'fireProactiveRollEventsForUser',
+      'holdingRollGroupKey',
+    ],
+    'holding-roll-auto',
+  );
+});
+
+test('HOLDING_CARD_ACTIONS sync block has no un-renamed exports', () => {
+  const block = syncBlockBetween('HOLDING_CARD_ACTIONS_SYNC_START', 'HOLDING_CARD_ACTIONS_SYNC_END');
+  const exports = exportedBindingNames('holding-card-actions.mjs');
+  assertNoBareIdentifiers(block, exports, 'holding-card-actions');
+});
+
 test('HOLDING_MANAGE sync block has no un-renamed symbols from holding-manage front slice', () => {
   const block = syncBlockBetween('HOLDING_MANAGE_SYNC_START', 'HOLDING_MANAGE_SYNC_END');
   assertNoBareIdentifiers(

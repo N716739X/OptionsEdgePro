@@ -17,6 +17,7 @@ import {
   repairManualGroupOverrides,
   validateManualGroupEntry,
 } from './holding-groups.mjs';
+import { fireProactiveRollEventsForUser } from './holding-roll-auto.mjs';
 
 const HOLDINGS_CACHE_MS = 24 * 60 * 60 * 1000;
 const MANUAL_REFRESH_COOLDOWN_MS = 60 * 60 * 1000;
@@ -67,6 +68,14 @@ export async function ensureBrokerageSchema(db) {
       user_id TEXT PRIMARY KEY,
       data TEXT NOT NULL,
       updated_at INTEGER NOT NULL
+    )`
+  ).run();
+  await db.prepare(
+    `CREATE TABLE IF NOT EXISTS holding_roll_notify_dedupe (
+      user_id TEXT NOT NULL,
+      dedupe_key TEXT NOT NULL,
+      fired_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, dedupe_key)
     )`
   ).run();
 }
@@ -510,5 +519,55 @@ export async function runHoldingAlertCron(env, deps) {
         'UPDATE holding_alerts SET armed = 0, last_triggered_at = ?, updated_at = ? WHERE id = ?'
       ).bind(now, now, row.id).run();
     }
+
+    let overrides = {};
+    try {
+      const ovRow = await env.DB.prepare(
+        'SELECT data FROM holding_group_overrides WHERE user_id = ?',
+      ).bind(userId).first();
+      if (ovRow && ovRow.data) overrides = JSON.parse(ovRow.data);
+    } catch { /* ignore */ }
+    try {
+      await fireProactiveRollEventsForUser(env.DB, userId, {
+        holdings,
+        overrides,
+        mrMap,
+        nowMs: Date.now(),
+      });
+    } catch (e) {
+      console.error('proactive roll cron:', e && e.message ? e.message : e);
+    }
   }
+}
+
+export async function handleHoldingRollEvaluate(env, auth, cors, deps) {
+  if (!snapTradeEnabled(env)) return jsonBrokerage({ ok: true, fired: 0 }, 200, cors);
+  if (!deps.isOptionsMarketHoursCT()) {
+    return jsonBrokerage({ ok: true, fired: 0, skipped: 'outside_market_hours' }, 200, cors);
+  }
+  await deps.initDB(env.DB);
+  await ensureBrokerageSchema(env.DB);
+  const userId = auth.user.id;
+  const cacheRow = await env.DB.prepare(
+    'SELECT data FROM brokerage_holdings_cache WHERE user_id = ?',
+  ).bind(userId).first();
+  let holdings = [];
+  if (cacheRow && cacheRow.data) {
+    try { holdings = JSON.parse(cacheRow.data); } catch { holdings = []; }
+  }
+  let overrides = {};
+  try {
+    const ovRow = await env.DB.prepare(
+      'SELECT data FROM holding_group_overrides WHERE user_id = ?',
+    ).bind(userId).first();
+    if (ovRow && ovRow.data) overrides = JSON.parse(ovRow.data);
+  } catch { /* ignore */ }
+  const mrMap = await deps.loadMrMap(env, userId);
+  const fired = await fireProactiveRollEventsForUser(env.DB, userId, {
+    holdings,
+    overrides,
+    mrMap,
+    nowMs: Date.now(),
+  });
+  return jsonBrokerage({ ok: true, fired: fired.length }, 200, cors);
 }
