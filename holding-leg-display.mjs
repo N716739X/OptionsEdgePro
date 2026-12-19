@@ -51,15 +51,6 @@ function stockBasisPerShare(group) {
   return null;
 }
 
-/** Group netCost is total $ for matched legs when large; otherwise per-share net from allocCost. */
-function leapsNetDebitPerShare(group) {
-  const net = num(group.netCost);
-  const q = groupOptionContractQty(group);
-  if (net == null || q == null) return null;
-  if (Math.abs(net) >= 100) return net / (q * 100);
-  return net;
-}
-
 function cspCreditPerShare(group) {
   const prem = shortPremiumPerShare(group, 'put');
   if (prem != null) return prem;
@@ -68,6 +59,75 @@ function cspCreditPerShare(group) {
   if (net == null) return null;
   if (Math.abs(net) < 100) return Math.abs(net);
   return Math.abs(net) / (q * 100);
+}
+
+function validSpot(n) {
+  const x = num(n);
+  return x != null && x > 0;
+}
+
+function longCallStrikeFromGroup(group) {
+  const k = num(group && group.callStrike);
+  if (k != null) return k;
+  for (const leg of (group && group.legs) || []) {
+    const p = leg.position || {};
+    if (p.type === 'option' && p.option && p.option.right === 'call' && unitsOf(p, leg.units) > 0) {
+      const s = num(p.option.strike);
+      if (s != null) return s;
+    }
+  }
+  return null;
+}
+
+/**
+ * Signed premium net per share from option legs (debit +, credit −).
+ * @returns {{ perShare: number, contracts: number }|null}
+ */
+export function signedOptionNetPerShare(group) {
+  let net = 0;
+  let hasAny = false;
+  let missingCost = false;
+  let contracts = null;
+  for (const leg of (group && group.legs) || []) {
+    const p = leg.position || {};
+    if (p.type !== 'option') continue;
+    const c = num(p.avgCost);
+    const u = unitsOf(p, leg.units);
+    if (u == null || u === 0) continue;
+    if (c == null) {
+      missingCost = true;
+      continue;
+    }
+    contracts = Math.abs(u);
+    hasAny = true;
+    if (u > 0) net += Math.abs(c);
+    else net -= Math.abs(c);
+  }
+  if (!hasAny || missingCost || contracts == null) return null;
+  return { perShare: net, contracts };
+}
+
+/** Plain-English net basis line for card header (per share). */
+export function formatGroupNetBasisLine(group) {
+  const signed = signedOptionNetPerShare(group);
+  if (signed != null) {
+    const n = signed.perShare;
+    const tag = n >= 0 ? 'debit' : 'credit';
+    const abs = Math.abs(n);
+    const disp = Number.isInteger(abs) ? String(abs) : abs.toFixed(2);
+    return `$${disp}/sh net ${tag}`;
+  }
+  const nc = num(group && group.netCost);
+  if (nc == null) return '—';
+  return `$${Number(nc).toFixed(2)} net basis (legacy)`;
+}
+
+export function ladderLabelAlignClass(pct) {
+  const p = num(pct);
+  if (p == null) return 'is-align-center';
+  if (p < 12) return 'is-align-left';
+  if (p > 88) return 'is-align-right';
+  return 'is-align-center';
 }
 
 /**
@@ -165,10 +225,10 @@ export function estimateLadderBreakeven(group) {
   const strat = group.strategy;
 
   if (strat === 'SL' || strat === 'MSL') {
-    const k = num(group.callStrike);
-    const debit = leapsNetDebitPerShare(group);
-    if (k == null || debit == null) return null;
-    return k + Math.max(debit, 0);
+    const k = longCallStrikeFromGroup(group);
+    const signed = signedOptionNetPerShare(group);
+    if (k == null || signed == null) return null;
+    return k + signed.perShare;
   }
   if (strat === 'CC') {
     const basis = stockBasisPerShare(group);
@@ -204,7 +264,7 @@ export function estimateLadderBreakeven(group) {
 
 export function ladderBreakevenLineLabel(strike) {
   const px = fmtMoneyStrike(strike);
-  return `Breakeven ${px}`;
+  return `BE ${px}`;
 }
 
 export function ladderMarkerTooltip(marker) {
@@ -267,9 +327,13 @@ export function buildStrikeLadderLayout(group, spot) {
     let lineLabel = m.label;
     if (m.kind === 'breakeven') lineLabel = ladderBreakevenLineLabel(m.strike);
     else if (m.kind === 'spot') lineLabel = fmtMoneyStrike(m.strike);
-    return { ...m, tooltip, lineLabel };
+    const pct = strikeLadderPct(m.strike, dom.min, dom.max);
+    return { ...m, tooltip, lineLabel, alignClass: ladderLabelAlignClass(pct) };
   });
   const markers = resolveLadderLabelOverlaps(raw, dom.min, dom.max);
+  markers.forEach((m) => {
+    if (m.alignClass == null) m.alignClass = ladderLabelAlignClass(m.pct);
+  });
   return { domain: dom, markers, legend: ladderLegendForMarkers(raw) };
 }
 
@@ -291,8 +355,7 @@ export function collectStrikeLadderPoints(group, spot, breakeven) {
       });
     }
   }
-  const s = num(spot);
-  if (s != null) markers.push({ kind: 'spot', strike: s, label: fmtMoneyStrike(s) });
+  if (validSpot(spot)) markers.push({ kind: 'spot', strike: Number(spot), label: fmtMoneyStrike(spot) });
   const be = num(breakeven);
   if (be != null) {
     markers.push({

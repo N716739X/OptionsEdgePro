@@ -13,7 +13,7 @@ import {
 } from './holding-manage.mjs';
 import { daysToExpiry } from './snaptrade-holdings.mjs';
 import { countActiveAlertsForGroup, countActiveAlertsForPosition } from './holding-alert-display.mjs';
-import { formatHealthPrice, formatHealthStrike } from './holding-quote.mjs';
+import { formatHealthPrice, formatHealthStrike, normalizeUnderlyingPrice } from './holding-quote.mjs';
 import {
   buildMrGaugeModel,
   buildUngradedStockShareHealth,
@@ -497,7 +497,7 @@ export function scoreHoldingHealth(group, ctx) {
   /** @type {Array<{ w: number, text: string }>} */
   const bucket = [];
 
-  const spot = num(ctx && ctx.underlyingPrice);
+  const spot = normalizeUnderlyingPrice(ctx && ctx.underlyingPrice);
   const needsSpot = stratRules.usesPutCushion?.value || stratRules.usesCallDistance?.value
     || strat === 'Collar' || stratRules.lauraBreakeven;
   if (needsSpot && spot == null) {
