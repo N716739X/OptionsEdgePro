@@ -37,6 +37,7 @@ const replacers = [
   [/\bholdingsByPositionIdFromList\(/g, 'haHoldingsByPosMap('],
   [/\bgroupLegPositionIds\(/g, 'haGroupLegIds('],
   [/\bisAlertActive\(/g, 'haIsActive('],
+  [/\bisAlertActive\b/g, 'haIsActive'],
   [/\balertMatchesGroup\(/g, 'haMatchesGroup('],
   [/\balertMatchesPosition\(/g, 'haMatchesPosition('],
   [/\balertsForGroup\(/g, 'haAlertsForGroup('],

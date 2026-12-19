@@ -417,7 +417,7 @@ export function lauraHoldingAlertPresets(group) {
   return presets;
 }
 
-/** @deprecated use lauraHoldingAlertPresets */
+/** @deprecated use hmLauraAlertPresets in browser sync */
 export function holdingManageAlertPresets(group) {
   return lauraHoldingAlertPresets(group).map((p) => ({ label: p.label, body: p.body }));
 }

@@ -7473,11 +7473,11 @@ function haAlertsForPosition(position, allAlerts) {
 }
 
 function haActiveCountGroup(group, allAlerts) {
-  return haAlertsForGroup(group, allAlerts).filter(isAlertActive).length;
+  return haAlertsForGroup(group, allAlerts).filter(haIsActive).length;
 }
 
 function haActiveCountPosition(position, allAlerts) {
-  return haAlertsForPosition(position, allAlerts).filter(isAlertActive).length;
+  return haAlertsForPosition(position, allAlerts).filter(haIsActive).length;
 }
 
 function haMrVal(mrMap, sym) {
@@ -7653,7 +7653,7 @@ function haEnrichRow(alert, ctx, group) {
 
 function haGroupPanel(group, allAlerts, ctx) {
   const matched = haAlertsForGroup(group, allAlerts);
-  const activeCount = matched.filter(isAlertActive).length;
+  const activeCount = matched.filter(haIsActive).length;
   const items = matched.map((a) => haEnrichRow(a, ctx, group));
   return { activeCount, total: matched.length, items };
 }
@@ -8049,7 +8049,7 @@ function hmLauraAlertPresets(group) {
   return presets;
 }
 
-/** @deprecated use lauraHoldingAlertPresets */
+/** @deprecated use hmLauraAlertPresets in browser sync */
 
 function mslWhatToDo(group, ctx, spot, dte) {
   const sym = String(group.symbol || '').toUpperCase();
