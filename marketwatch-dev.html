@@ -311,23 +311,26 @@ header {
 .holdings-health-laura-gauge { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 10px; flex: 1 1 100%; }
 .holdings-health-cell { min-width: 140px; }
 .holdings-strike-ladder { margin: 4px 0 10px; width: 100%; flex: 1 1 100%; min-width: 0; }
-.holdings-ladder-track { position: relative; height: 28px; margin: 0 4px 34px; border-radius: 6px; background: linear-gradient(to right, rgba(255,255,255,0.06), rgba(255,255,255,0.12)); border: 1px solid var(--border2); overflow: visible; }
-.holdings-ladder-pin, .holdings-ladder-spot, .holdings-ladder-be-wrap { position: absolute; top: 0; transform: translateX(-50%); text-align: center; max-width: 72px; z-index: 1; }
-.holdings-ladder-pin::before, .holdings-ladder-spot::before { content: ''; display: block; width: 3px; height: 14px; margin: 0 auto 2px; border-radius: 2px; }
-.holdings-ladder-pin span, .holdings-ladder-spot span { display: block; font-size: 9px; font-weight: 700; line-height: 1.2; color: var(--text-muted); white-space: nowrap; max-width: 64px; overflow: hidden; text-overflow: ellipsis; }
+.holdings-ladder-rail { position: relative; margin: 0 4px 34px; padding-top: 18px; min-height: 52px; }
+.holdings-ladder-track { position: absolute; left: 0; right: 0; top: 18px; height: 12px; border-radius: 6px; background: linear-gradient(to right, rgba(255,255,255,0.06), rgba(255,255,255,0.12)); border: 1px solid var(--border2); overflow: visible; pointer-events: none; }
+.holdings-ladder-pin, .holdings-ladder-spot, .holdings-ladder-be-wrap { position: absolute; top: 12px; transform: translateX(-50%); text-align: center; z-index: 1; }
+.holdings-ladder-pin::before, .holdings-ladder-be-wrap .holdings-ladder-be-line { content: ''; display: block; width: 3px; height: 14px; margin: 0 auto 2px; border-radius: 2px; }
+.holdings-ladder-pin span, .holdings-ladder-be-label { display: block; font-size: 9px; font-weight: 700; line-height: 1.2; color: var(--text-muted); white-space: nowrap; }
+.holdings-ladder-be-label { color: var(--yellow); font-weight: 700; }
+.holdings-ladder-spot { top: 10px; }
+.holdings-ladder-spot .holdings-ladder-spot-label { display: block; position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); margin-bottom: 5px; font-size: 9px; font-weight: 700; line-height: 1.2; color: var(--accent); white-space: nowrap; }
+.holdings-ladder-spot .holdings-ladder-spot-dot { display: block; width: 10px; height: 10px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,0.35); margin: 0 auto; }
 .holdings-ladder-pin.is-long-call::before { background: #3ecf8e; }
 .holdings-ladder-pin.is-short-put::before { background: #e07088; }
 .holdings-ladder-pin.is-long-put::before { background: #a78bfa; }
 .holdings-ladder-pin.is-short-call::before { background: #f0a060; }
-.holdings-ladder-be-wrap .holdings-ladder-be-line { width: 2px; height: 18px; margin: 0 auto 2px; background: repeating-linear-gradient(to bottom, var(--yellow) 0, var(--yellow) 3px, transparent 3px, transparent 5px); opacity: 0.9; }
-.holdings-ladder-be-label { color: var(--yellow); font-weight: 800; white-space: nowrap; overflow: visible; text-overflow: clip; max-width: none; }
+.holdings-ladder-be-wrap .holdings-ladder-be-line { width: 2px; background: repeating-linear-gradient(to bottom, var(--yellow) 0, var(--yellow) 3px, transparent 3px, transparent 5px); opacity: 0.9; }
 .holdings-ladder-pin.is-align-left, .holdings-ladder-spot.is-align-left, .holdings-ladder-be-wrap.is-align-left { transform: translateX(0); text-align: left; }
 .holdings-ladder-pin.is-align-right, .holdings-ladder-spot.is-align-right, .holdings-ladder-be-wrap.is-align-right { transform: translateX(-100%); text-align: right; }
 .holdings-ladder-pin.is-align-center, .holdings-ladder-spot.is-align-center, .holdings-ladder-be-wrap.is-align-center { transform: translateX(-50%); text-align: center; }
-.holdings-ladder-spot::before { width: 10px; height: 10px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); box-shadow: 0 0 0 1px rgba(0,0,0,0.35); margin-top: 2px; height: 10px; }
-.holdings-ladder-spot span { color: var(--accent); font-weight: 800; }
-.holdings-ladder-pin.is-label-stack-1 span, .holdings-ladder-spot.is-label-stack-1 span, .holdings-ladder-be-wrap.is-label-stack-1 .holdings-ladder-be-label { margin-top: 11px; }
-.holdings-ladder-pin.is-label-stack-2 span, .holdings-ladder-spot.is-label-stack-2 span, .holdings-ladder-be-wrap.is-label-stack-2 .holdings-ladder-be-label { margin-top: 22px; }
+.holdings-ladder-pin.is-ladder-row-1 span, .holdings-ladder-be-wrap.is-ladder-row-1 .holdings-ladder-be-label { margin-top: 11px; }
+.holdings-ladder-pin.is-ladder-row-2 span, .holdings-ladder-be-wrap.is-ladder-row-2 .holdings-ladder-be-label { margin-top: 22px; }
+.holdings-ladder-pin.is-ladder-row-3 span, .holdings-ladder-be-wrap.is-ladder-row-3 .holdings-ladder-be-label { margin-top: 33px; }
 .holdings-ladder-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 9px; color: var(--text-muted); margin: -22px 4px 10px; line-height: 1.3; }
 .holdings-ladder-legend-item { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
 .holdings-ladder-swatch { display: inline-block; width: 12px; height: 5px; border-radius: 2px; flex: 0 0 auto; }
@@ -9426,49 +9429,129 @@ function hldLadderPct(strike, domainMin, domainMax) {
   return Math.min(100, Math.max(0, raw));
 }
 
-/**
- * Display-only breakeven for the strike ladder tick (not used by health/Laura).
- */
-function hldEstimateLadderBreakeven(group) {
-  if (!group) return null;
-  var strat = group.strategy;
+function intrinsicPerShare(right, strike, S) {
+  var K = hmNum(strike);
+  if (K == null || S == null) return 0;
+  if (right === 'call') return Math.max(S - K, 0);
+  return Math.max(K - S, 0);
+}
 
-  if (strat === 'SL' || strat === 'MSL') {
-    var k = hldLongCallStrike(group);
-    var signed = hldSignedOptNetPerShare(group);
-    if (k == null || signed == null) return null;
-    return k + signed.perShare;
+/** Per-share expiration P&L for one leg (options: contracts via units; stock: shares). */
+function legExpirationPnlPerShare(position, units, S, group) {
+  var p = position || {};
+  var u = hldUnitsOf(p, units);
+  if (u == null || u === 0) return { pnl: 0, ok: true };
+  if (p.type === 'stock') {
+    var c = hmNum(p.avgCost);
+    if (c == null) return { pnl: null, ok: false };
+    // Options on the ladder are per contract (1 = 100 sh); stock avgCost is per share.
+    var sharesPerContract = 100;
+    return { pnl: (u / sharesPerContract) * (S - c), ok: true };
   }
-  if (strat === 'CC') {
-    var basis = hldStockBasisPerShare(group);
-    var credit = hldShortPremiumPerShare(group, 'call');
-    if (basis == null || credit == null) return null;
-    return basis - credit;
+  if (p.type === 'option' && p.option) {
+    var c = hmNum(p.avgCost);
+    var K = hmNum(p.option.strike);
+    if (c == null && group && group.strategy === 'CSP' && p.option.right === 'put' && u < 0) {
+      c = hldCspCreditPerShare(group);
+    }
+    if (c == null || K == null) return { pnl: null, ok: false };
+    var I = intrinsicPerShare(p.option.right, K, S);
+    return { pnl: u * (I - c), ok: true };
   }
-  if (strat === 'CSP') {
-    var k = hmNum(group.strike);
-    var credit = hldCspCreditPerShare(group);
-    if (k == null || credit == null) return null;
-    return k - credit;
+  return { pnl: 0, ok: true };
+}
+
+/**
+ * Total expiration P&L per synthetic share (option legs in contract units; stock in shares).
+ */
+function hldGroupExpPnlPerShare(group, S) {
+  if (S == null || !Number.isFinite(S) || S < 0) return null;
+  var total = 0;
+  for (var leg of (group && group.legs) || []) {
+    var part = legExpirationPnlPerShare(leg.position, leg.units, S, group);
+    if (!part.ok || part.pnl == null) return null;
+    total += part.pnl;
   }
-  if (strat === 'Collar') {
-    var basis = hldStockBasisPerShare(group);
-    var callCredit = hldShortPremiumPerShare(group, 'call');
-    var putDebit = (() => {
-      for (var leg of group.legs || []) {
-        var p = leg.position || {};
-        if (p.type === 'option' && p.option && p.option.right === 'put' && hldUnitsOf(p, leg.units) > 0) {
-          var c = hmNum(p.avgCost);
-          if (c != null) return Math.abs(c);
-        }
+  return total;
+}
+
+function collectExpirationPnlKnots(group) {
+  var knots = new Set([0]);
+  var maxStrike = 0;
+  for (var leg of (group && group.legs) || []) {
+    var p = leg.position || {};
+    if (p.type === 'option' && p.option) {
+      var K = hmNum(p.option.strike);
+      if (K != null) {
+        knots.add(K);
+        if (K > maxStrike) maxStrike = K;
       }
-      return null;
-    })();
-    if (basis == null) return null;
-    var netCredit = (callCredit || 0) - (putDebit || 0);
-    return basis - netCredit;
+    }
   }
-  return null;
+  var hi = Math.max(maxStrike * 10 + 1000, 1000);
+  knots.add(hi);
+  return [...knots].sort((a, b) => a - b);
+}
+
+/** All segment-contained roots where P&L crosses zero. */
+function hldFindExpBeRoots(group) {
+  var knots = collectExpirationPnlKnots(group);
+  var roots = [];
+  for (var i = 0; i < knots.length - 1; i++) {
+    var lo = knots[i];
+    var hi = knots[i + 1];
+    var pLo = hldGroupExpPnlPerShare(group, lo);
+    var pHi = hldGroupExpPnlPerShare(group, hi);
+    if (pLo == null || pHi == null) return null;
+    if (pLo === 0) roots.push(lo);
+    if (pHi === 0) roots.push(hi);
+    if (pLo * pHi < 0) {
+      var root = lo + ((0 - pLo) * (hi - lo)) / (pHi - pLo);
+      if (root >= lo && root <= hi) roots.push(root);
+    }
+  }
+  var uniq = [];
+  roots.sort((a, b) => a - b);
+  for (var r of roots) {
+    if (!uniq.length || Math.abs(r - uniq[uniq.length - 1]) > 0.005) uniq.push(r);
+  }
+  return uniq;
+}
+
+function hldPickExpBe(group, roots, spot) {
+  if (roots == null || !roots.length) return null;
+  var valid = roots.filter((r) => r >= 0 && Number.isFinite(r));
+  if (!valid.length) return null;
+  var s = hldValidSpot(spot) ? Number(spot) : null;
+
+  var signed = (root) => {
+    var eps = 0.05;
+    var below = hldGroupExpPnlPerShare(group, Math.max(0, root - eps));
+    var above = hldGroupExpPnlPerShare(group, root + eps);
+    if (below == null || above == null) return 0;
+    if (below < 0 && above > 0) return 1;
+    if (below > 0 && above < 0) return -1;
+    return 0;
+  };
+
+  var upward = valid.filter((r) => signed(r) > 0);
+  if (s != null && upward.length) {
+    var above = upward.filter((r) => r >= s - 0.01);
+    if (above.length) return above[0];
+    return upward[upward.length - 1];
+  }
+  if (upward.length) return upward[0];
+  return valid[0];
+}
+
+/**
+ * Display-only expiration breakeven for the strike ladder (not health/Laura).
+ */
+function hldEstimateLadderBreakeven(group, spot) {
+  if (!group) return null;
+  var roots = hldFindExpBeRoots(group);
+  if (roots == null) return null;
+  return hldPickExpBe(group, roots, spot);
 }
 
 function hldLadderBeLineLabel(strike) {
@@ -9509,25 +9592,32 @@ function hldLadderLegend(markers) {
   return out;
 }
 
-function hldResolveLadderOverlaps(markers, domainMin, domainMax, thresholdPct = 8) {
+function hldResolveLadderOverlaps(markers, domainMin, domainMax, thresholdPct = 5) {
   var enriched = (markers || []).map((m) => ({
     ...m,
     pct: hldLadderPct(m.strike, domainMin, domainMax),
-    labelStack: 0,
   }));
-  enriched.sort((a, b) => a.pct - b.pct);
-  for (var i = 1; i < enriched.length; i++) {
-    for (var j = 0; j < i; j++) {
-      if (Math.abs(enriched[i].pct - enriched[j].pct) < thresholdPct) {
-        enriched[i].labelStack = Math.max(enriched[i].labelStack, enriched[j].labelStack + 1);
-      }
+  var spots = enriched
+    .filter((m) => m.kind === 'spot')
+    .map((m) => ({ ...m, labelRow: -1, labelStack: 0 }));
+  var rest = enriched.filter((m) => m.kind !== 'spot').sort((a, b) => a.pct - b.pct);
+  var placed = [];
+  for (var m of rest) {
+    var row = 0;
+    for (;;) {
+      var clash = placed.some(
+        (p) => p.labelRow === row && Math.abs(p.pct - m.pct) < thresholdPct,
+      );
+      if (!clash) break;
+      row += 1;
     }
+    placed.push({ ...m, labelRow: row, labelStack: row });
   }
-  return enriched;
+  return [...spots, ...placed];
 }
 
 function hldBuildLadderLayout(group, spot) {
-  var be = hldEstimateLadderBreakeven(group);
+  var be = hldEstimateLadderBreakeven(group, spot);
   var pack = hldCollectLadderPoints(group, spot, be);
   if (!pack.domain || !(pack.markers || []).length) return null;
   var dom = pack.domain;
@@ -11714,26 +11804,32 @@ function renderHoldingsStrikeLadderHtml(group) {
   var spot = q && q.price != null ? Number(q.price) : null;
   var layout = hldBuildLadderLayout(group, spot);
   if (!layout || !(layout.markers || []).length) return '';
-  var stackCls = function(n) { return n > 0 ? (' is-label-stack-' + Math.min(n, 2)) : ''; };
+  var rowCls = function(m) {
+    if (m.labelRow === -1) return '';
+    var r = m.labelRow != null ? m.labelRow : 0;
+    return r > 0 ? (' is-ladder-row-' + Math.min(r, 3)) : '';
+  };
   var html = '<div class="holdings-strike-ladder">';
-  html += '<div class="holdings-ladder-track">';
+  html += '<div class="holdings-ladder-rail">';
+  html += '<div class="holdings-ladder-track" aria-hidden="true"></div>';
   layout.markers.forEach(function(m) {
     var pct = m.pct != null ? m.pct : hldLadderPct(m.strike, layout.domain.min, layout.domain.max);
     var tip = holdingEsc(m.tooltip || '');
-    var stack = stackCls(m.labelStack || 0);
+    var row = rowCls(m);
     var align = m.alignClass || hldLadderLabelAlignClass(pct);
     if (m.kind === 'breakeven') {
-      html += '<div class="holdings-ladder-be-wrap ' + align + stack + '" style="left:' + pct + '%" title="' + tip + '">';
+      html += '<div class="holdings-ladder-be-wrap ' + align + row + '" style="left:' + pct + '%" title="' + tip + '">';
       html += '<div class="holdings-ladder-be-line"></div>';
       html += '<span class="holdings-ladder-be-label">' + holdingEsc(m.lineLabel || m.label || '') + '</span></div>';
       return;
     }
     if (m.kind === 'spot') {
-      html += '<div class="holdings-ladder-spot ' + align + stack + '" style="left:' + pct + '%" title="' + tip + '">';
-      html += '<span>' + holdingEsc(m.lineLabel || m.label || '') + '</span></div>';
+      html += '<div class="holdings-ladder-spot ' + align + '" style="left:' + pct + '%" title="' + tip + '">';
+      html += '<span class="holdings-ladder-spot-label">' + holdingEsc(m.lineLabel || m.label || '') + '</span>';
+      html += '<span class="holdings-ladder-spot-dot"></span></div>';
       return;
     }
-    var cls = 'holdings-ladder-pin is-' + String(m.kind).replace(/_/g, '-') + ' ' + align + stack;
+    var cls = 'holdings-ladder-pin is-' + String(m.kind).replace(/_/g, '-') + ' ' + align + row;
     html += '<div class="' + cls + '" style="left:' + pct + '%" title="' + tip + '">';
     html += '<span>' + holdingEsc(m.lineLabel || m.label || '') + '</span></div>';
   });
