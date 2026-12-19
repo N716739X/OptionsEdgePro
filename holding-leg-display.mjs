@@ -217,49 +217,129 @@ export function strikeLadderPct(strike, domainMin, domainMax) {
   return Math.min(100, Math.max(0, raw));
 }
 
-/**
- * Display-only breakeven for the strike ladder tick (not used by health/Laura).
- */
-export function estimateLadderBreakeven(group) {
-  if (!group) return null;
-  const strat = group.strategy;
+function intrinsicPerShare(right, strike, S) {
+  const K = num(strike);
+  if (K == null || S == null) return 0;
+  if (right === 'call') return Math.max(S - K, 0);
+  return Math.max(K - S, 0);
+}
 
-  if (strat === 'SL' || strat === 'MSL') {
-    const k = longCallStrikeFromGroup(group);
-    const signed = signedOptionNetPerShare(group);
-    if (k == null || signed == null) return null;
-    return k + signed.perShare;
+/** Per-share expiration P&L for one leg (options: contracts via units; stock: shares). */
+function legExpirationPnlPerShare(position, units, S, group) {
+  const p = position || {};
+  const u = unitsOf(p, units);
+  if (u == null || u === 0) return { pnl: 0, ok: true };
+  if (p.type === 'stock') {
+    const c = num(p.avgCost);
+    if (c == null) return { pnl: null, ok: false };
+    // Options on the ladder are per contract (1 = 100 sh); stock avgCost is per share.
+    const sharesPerContract = 100;
+    return { pnl: (u / sharesPerContract) * (S - c), ok: true };
   }
-  if (strat === 'CC') {
-    const basis = stockBasisPerShare(group);
-    const credit = shortPremiumPerShare(group, 'call');
-    if (basis == null || credit == null) return null;
-    return basis - credit;
+  if (p.type === 'option' && p.option) {
+    let c = num(p.avgCost);
+    const K = num(p.option.strike);
+    if (c == null && group && group.strategy === 'CSP' && p.option.right === 'put' && u < 0) {
+      c = cspCreditPerShare(group);
+    }
+    if (c == null || K == null) return { pnl: null, ok: false };
+    const I = intrinsicPerShare(p.option.right, K, S);
+    return { pnl: u * (I - c), ok: true };
   }
-  if (strat === 'CSP') {
-    const k = num(group.strike);
-    const credit = cspCreditPerShare(group);
-    if (k == null || credit == null) return null;
-    return k - credit;
+  return { pnl: 0, ok: true };
+}
+
+/**
+ * Total expiration P&L per synthetic share (option legs in contract units; stock in shares).
+ */
+export function groupExpirationPnlPerShare(group, S) {
+  if (S == null || !Number.isFinite(S) || S < 0) return null;
+  let total = 0;
+  for (const leg of (group && group.legs) || []) {
+    const part = legExpirationPnlPerShare(leg.position, leg.units, S, group);
+    if (!part.ok || part.pnl == null) return null;
+    total += part.pnl;
   }
-  if (strat === 'Collar') {
-    const basis = stockBasisPerShare(group);
-    const callCredit = shortPremiumPerShare(group, 'call');
-    const putDebit = (() => {
-      for (const leg of group.legs || []) {
-        const p = leg.position || {};
-        if (p.type === 'option' && p.option && p.option.right === 'put' && unitsOf(p, leg.units) > 0) {
-          const c = num(p.avgCost);
-          if (c != null) return Math.abs(c);
-        }
+  return total;
+}
+
+function collectExpirationPnlKnots(group) {
+  const knots = new Set([0]);
+  let maxStrike = 0;
+  for (const leg of (group && group.legs) || []) {
+    const p = leg.position || {};
+    if (p.type === 'option' && p.option) {
+      const K = num(p.option.strike);
+      if (K != null) {
+        knots.add(K);
+        if (K > maxStrike) maxStrike = K;
       }
-      return null;
-    })();
-    if (basis == null) return null;
-    const netCredit = (callCredit || 0) - (putDebit || 0);
-    return basis - netCredit;
+    }
   }
-  return null;
+  const hi = Math.max(maxStrike * 10 + 1000, 1000);
+  knots.add(hi);
+  return [...knots].sort((a, b) => a - b);
+}
+
+/** All segment-contained roots where P&L crosses zero. */
+export function findExpirationBreakevenRoots(group) {
+  const knots = collectExpirationPnlKnots(group);
+  const roots = [];
+  for (let i = 0; i < knots.length - 1; i++) {
+    const lo = knots[i];
+    const hi = knots[i + 1];
+    const pLo = groupExpirationPnlPerShare(group, lo);
+    const pHi = groupExpirationPnlPerShare(group, hi);
+    if (pLo == null || pHi == null) return null;
+    if (pLo === 0) roots.push(lo);
+    if (pHi === 0) roots.push(hi);
+    if (pLo * pHi < 0) {
+      const root = lo + ((0 - pLo) * (hi - lo)) / (pHi - pLo);
+      if (root >= lo && root <= hi) roots.push(root);
+    }
+  }
+  const uniq = [];
+  roots.sort((a, b) => a - b);
+  for (const r of roots) {
+    if (!uniq.length || Math.abs(r - uniq[uniq.length - 1]) > 0.005) uniq.push(r);
+  }
+  return uniq;
+}
+
+export function pickDisplayExpirationBreakeven(group, roots, spot) {
+  if (roots == null || !roots.length) return null;
+  const valid = roots.filter((r) => r >= 0 && Number.isFinite(r));
+  if (!valid.length) return null;
+  const s = validSpot(spot) ? Number(spot) : null;
+
+  const signed = (root) => {
+    const eps = 0.05;
+    const below = groupExpirationPnlPerShare(group, Math.max(0, root - eps));
+    const above = groupExpirationPnlPerShare(group, root + eps);
+    if (below == null || above == null) return 0;
+    if (below < 0 && above > 0) return 1;
+    if (below > 0 && above < 0) return -1;
+    return 0;
+  };
+
+  const upward = valid.filter((r) => signed(r) > 0);
+  if (s != null && upward.length) {
+    const above = upward.filter((r) => r >= s - 0.01);
+    if (above.length) return above[0];
+    return upward[upward.length - 1];
+  }
+  if (upward.length) return upward[0];
+  return valid[0];
+}
+
+/**
+ * Display-only expiration breakeven for the strike ladder (not health/Laura).
+ */
+export function estimateLadderBreakeven(group, spot) {
+  if (!group) return null;
+  const roots = findExpirationBreakevenRoots(group);
+  if (roots == null) return null;
+  return pickDisplayExpirationBreakeven(group, roots, spot);
 }
 
 export function ladderBreakevenLineLabel(strike) {
@@ -300,25 +380,32 @@ export function ladderLegendForMarkers(markers) {
   return out;
 }
 
-export function resolveLadderLabelOverlaps(markers, domainMin, domainMax, thresholdPct = 8) {
+export function resolveLadderLabelOverlaps(markers, domainMin, domainMax, thresholdPct = 5) {
   const enriched = (markers || []).map((m) => ({
     ...m,
     pct: strikeLadderPct(m.strike, domainMin, domainMax),
-    labelStack: 0,
   }));
-  enriched.sort((a, b) => a.pct - b.pct);
-  for (let i = 1; i < enriched.length; i++) {
-    for (let j = 0; j < i; j++) {
-      if (Math.abs(enriched[i].pct - enriched[j].pct) < thresholdPct) {
-        enriched[i].labelStack = Math.max(enriched[i].labelStack, enriched[j].labelStack + 1);
-      }
+  const spots = enriched
+    .filter((m) => m.kind === 'spot')
+    .map((m) => ({ ...m, labelRow: -1, labelStack: 0 }));
+  const rest = enriched.filter((m) => m.kind !== 'spot').sort((a, b) => a.pct - b.pct);
+  const placed = [];
+  for (const m of rest) {
+    let row = 0;
+    for (;;) {
+      const clash = placed.some(
+        (p) => p.labelRow === row && Math.abs(p.pct - m.pct) < thresholdPct,
+      );
+      if (!clash) break;
+      row += 1;
     }
+    placed.push({ ...m, labelRow: row, labelStack: row });
   }
-  return enriched;
+  return [...spots, ...placed];
 }
 
 export function buildStrikeLadderLayout(group, spot) {
-  const be = estimateLadderBreakeven(group);
+  const be = estimateLadderBreakeven(group, spot);
   const pack = collectStrikeLadderPoints(group, spot, be);
   if (!pack.domain || !(pack.markers || []).length) return null;
   const dom = pack.domain;

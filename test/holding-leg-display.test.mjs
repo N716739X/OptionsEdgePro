@@ -4,7 +4,9 @@ import {
   buildStrikeLadderLayout,
   collectStrikeLadderPoints,
   estimateLadderBreakeven,
+  findExpirationBreakevenRoots,
   formatGroupNetBasisLine,
+  groupExpirationPnlPerShare,
   holdingLegRoleLabel,
   ladderBreakevenLineLabel,
   ladderLegendForMarkers,
@@ -28,6 +30,10 @@ function optLeg(strike, right, units, avgCost) {
     units,
     qty: Math.abs(units),
   };
+}
+
+function near(a, b, tol = 0.02) {
+  assert.ok(Math.abs(a - b) <= tol, `${a} vs ${b}`);
 }
 
 test('holdingLegRoleLabel MSL legs', () => {
@@ -81,12 +87,14 @@ test('collectStrikeLadderPoints includes spot and breakeven', () => {
     strategy: 'MSL',
     callStrike: 90,
     legs: [
-      optLeg(90, 'call', 1),
-      optLeg(145, 'put', -1),
-      optLeg(110, 'put', 1),
+      optLeg(90, 'call', 1, 55),
+      optLeg(145, 'put', -1, 54),
+      optLeg(110, 'put', 1, 0.5),
     ],
   };
-  const { markers, domain } = collectStrikeLadderPoints(group, 132.26, 95);
+  const be = estimateLadderBreakeven(group, 132.26);
+  assert.ok(be != null);
+  const { markers, domain } = collectStrikeLadderPoints(group, 132.26, be);
   assert.ok(domain);
   const kinds = markers.map((m) => m.kind);
   assert.ok(kinds.includes('spot'));
@@ -107,7 +115,7 @@ test('signedOptionNetPerShare debits long legs and credits shorts', () => {
   const signed = signedOptionNetPerShare(group);
   assert.equal(signed.perShare, 62 + 0.85 - 61.5);
   assert.equal(formatGroupNetBasisLine(group), '$1.35/sh net debit');
-  assert.equal(estimateLadderBreakeven(group), 100 + signed.perShare);
+  near(estimateLadderBreakeven(group), 125.68, 0.05);
 });
 
 test('collectStrikeLadderPoints omits invalid spot', () => {
@@ -118,23 +126,27 @@ test('collectStrikeLadderPoints omits invalid spot', () => {
   assert.ok(withReal.markers.some((m) => m.kind === 'spot' && m.strike === 204.26));
 });
 
-/** Example-shaped fixtures (premiums illustrative; formula is call + signed net / sh). */
-test('MSL breakeven SPCX-shaped fixture', () => {
-  const spcx = {
-    strategy: 'MSL',
-    symbol: 'SPCX',
-    callStrike: 100,
-    legs: [
-      optLeg(100, 'call', 1, 62),
-      optLeg(120, 'put', 1, 0.85),
-      optLeg(150, 'put', -1, 61.5),
-    ],
+test('NVDA split-strike SL exact expiration breakeven', () => {
+  const group = {
+    strategy: 'SL',
+    symbol: 'NVDA',
+    legs: [optLeg(140, 'call', 1, 5), optLeg(165, 'put', -1, 2.11)],
   };
-  const be = estimateLadderBreakeven(spcx);
-  assert.equal(be, 101.35);
+  assert.equal(signedOptionNetPerShare(group).perShare, 2.89);
+  near(estimateLadderBreakeven(group, 141.22), 153.95);
 });
 
-test('MSL breakeven SKHY-shaped fixture', () => {
+test('MRVL split-strike SL breakeven when short put is near call', () => {
+  const group = {
+    strategy: 'SL',
+    symbol: 'MRVL',
+    legs: [optLeg(75, 'call', 1, 30), optLeg(80, 'put', -1, 5.49)],
+  };
+  near(signedOptionNetPerShare(group).perShare, 24.51);
+  near(estimateLadderBreakeven(group, 99), 99.51);
+});
+
+test('MSL breakeven SKHY-shaped fixture (split put spread)', () => {
   const skhy = {
     strategy: 'MSL',
     symbol: 'SKHY',
@@ -145,9 +157,24 @@ test('MSL breakeven SKHY-shaped fixture', () => {
       optLeg(160, 'put', -1, 54.33),
     ],
   };
-  const be = estimateLadderBreakeven(skhy);
-  assert.equal(be, 90 + (55 + 0.5 - 54.33));
-  assert.ok(be < 120);
+  near(signedOptionNetPerShare(skhy).perShare, 1.17);
+  near(estimateLadderBreakeven(skhy), 125.59, 0.02);
+  near(groupExpirationPnlPerShare(skhy, 160), 68.83, 0.02);
+  near(groupExpirationPnlPerShare(skhy, 110), -31.17, 0.02);
+});
+
+test('MSL breakeven SPCX-shaped fixture (exact piecewise root)', () => {
+  const spcx = {
+    strategy: 'MSL',
+    symbol: 'SPCX',
+    callStrike: 100,
+    legs: [
+      optLeg(100, 'call', 1, 62),
+      optLeg(120, 'put', 1, 0.85),
+      optLeg(150, 'put', -1, 61.5),
+    ],
+  };
+  near(estimateLadderBreakeven(spcx), 125.68, 0.05);
 });
 
 test('MSL breakeven PLTR-shaped fixture', () => {
@@ -161,9 +188,11 @@ test('MSL breakeven PLTR-shaped fixture', () => {
       optLeg(115, 'put', -1, 58.38),
     ],
   };
-  const be = estimateLadderBreakeven(pltr);
-  assert.equal(be, 140 + (58 + 1.5 - 58.38));
-  assert.ok(be > 140 && be < 145);
+  const roots = findExpirationBreakevenRoots(pltr);
+  assert.ok(roots && roots.length >= 1);
+  const be = estimateLadderBreakeven(pltr, 150);
+  assert.ok(roots.some((r) => Math.abs(r - be) < 0.05));
+  near(groupExpirationPnlPerShare(pltr, be), 0, 0.05);
 });
 
 test('estimateLadderBreakeven CSP strike minus credit per share', () => {
@@ -182,9 +211,27 @@ test('estimateLadderBreakeven CSP strike minus credit per share', () => {
       qty: 1,
     }],
   };
-  assert.equal(estimateLadderBreakeven(group), 115 - 1.856);
+  near(estimateLadderBreakeven(group), 115 - 1.856);
   group.legs[0].position.avgCost = null;
-  assert.ok(Math.abs(estimateLadderBreakeven(group) - (115 - 1.856)) < 0.01);
+  near(estimateLadderBreakeven(group), 115 - 1.856, 0.02);
+});
+
+test('PLTR CSP breakeven $96.44 with $18.56/sh credit', () => {
+  const group = {
+    strategy: 'CSP',
+    strike: 115,
+    legs: [{
+      position: {
+        type: 'option',
+        avgCost: 18.56,
+        option: { strike: 115, right: 'put', expiry: '2028-12-15' },
+        units: -1,
+      },
+      units: -1,
+      qty: 1,
+    }],
+  };
+  near(estimateLadderBreakeven(group), 96.44);
 });
 
 test('estimateLadderBreakeven CC share basis minus call credit', () => {
@@ -205,7 +252,21 @@ test('estimateLadderBreakeven CC share basis minus call credit', () => {
       },
     ],
   };
-  assert.equal(estimateLadderBreakeven(group), 200 - 4.5);
+  near(estimateLadderBreakeven(group), 200 - 4.5);
+});
+
+test('Collar breakeven uses stock basis and both option legs', () => {
+  const group = {
+    strategy: 'Collar',
+    legs: [
+      { position: { type: 'stock', avgCost: 100, units: 100 }, units: 100, qty: 100 },
+      optLeg(130, 'call', -1, 3),
+      optLeg(90, 'put', 1, 2),
+    ],
+  };
+  const be = estimateLadderBreakeven(group, 105);
+  assert.ok(be != null);
+  near(groupExpirationPnlPerShare(group, be), 0, 0.05);
 });
 
 test('ladder breakeven label and legend', () => {
@@ -218,9 +279,23 @@ test('ladder breakeven label and legend', () => {
   assert.deepEqual(legend.map((x) => x.key), ['short_put', 'price', 'breakeven']);
 });
 
-test('resolveLadderLabelOverlaps stacks close markers', () => {
+test('resolveLadderLabelOverlaps puts spot above track and stacks close labels', () => {
   const dom = { min: 90, max: 210 };
   const placed = resolveLadderLabelOverlaps(
+    [
+      { kind: 'spot', strike: 141.22 },
+      { kind: 'breakeven', strike: 142.89 },
+      { kind: 'long_call', strike: 140 },
+    ],
+    dom.min,
+    dom.max,
+    5,
+  );
+  const spot = placed.find((m) => m.kind === 'spot');
+  const be = placed.find((m) => m.kind === 'breakeven');
+  assert.equal(spot.labelRow, -1);
+  assert.ok(be.labelRow >= 0);
+  const nvdaClose = resolveLadderLabelOverlaps(
     [
       { kind: 'short_put', strike: 115 },
       { kind: 'breakeven', strike: 113 },
@@ -229,8 +304,7 @@ test('resolveLadderLabelOverlaps stacks close markers', () => {
     dom.max,
     8,
   );
-  assert.equal(placed.length, 2);
-  assert.ok(placed.some((m) => m.labelStack >= 1));
+  assert.ok(nvdaClose.some((m) => m.labelRow >= 1));
 });
 
 test('buildStrikeLadderLayout includes breakeven tooltip and label', () => {
@@ -253,6 +327,8 @@ test('buildStrikeLadderLayout includes breakeven tooltip and label', () => {
   assert.ok(be);
   assert.equal(be.lineLabel, 'BE $96.44');
   assert.match(be.tooltip, /starts losing money/i);
+  const spot = layout.markers.find((m) => m.kind === 'spot');
+  assert.equal(spot.labelRow, -1);
 });
 
 test('sortGroupLegsForDisplay orders MSL upside before income', () => {
