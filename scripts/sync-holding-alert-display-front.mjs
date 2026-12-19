@@ -1,0 +1,122 @@
+/**
+ * Inject holding-alert-display.mjs into marketwatch-dev.html (browser Front names).
+ */
+import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const mjs = readFileSync(join(root, 'holding-alert-display.mjs'), 'utf8');
+
+const start = mjs.indexOf('export const HOLDING_ALERT_CHECK_SCHEDULE');
+const end = mjs.indexOf('export function buildHoldingAlertUiContext');
+const tailEnd = mjs.indexOf('\n', mjs.lastIndexOf('}'));
+if (start < 0 || end < 0) throw new Error('holding-alert-display.mjs slice anchors missing');
+
+let chunk = mjs.slice(start, end) + mjs.slice(end);
+
+const replacers = [
+  [/^export const HOLDING_ALERT_CHECK_SCHEDULE/gm, 'const HOLDING_ALERT_CHECK_SCHEDULE'],
+  [/^export function /gm, 'function ha'],
+  [/^function haholdingsByPositionIdFromList/gm, 'function haHoldingsByPosMap'],
+  [/^function hagroupLegPositionIds/gm, 'function haGroupLegIds'],
+  [/^function haisAlertActive/gm, 'function haIsActive'],
+  [/^function haalertMatchesGroup/gm, 'function haMatchesGroup'],
+  [/^function haalertMatchesPosition/gm, 'function haMatchesPosition'],
+  [/^function haalertsForGroup/gm, 'function haAlertsForGroup'],
+  [/^function haalertsForPosition/gm, 'function haAlertsForPosition'],
+  [/^function hacountActiveAlertsForGroup/gm, 'function haActiveCountGroup'],
+  [/^function hacountActiveAlertsForPosition/gm, 'function haActiveCountPosition'],
+  [/^function haclassifyAlertSourceTag/gm, 'function haSourceTag'],
+  [/^function haformatAlertDistanceText/gm, 'function haDistanceText'],
+  [/^function haformatLastCheckedLabel/gm, 'function haLastChecked'],
+  [/^function haenrichAlertRow/gm, 'function haEnrichRow'],
+  [/^function habuildGroupAlertPanelModel/gm, 'function haGroupPanel'],
+  [/^function haholdingGroupKey/gm, 'function haGroupKey'],
+  [/^function habuildHoldingAlertUiContext/gm, 'function haUiContext'],
+  [/\bnum\(/g, 'hmNum('],
+  [/^function num\(v\)[\s\S]*?^}\n/m, ''],
+  [/\bmrValueForSymbol\(/g, 'haMrVal('],
+  [/^function haMrVal\(/m, 'function haMrVal('],
+  [/\bholdingAlertFingerprint\(/g, 'hmAlertFingerprint('],
+  [/\blauraHoldingAlertPresets\(/g, 'hmLauraAlertPresets('],
+  [/\balertSummaryLabel\(/g, 'haAlertLabel('],
+  [/\bevaluateHoldingAlert\(/g, 'haEvaluate('],
+  [/\bdaysToExpiry\(/g, 'hmDaysToExpiry('],
+];
+
+for (const [re, to] of replacers) chunk = chunk.replace(re, to);
+
+chunk = chunk.replace(/^function hmNum\(v\) \{[\s\S]*?^}\n\n/m, '');
+
+chunk = chunk.replace(
+  /^function haMrVal\(mrMap, sym\) {[\s\S]*?^}\n/m,
+  `function haMrVal(mrMap, sym) {
+  var row = mrMap && mrMap[sym];
+  if (row == null) return null;
+  if (typeof row === 'number') return row;
+  if (row.value != null) return hmNum(row.value);
+  return null;
+}
+function haAlertLabel(alert) {
+  var p = (alert && alert.params) || {};
+  switch (alert.type) {
+    case 'price_above': return alert.symbol + ' above $' + p.price;
+    case 'price_below': return alert.symbol + ' below $' + p.price;
+    case 'option_near_strike_pct': return 'Short option within ' + p.pct + '% of strike';
+    case 'option_dte': return 'Option ≤ ' + p.days + ' DTE';
+    case 'mr_plus_2': return alert.symbol + ' MR ≥ +2';
+    case 'mr_minus_2': return alert.symbol + ' MR ≤ −2';
+    default: return alert.type;
+  }
+}
+function haEvaluate(alert, ctx) {
+  if (!alert || alert.armed === 0 || alert.armed === false) return null;
+  var type = alert.type, sym = String(alert.symbol || '').toUpperCase();
+  var quote = ctx.quotes && ctx.quotes[sym];
+  var mrV = haMrVal(ctx.mrMap, sym);
+  if (type === 'price_above') {
+    var thrA = hmNum(alert.params.price);
+    if (quote != null && thrA != null && quote >= thrA) return sym + ' above $' + thrA;
+  }
+  if (type === 'price_below') {
+    var thrB = hmNum(alert.params.price);
+    if (quote != null && thrB != null && quote <= thrB) return sym + ' below $' + thrB;
+  }
+  if (type === 'mr_plus_2' && mrV != null && mrV >= 2) return sym + ' MR +2';
+  if (type === 'mr_minus_2' && mrV != null && mrV <= -2) return sym + ' MR −2';
+  var pos = alert.positionId && ctx.holdingsByPositionId ? ctx.holdingsByPositionId[String(alert.positionId)] : null;
+  if (type === 'option_near_strike_pct' && pos && pos.type === 'option' && hmNum(pos.units) < 0) {
+    var strike = hmNum(pos.option && pos.option.strike), pct = hmNum(alert.params.pct);
+    if (quote != null && strike != null && pct != null) {
+      var distPct = Math.abs(quote - strike) / strike * 100;
+      if (distPct <= pct) return 'near strike';
+    }
+  }
+  if (type === 'option_dte' && pos && pos.type === 'option') {
+    var dte = hmDaysToExpiry(pos.option && pos.option.expiry), maxDays = hmNum(alert.params.days);
+    if (dte != null && maxDays != null && dte <= maxDays) return 'dte';
+  }
+  return null;
+}
+`,
+);
+
+const block =
+  '/* HOLDING_ALERT_DISPLAY_SYNC_START — generated by scripts/sync-holding-alert-display-front.mjs */\n' +
+  chunk.trim() +
+  '\n/* HOLDING_ALERT_DISPLAY_SYNC_END */\n';
+
+const htmlPath = join(root, 'marketwatch-dev.html');
+let html = readFileSync(htmlPath, 'utf8');
+const markerRe = /\/\* HOLDING_ALERT_DISPLAY_SYNC_START[\s\S]*?\/\* HOLDING_ALERT_DISPLAY_SYNC_END \*\//;
+if (markerRe.test(html)) {
+  html = html.replace(markerRe, () => block.trimEnd());
+} else {
+  const anchor = 'function hmDaysToExpiry(iso, now) {';
+  const idx = html.indexOf(anchor);
+  if (idx < 0) throw new Error('hmDaysToExpiry anchor not found');
+  html = html.slice(0, idx) + block + html.slice(idx);
+}
+writeFileSync(htmlPath, html);
+console.log('Synced holding-alert-display front block');
