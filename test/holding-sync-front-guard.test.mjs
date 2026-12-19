@@ -74,6 +74,21 @@ test('HOLDING_ALERT_DISPLAY sync block has no un-renamed holding-alerts helpers'
   );
 });
 
+test('HOLDING_HEALTH sync block has no un-renamed holding-health exports', () => {
+  const block = syncBlockBetween('HOLDING_HEALTH_SYNC_START', 'HOLDING_HEALTH_SYNC_END');
+  const exports = exportedBindingNames('holding-health.mjs');
+  const allowed = new Set(['HEALTH_RULES']);
+  const forbidden = exports.filter((n) => !allowed.has(n));
+  assertNoBareIdentifiers(block, forbidden, 'holding-health');
+  assertNoBareIdentifiers(
+    block,
+    ['cushionAboveStrike', 'distanceBelowStrike', 'shortPutStrikeForGroup', 'shortCallStrikeForGroup',
+      'summarizeGroupPnl', 'mslRollWindowOpen', 'daysToExpiry', 'countActiveAlertsForGroup', 'countActiveAlertsForPosition'],
+    'holding-health imports',
+  );
+  assert.doesNotMatch(block, /\bHEALTH_RULES\b/, 'HEALTH_RULES must be HH_RULES in HTML');
+});
+
 test('HOLDING_MANAGE sync block has no un-renamed symbols from holding-manage front slice', () => {
   const block = syncBlockBetween('HOLDING_MANAGE_SYNC_START', 'HOLDING_MANAGE_SYNC_END');
   assertNoBareIdentifiers(
