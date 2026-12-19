@@ -3795,6 +3795,42 @@ function setMrStatus(text) {
   var el = document.getElementById('mr-status');
   if (el) el.textContent = text || '';
 }
+
+var _rollTicketCopyStore = {};
+var _rollTicketCopySeq = 0;
+function stashRollTicketCopy(plain, tos) {
+  var id = 'rt' + (++_rollTicketCopySeq);
+  _rollTicketCopyStore[id] = { plain: plain, tos: tos };
+  return id;
+}
+function copyRollTicketKind(id, kind, btn) {
+  var row = _rollTicketCopyStore[id];
+  if (!row) return;
+  var text = kind === 'tos' ? row.tos : row.plain;
+  var done = function(ok) {
+    if (!btn) return;
+    var prev = btn.textContent;
+    btn.textContent = ok ? 'Copied ✓' : 'Copy failed';
+    setTimeout(function() { btn.textContent = prev; }, 1200);
+  };
+  var fallback = function() {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand('copy');
+      ta.remove();
+      done(!!ok);
+    } catch (e) { done(false); }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function() { done(true); }).catch(fallback);
+  } else fallback();
+}
 function copyMrText(text, btn) {
   var done = function(ok) {
     if (!btn) return;
@@ -16793,6 +16829,144 @@ async function loadMslAdjExpirations(tickerOverride, wantExp) {
 }
 
 // ═══════════════════════════════════════════════════════
+/* MSL_ROLL_TICKET_SYNC_START — scripts/sync-msl-roll-ticket-front.mjs */
+function mrtSpreadKind(spec) {
+  var expC = String(spec.expiryClose || spec.expiry || '').slice(0, 10);
+  var expO = String(spec.expiryOpen || spec.expiry || '').slice(0, 10);
+  if (!expC || !expO || expC === expO) return 'VERTICAL';
+  var k1 = hmNum(spec.closeStrike);
+  var k2 = hmNum(spec.openStrike);
+  if (k1 != null && k2 != null && Math.abs(k1 - k2) < 0.001) return 'CALENDAR';
+  return 'DIAGONAL';
+}
+var TOS_MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+function mrtFormatStrike(k) {
+  var n = hmNum(k);
+  if (n == null) return '—';
+  return Math.abs(n - Math.round(n)) < 0.001 ? String(Math.round(n)) : n.toFixed(2);
+}
+
+/** @param {string} dateStr - ISO YYYY-MM-DD */
+function mrtTosExpiry(dateStr) {
+  var s = String(dateStr || '').trim();
+  if (!s) return '';
+  var d = new Date(s.includes('T') ? s : `${s}T12:00:00Z`);
+  if (Number.isNaN(d.getTime())) return '';
+  var day = d.getUTCDate();
+  var mon = TOS_MONTHS[d.getUTCMonth()];
+  var yy = String(d.getUTCFullYear()).slice(-2);
+  return `${day} ${mon} ${yy}`;
+}
+
+/**
+ * Positive = net debit per share; negative = net credit.
+ * @param {object} spec
+ */
+function mrtRollNetPerShare(spec) {
+  if (spec.netAmountPerShare != null && Number.isFinite(Number(spec.netAmountPerShare))) {
+    return Number(spec.netAmountPerShare);
+  }
+  var a = Math.abs(hmNum(spec.amountPerShare) || 0);
+  if (!a) return 0;
+  return spec.isCredit ? -a : a;
+}
+
+/**
+ * @param {object} spec
+ * @param {string} spec.ticker
+ * @param {'call'|'put'} spec.right
+ * @param {number} spec.closeStrike
+ * @param {number} spec.openStrike
+ * @param {string} spec.expiryClose
+ * @param {string} [spec.expiryOpen]
+ * @param {number} [spec.quantity]
+ * @param {number} [spec.amountPerShare]
+ * @param {boolean} [spec.isCredit]
+ * @param {string} [spec.label]
+ */
+function mrtPlainTicket(spec) {
+  var sym = String(spec.ticker || '').toUpperCase();
+  var right = spec.right === 'put' ? 'PUT' : 'CALL';
+  var label = spec.label || `${right} roll`;
+  var expC = String(spec.expiryClose || spec.expiry || '').slice(0, 10);
+  var expO = String(spec.expiryOpen || spec.expiryClose || spec.expiry || '').slice(0, 10);
+  var qty = Math.max(1, Math.abs(hmNum(spec.quantity) || 1));
+  var net = mrtRollNetPerShare(spec);
+  var perContract = Math.abs(net) * 100 * qty;
+
+  var lines = [
+    `${sym} — ${label}`,
+    `SELL TO CLOSE ${expC} $${mrtFormatStrike(spec.closeStrike)} ${right}`,
+    `BUY TO OPEN ${expO} $${mrtFormatStrike(spec.openStrike)} ${right}`,
+  ];
+  if (qty > 1) lines.push(`Quantity: ${qty} contract${qty === 1 ? '' : 's'}`);
+  if (net < 0) {
+    lines.push(`Net CREDIT $${Math.abs(net).toFixed(2)}/share ($${perContract.toFixed(0)} total)`);
+  } else if (net > 0) {
+    lines.push(`Net DEBIT $${net.toFixed(2)}/share ($${perContract.toFixed(0)} total)`);
+  } else {
+    lines.push('Net: even');
+  }
+  lines.push('Reference only — Not advice.');
+  return lines.join('\n');
+}
+
+function mrtTosTicket(spec) {
+  var sym = String(spec.ticker || '').toUpperCase();
+  var right = spec.right === 'put' ? 'PUT' : 'CALL';
+  var qty = Math.max(1, Math.abs(hmNum(spec.quantity) || 1));
+  var k1 = hmNum(spec.closeStrike);
+  var k2 = hmNum(spec.openStrike);
+  var low = k1 != null && k2 != null ? Math.min(k1, k2) : (k1 ?? k2);
+  var high = k1 != null && k2 != null ? Math.max(k1, k2) : (k1 ?? k2);
+  var expC = mrtTosExpiry(spec.expiryClose || spec.expiry);
+  var expO = mrtTosExpiry(spec.expiryOpen || spec.expiryClose || spec.expiry);
+  var net = mrtRollNetPerShare(spec);
+  var isCredit = net < 0;
+  var side = isCredit ? 'SELL' : 'BUY';
+  var qtySign = isCredit ? '-' : '+';
+  var price = Math.abs(net).toFixed(2);
+  var kind = mrtSpreadKind(spec);
+
+  if (kind === 'VERTICAL') {
+    return `${side} ${qtySign}${qty} VERTICAL ${sym} 100 ${expC} ${mrtFormatStrike(low)}/${mrtFormatStrike(high)} ${right} @${price} LMT`;
+  }
+  if (kind === 'CALENDAR') {
+    var strike = mrtFormatStrike(k1 ?? k2);
+    return `${side} ${qtySign}${qty} CALENDAR ${sym} 100 ${expC} ${expO} ${strike} ${right} @${price} LMT`;
+  }
+  return `${side} ${qtySign}${qty} DIAGONAL ${sym} 100 ${expC} ${expO} ${mrtFormatStrike(low)}/${mrtFormatStrike(high)} ${right} @${price} LMT`;
+}
+
+function mrtBuildTicketSpec({
+  ticker,
+  right,
+  closeStrike,
+  openStrike,
+  expiry,
+  expiryOpen,
+  amountPerShare,
+  isCredit,
+  quantity,
+  label,
+}) {
+  var exp = String(expiry || '').slice(0, 10);
+  return {
+    ticker,
+    right: right === 'put' ? 'put' : 'call',
+    closeStrike,
+    openStrike,
+    expiryClose: exp,
+    expiryOpen: String(expiryOpen || expiry || '').slice(0, 10),
+    expiry: exp,
+    amountPerShare,
+    isCredit: !!isCredit,
+    quantity: quantity != null ? quantity : 1,
+    label,
+  };
+}
+/* MSL_ROLL_TICKET_SYNC_END */
 /* MSL_ROLL_VERDICT_SYNC_START — scripts/sync-msl-roll-verdict-front.mjs */
 function hmNum(v) {
   var n = Number(v);
@@ -17912,17 +18086,39 @@ async function runMslAdjust() {
         '<div class="sc-row"><span class="sc-key">New breakeven (live est)</span><span class="sc-val">' + (newBE != null ? fmtDollar(newBE) : '—') + '</span></div>' +
       '</div></div></div>';
 
-      var rollTicket = function(heading, oldK, newK, cp, amtPerShare, pct, isCredit) {
-        var perContract = Math.abs(amtPerShare) * 100;
-        return '<div style="border:1px solid var(--border);border-radius:9px;padding:11px 13px;margin-bottom:9px;background:var(--surface2)">' +
+      var rollTicket = function(heading, oldK, newK, cp, amtPerShare, pct, isCredit, qty) {
+        var contracts = qty != null && qty > 0 ? qty : 1;
+        var perContract = Math.abs(amtPerShare) * 100 * contracts;
+        var spec = mrtBuildTicketSpec({
+          ticker: ticker,
+          right: cp === 'PUT' ? 'put' : 'call',
+          closeStrike: oldK,
+          openStrike: newK,
+          expiry: expiry,
+          amountPerShare: amtPerShare,
+          isCredit: isCredit,
+          quantity: contracts,
+          label: heading,
+        });
+        var plain = mrtPlainTicket(spec);
+        var tos = mrtTosTicket(spec);
+        var copyId = stashRollTicketCopy(plain, tos);
+        var escTos = tos.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        return '<div class="plan-roll-ticket-card" style="border:1px solid var(--border);border-radius:9px;padding:11px 13px;margin-bottom:9px;background:var(--surface2)">' +
           '<div style="font-size:11px;font-weight:800;color:var(--accent);margin-bottom:7px">' + heading + '</div>' +
           '<div style="font-family:monospace;font-size:13px;line-height:1.85">' +
             '<div><span style="display:inline-block;min-width:118px;color:var(--red);font-weight:800">SELL TO CLOSE</span> ' + expiry + ' <b>' + fmtDollar(oldK) + ' ' + cp + '</b></div>' +
             '<div><span style="display:inline-block;min-width:118px;color:var(--green);font-weight:800">BUY TO OPEN</span> ' + expiry + ' <b>' + fmtDollar(newK) + ' ' + cp + '</b></div></div>' +
           '<div style="font-size:12px;margin-top:7px">' + (isCredit
-            ? 'Net <b style="color:var(--green)">CREDIT $' + fmt(Math.abs(amtPerShare), 2) + '/sh</b> (+$' + fmt(perContract, 0) + '/contract)'
-            : 'Net <b style="color:var(--red)">DEBIT $' + fmt(Math.abs(amtPerShare), 2) + '/sh</b> (−$' + fmt(perContract, 0) + '/contract)') +
-            (pct !== null ? ' · ' + fmt(pct, 0) + '% of width' : '') + '</div></div>';
+            ? 'Net <b style="color:var(--green)">CREDIT $' + fmt(Math.abs(amtPerShare), 2) + '/sh</b> (+$' + fmt(perContract, 0) + (contracts > 1 ? ' total' : '/contract') + ')'
+            : 'Net <b style="color:var(--red)">DEBIT $' + fmt(Math.abs(amtPerShare), 2) + '/sh</b> (−$' + fmt(perContract, 0) + (contracts > 1 ? ' total' : '/contract') + ')') +
+            (pct !== null ? ' · ' + fmt(pct, 0) + '% of width' : '') + '</div>' +
+          '<div style="margin-top:10px;font-size:10px;font-weight:700;color:var(--text-muted)">Reference only — Not advice</div>' +
+          '<pre class="plan-roll-tos-preview" style="margin:6px 0 0;padding:8px;background:rgba(0,0,0,0.2);border-radius:6px;font-size:11px;white-space:pre-wrap;word-break:break-word;font-family:monospace">' + escTos + '</pre>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">' +
+          '<button type="button" class="btn-cancel" style="padding:4px 10px;font-size:11px" onclick="copyRollTicketKind(\'' + copyId + '\',\'plain\',this)">Copy ticket</button>' +
+          '<button type="button" class="btn-cancel" style="padding:4px 10px;font-size:11px" onclick="copyRollTicketKind(\'' + copyId + '\',\'tos\',this)">Copy TOS line</button>' +
+          '</div></div>';
       };
       candidatesInner += '<div class="chain-section"><h3>Order Tickets</h3>';
       if (bestCall) candidatesInner += rollTicket('① Call roll', callStrike, bestCall.strike, 'CALL', bestCall.amount, bestCall.pct, bestCall.isCredit);
