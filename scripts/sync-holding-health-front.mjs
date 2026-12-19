@@ -76,6 +76,9 @@ const replacers = [
   [/\bresolveHoldingsMr\(/g, 'hmResolveHoldingsMr('],
   [/\bbuildUngradedStockShareHealth\(/g, 'hmStockShareHealth('],
   [/\bnormalizeMrTicker\(/g, 'hmMrNormTicker('],
+  [/\bbuildMrGaugeModel\(/g, 'hmMrGaugeModel('],
+  [/\bgaugeFromCtx\(/g, 'hhMrGaugeFromCtx('],
+  [/^function gaugeFromCtx/gm, 'function hhMrGaugeFromCtx'],
 ];
 
 for (const [re, to] of replacers) chunk = chunk.replace(re, () => to);

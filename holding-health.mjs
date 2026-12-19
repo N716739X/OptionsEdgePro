@@ -15,6 +15,7 @@ import { daysToExpiry } from './snaptrade-holdings.mjs';
 import { countActiveAlertsForGroup, countActiveAlertsForPosition } from './holding-alert-display.mjs';
 import { formatHealthPrice, formatHealthStrike } from './holding-quote.mjs';
 import {
+  buildMrGaugeModel,
   buildUngradedStockShareHealth,
   normalizeMrTicker,
   resolveHoldingsMr,
@@ -531,6 +532,7 @@ export function scoreHoldingHealth(group, ctx) {
     reasons: bucket.map((r) => r.text),
     lauraLine: lines.lauraLine,
     safetyLine: lines.safetyLine,
+    mrGauge: gaugeFromCtx(ctx),
   };
 }
 
@@ -541,10 +543,13 @@ function stripHealthReasonPrefix(text) {
   return text;
 }
 
-function formatMrShort(mr) {
-  const n = num(mr);
-  if (n == null) return 'No MR feed';
-  return `MR ${n > 0 ? '+' : ''}${n.toFixed(2)}`;
+function gaugeFromCtx(ctx) {
+  let resolved = (ctx && ctx.mrResolved) || null;
+  if (!resolved && ctx && ctx.mr != null) {
+    resolved = { value: ctx.mr, updatedAt: ctx.mrUpdatedAt || null };
+  }
+  if (!resolved) resolved = { value: null, updatedAt: null };
+  return buildMrGaugeModel(resolved, ctx && ctx.now);
 }
 
 /** @param {Array<{ kind?: string, source?: string, text: string }>} bucket */
@@ -564,15 +569,14 @@ export function buildLauraVerdictLine(group, ctx, bucket) {
     if (/breakeven/i.test(raw)) return 'Laura: At/above breakeven — roll if you do not want assignment';
     if (/Through the cap/.test(raw)) return 'Laura: Through the cap — roll the collar forward';
     if (/Close short put/.test(raw)) return 'Laura: Close short put — worth 10–20% of credit';
-    if (/hold the short call/i.test(raw)) return `Laura: Hold — MR extended (${formatMrShort(ctx && ctx.mr)})`;
+    if (/hold the short call/i.test(raw)) return 'Laura: Hold — MR extended';
     return `Laura: ${raw.replace(/\s*\(Laura\)\s*$/i, '').trim()}`;
   }
-  const mr = formatMrShort(ctx && ctx.mr);
-  if (strat === 'MSL' || strat === 'SL') return `Laura: Hold — no bottom signal (${mr})`;
-  if (strat === 'CSP') return `Laura: Hold — no roll trigger (${mr})`;
-  if (strat === 'CC') return `Laura: Hold — short call OK (${mr})`;
-  if (strat === 'Collar') return `Laura: Hold — cap OK (${mr})`;
-  return `Laura: Hold (${mr})`;
+  if (strat === 'MSL' || strat === 'SL') return 'Laura: Hold — no bottom signal';
+  if (strat === 'CSP') return 'Laura: Hold — no roll trigger';
+  if (strat === 'CC') return 'Laura: Hold — short call OK';
+  if (strat === 'Collar') return 'Laura: Hold — cap OK';
+  return 'Laura: Hold';
 }
 
 export function buildSafetyNetLine(bucket) {
@@ -612,6 +616,7 @@ function scoreSimplePnlHealth(group, ctx, strat) {
     reasons: bucket.map((r) => r.text),
     lauraLine: lines.lauraLine,
     safetyLine: lines.safetyLine,
+    mrGauge: gaugeFromCtx(ctx),
   };
 }
 

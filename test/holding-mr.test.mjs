@@ -36,11 +36,14 @@ test('buildUngradedStockShareHealth shows MR and age', () => {
   const h = buildUngradedStockShareHealth('TSLA', { value: 0.45, updatedAt: now - 2 * 3600000 }, now);
   assert.equal(h.ungraded, true);
   assert.equal(h.excludeFromSummary, true);
-  assert.match(h.primaryLine, /^Shares — MR \+0\.45 \(2h ago\)$/);
+  assert.equal(h.primaryLine, 'Shares');
+  assert.equal(h.mrGauge.signed, '+0.45');
+  assert.equal(h.mrGauge.ageCompact, '2h');
   assert.match(h.hintLine, /Not graded/);
 });
 
 test('buildUngradedStockShareHealth without MR', () => {
   const h = buildUngradedStockShareHealth('SKHY', { value: null, updatedAt: null });
-  assert.match(h.primaryLine, /Shares — No MR feed/);
+  assert.equal(h.primaryLine, 'Shares');
+  assert.equal(h.mrGauge.hasFeed, false);
 });
