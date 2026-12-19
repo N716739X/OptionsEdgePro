@@ -74,6 +74,14 @@ test('HOLDING_ALERT_DISPLAY sync block has no un-renamed holding-alerts helpers'
   );
 });
 
+test('HOLDING_HOLDINGS_SECTIONS sync block has no un-renamed exports', () => {
+  const block = syncBlockBetween('HOLDING_HOLDINGS_SECTIONS_SYNC_START', 'HOLDING_HOLDINGS_SECTIONS_SYNC_END');
+  const exports = exportedBindingNames('holding-holdings-sections.mjs');
+  const allowed = new Set(['HOLDINGS_EMPTY_HINTS', 'HOLDINGS_ALWAYS_VISIBLE_KEYS', 'HOLDINGS_INCOME_STRATEGY_KEYS']);
+  const forbidden = exports.filter((n) => !allowed.has(n));
+  assertNoBareIdentifiers(block, forbidden, 'holding-holdings-sections');
+});
+
 test('HOLDING_MR sync block has no un-renamed holding-mr exports', () => {
   const block = syncBlockBetween('HOLDING_MR_SYNC_START', 'HOLDING_MR_SYNC_END');
   const exports = exportedBindingNames('holding-mr.mjs');

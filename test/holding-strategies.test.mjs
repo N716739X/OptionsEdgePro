@@ -116,6 +116,20 @@ test('MSL groups three option legs on same expiry', () => {
   assert.equal(ungrouped.length, 0);
 });
 
+test('Collar: stock + long put + short call same expiry', () => {
+  const holdings = [
+    leg('stk', 'AAPL', 'stock', 200, null),
+    leg('lp', 'AAPL', 'option', 2, { strike: 180, expiry: '2026-06-20', right: 'put' }),
+    leg('sc', 'AAPL', 'option', -2, { strike: 220, expiry: '2026-06-20', right: 'call' }),
+  ];
+  const { groups, ungrouped } = groupHoldingsByStrategy(holdings);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].strategy, 'Collar');
+  assert.equal(groups[0].putStrike, 180);
+  assert.equal(groups[0].callStrike, 220);
+  assert.equal(ungrouped.length, 0);
+});
+
 test('CSP labels naked short put', () => {
   const holdings = [
     leg('p', 'AAPL', 'option', -2, { strike: 170, expiry: '2026-03-20', right: 'put' }),
