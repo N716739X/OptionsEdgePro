@@ -32,10 +32,9 @@ test('confluence detects price at or below SMA or support', () => {
   assert.equal(mslPriceConfluence(90, 80, 85), false);
 });
 
-test('relaxed Laura thresholds only when MR <= -2 with confluence', () => {
-  assert.deepEqual(mslAdjustRuleThresholds(-2, true), { callMax: 0.33, putMin: 0.55, relaxed: true });
-  assert.deepEqual(mslAdjustRuleThresholds(-2, false), { callMax: 0.30, putMin: 0.60, relaxed: false });
-  assert.deepEqual(mslAdjustRuleThresholds(-1.5, true), { callMax: 0.30, putMin: 0.60, relaxed: false });
+test('Laura roll pricing pass bands are fixed (no confluence relax)', () => {
+  assert.deepEqual(mslAdjustRuleThresholds(-2, true), { callMax: 0.30, putMin: 0.55, relaxed: false });
+  assert.deepEqual(mslAdjustRuleThresholds(-2, false), { callMax: 0.30, putMin: 0.55, relaxed: false });
 });
 
 test('conservative roll pricing: call credit is negative debit', () => {
@@ -45,9 +44,9 @@ test('conservative roll pricing: call credit is negative debit', () => {
 
 test('pickMslRollStar chooses nearest OI>=100 pass, tiebreak cheaper debit', () => {
   const cands = [
-    { strike: 48, viable: true, oi: 500, pct: 25, width: 4, amount: 1 },
-    { strike: 49, viable: true, oi: 150, pct: 20, width: 3, amount: 0.6 },
-    { strike: 47, viable: true, oi: 200, pct: 10, width: 5, amount: 0.5 },
+    { strike: 48, viable: true, pricingTier: 'pass', oi: 500, pct: 25, width: 4, amount: 1 },
+    { strike: 49, viable: true, pricingTier: 'pass', oi: 150, pct: 20, width: 3, amount: 0.6 },
+    { strike: 47, viable: true, pricingTier: 'pass', oi: 200, pct: 10, width: 5, amount: 0.5 },
   ];
   const star = pickMslRollStar(cands, 'call');
   assert.equal(star.strike, 49);

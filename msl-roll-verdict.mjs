@@ -1,7 +1,8 @@
 /**
  * Plain-English verdict for Plan a roll scan results (SL / MSL).
- * Scan pricing rules unchanged — this only interprets outcomes for UI.
  */
+
+import { isRollPricingPass } from './msl-roll-pricing.mjs';
 
 function num(v) {
   const n = Number(v);
@@ -44,12 +45,26 @@ export function formatRollLegPlain({ leg, fromStrike, toStrike, amount, isCredit
 /**
  * @returns {{ bottomMr: boolean, buyDiv: boolean, confluence: boolean }}
  */
-export function planRollChecklistState({ mrDeep, buyDivConfirmed, confluence }) {
+export function planRollChecklistState({
+  mrDeep,
+  buyDivConfirmed,
+  confluence,
+  rollDownTiming,
+  putRollUpTiming,
+}) {
   return {
     bottomMr: !!mrDeep,
     buyDiv: !!buyDivConfirmed,
     confluence: !!confluence,
+    rollDownTiming: rollDownTiming != null ? !!rollDownTiming : (!!mrDeep || !!buyDivConfirmed),
+    putRollUpTiming: !!putRollUpTiming,
   };
+}
+
+function candidatePassesLauraPricing(best) {
+  if (!best || best.viable === false) return false;
+  if (best.pricingTier != null) return isRollPricingPass(best.pricingTier);
+  return true;
 }
 
 /**
@@ -97,8 +112,8 @@ export function computeMslRollVerdict(input) {
     };
   }
 
-  const callOk = !!(bestCall && bestCall.viable !== false && callStrike != null);
-  const putOk = !!(bestPut && bestPut.viable !== false && putStrike != null && !isSlRoll);
+  const callOk = candidatePassesLauraPricing(bestCall) && callStrike != null;
+  const putOk = candidatePassesLauraPricing(bestPut) && putStrike != null && !isSlRoll;
   const hasPricedRoll = isSlRoll ? callOk : (callOk || putOk);
 
   if (!hasPricedRoll) {

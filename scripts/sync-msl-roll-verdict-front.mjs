@@ -7,16 +7,19 @@ import { dirname, join } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let mjs = readFileSync(join(root, 'msl-roll-verdict.mjs'), 'utf8');
+mjs = mjs.replace(/^import[\s\S]*?from '[^']+';?\n\n/m, '');
 mjs = mjs.replace(/^\/\*\*[\s\S]*?\*\/\n\n/m, '');
 mjs = mjs
+  .replace(/^function candidatePassesLauraPricing/gm, 'function mrvCandidatePassesPricing')
   .replace(/^export function formatRollLegPlain/gm, 'function mrvFormatRollLegPlain')
   .replace(/^export function planRollChecklistState/gm, 'function mrvPlanRollChecklistState')
   .replace(/^export function computeMslRollVerdict/gm, 'function mrvComputeMslRollVerdict')
-  .replace(/\bfunction num\(v\)[\s\S]*?}\n\nfunction fmtStrike/m, 'function fmtStrike')
   .replace(/\bnum\(/g, 'hmNum(')
   .replace(/\bformatRollLegPlain\(/g, 'mrvFormatRollLegPlain(')
   .replace(/\bconst /g, 'var ')
-  .replace(/\blet /g, 'var ');
+  .replace(/\blet /g, 'var ')
+  .replace(/\bcandidatePassesLauraPricing\(/g, 'mrvCandidatePassesPricing(')
+  .replace(/\bisRollPricingPass\(/g, 'mrpIsRollPricingPass(');
 
 const block =
   '/* MSL_ROLL_VERDICT_SYNC_START — scripts/sync-msl-roll-verdict-front.mjs */\n' +

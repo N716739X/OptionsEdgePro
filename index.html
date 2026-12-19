@@ -2729,7 +2729,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
       <button type="button" class="btn-cancel" onclick="closeMslRollModal()">Close</button>
     </div>
     <div style="font-size:12px;color:var(--text-muted);margin-bottom:12px;line-height:1.5">
-      Roll an underwater <strong>MSL or SL</strong> <strong>down</strong> using Laura's pricing rules (call debit ≤30% of roll width; put credit ≥60% of width for MSL). Natural prices, farthest LEAPS or your expiration. SL rolls scan the <strong>call</strong> only.
+      Roll an underwater <strong>MSL or SL</strong> <strong>down</strong> using Laura's pricing rules (call debit ≤30% of roll width, ≤35% with conviction; put credit 55–70% of width for MSL). Natural prices, farthest LEAPS or your expiration. SL rolls scan the <strong>call</strong> only.
     </div>
     <div class="msl-adj-form" style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-bottom:16px">
       <label style="display:flex;flex-direction:column;gap:4px;font-size:10px;text-transform:uppercase;letter-spacing:0.6px;color:var(--text-muted)">Ticker
@@ -10066,7 +10066,7 @@ function mslWhatToDo(group, ctx, spot, dte) {
     const putTxt = longPut != null ? hmStrikeMoney(longPut) : 'your long put';
     const soldTxt = soldPut != null ? hmStrikeMoney(soldPut) : 'the short put';
     return {
-      headline: `Roll window is open. Consider rolling the ${callTxt} call down (cost ≤30% of the strike gap) or the ${putTxt} long put down (credit ≥60% of the gap). Keep the ${soldTxt} sold put where it is.`,
+      headline: `Roll window is open. Consider rolling the ${callTxt} call down (debit ≤30% of the strike gap; LEAPS ~30–32%) or the ${putTxt} long put down (credit 55–70% of the gap). Keep the ${soldTxt} sold put where it is.`,
       watchNext: 'Open MSL Adjust to scan strikes that pass Laura\'s pricing rules.',
       urgency: 'act',
       mslAdjustReady: true,
@@ -10667,7 +10667,7 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
       penalty: r.penalty,
       weight: r.weight,
       source: r.source,
-    }, 'Bottom signal — roll long call down for ≤30% of width, long put down for ≥55–60% credit');
+    }, 'Bottom signal — roll long call down for ≤30% of width (LEAPS ~30–32%), long put down for 55–70% credit');
   }
 
   if (strat === 'Collar' && stratRules.lauraCapAtCall && spot != null) {
@@ -16794,6 +16794,11 @@ async function loadMslAdjExpirations(tickerOverride, wantExp) {
 
 // ═══════════════════════════════════════════════════════
 /* MSL_ROLL_VERDICT_SYNC_START — scripts/sync-msl-roll-verdict-front.mjs */
+function hmNum(v) {
+  var n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
 function fmtStrike(k) {
   if (k == null || !Number.isFinite(Number(k))) return '—';
   var n = Number(k);
@@ -16830,12 +16835,26 @@ function mrvFormatRollLegPlain({ leg, fromStrike, toStrike, amount, isCredit }) 
 /**
  * @returns {{ bottomMr: boolean, buyDiv: boolean, confluence: boolean }}
  */
-function mrvPlanRollChecklistState({ mrDeep, buyDivConfirmed, confluence }) {
+function mrvPlanRollChecklistState({
+  mrDeep,
+  buyDivConfirmed,
+  confluence,
+  rollDownTiming,
+  putRollUpTiming,
+}) {
   return {
     bottomMr: !!mrDeep,
     buyDiv: !!buyDivConfirmed,
     confluence: !!confluence,
+    rollDownTiming: rollDownTiming != null ? !!rollDownTiming : (!!mrDeep || !!buyDivConfirmed),
+    putRollUpTiming: !!putRollUpTiming,
   };
+}
+
+function mrvCandidatePassesPricing(best) {
+  if (!best || best.viable === false) return false;
+  if (best.pricingTier != null) return mrpIsRollPricingPass(best.pricingTier);
+  return true;
 }
 
 /**
@@ -16883,8 +16902,8 @@ function mrvComputeMslRollVerdict(input) {
     };
   }
 
-  var callOk = !!(bestCall && bestCall.viable !== false && callStrike != null);
-  var putOk = !!(bestPut && bestPut.viable !== false && putStrike != null && !isSlRoll);
+  var callOk = mrvCandidatePassesPricing(bestCall) && callStrike != null;
+  var putOk = mrvCandidatePassesPricing(bestPut) && putStrike != null && !isSlRoll;
   var hasPricedRoll = isSlRoll ? callOk : (callOk || putOk);
 
   if (!hasPricedRoll) {
@@ -16942,9 +16961,13 @@ function renderPlanRollChecklist(chk) {
     return '<div class="plan-roll-checklist-row"><span class="plan-roll-checklist-ic" style="color:' + col + '">' + ic + '</span><span>' + label + '</span></div>';
   }
   return '<div class="plan-roll-checklist">' +
+    row(chk.rollDownTiming, MRP_CHECKLIST_LABELS.rollDown) +
+    row(chk.putRollUpTiming, MRP_CHECKLIST_LABELS.putRollUp) +
     row(chk.bottomMr, 'Bottom signal — 4H MR at or below −2 (not on the way down)') +
     row(chk.buyDiv, 'Buy divergence — tick the box above if your chart shows a buy divergence') +
     row(chk.confluence, 'Price at support or 200-day SMA (extra context only; does not open the roll window alone)') +
+    '<div class="plan-roll-checklist-row" style="opacity:0.95"><span class="plan-roll-checklist-ic" style="color:var(--accent)">·</span><span>' + MRP_CHECKLIST_LABELS.putCredit + '</span></div>' +
+    '<div class="plan-roll-checklist-row" style="opacity:0.95"><span class="plan-roll-checklist-ic" style="color:var(--accent)">·</span><span>' + MRP_CHECKLIST_LABELS.callDebit + '</span></div>' +
   '</div>';
 }
 function planRollDetailsWrap(title, bodyHtml) {
@@ -17308,6 +17331,124 @@ function mslPosLoad() {
 }
 function mslPosSave(arr) { debouncedPosSave('msl', MSL_POS_KEY, arr); }
 
+/* MSL_ROLL_PRICING_SYNC_START — scripts/sync-msl-roll-pricing-front.mjs */
+var LAURA_PUT_CREDIT_PASS_MIN = 0.55;
+var LAURA_PUT_CREDIT_AMBER_MIN = 0.50;
+var LAURA_CALL_DEBIT_PASS_MAX = 0.30;
+var LAURA_CALL_DEBIT_AMBER_MAX = 0.35;
+var LAURA_CALL_DEBIT_LEAPS_PASS_MAX = 0.32;
+var LEAPS_DTE_MIN = 365;
+
+var MRP_CHECKLIST_LABELS = {
+  putCredit: 'Put credit 55–70% of strike change (Laura: ~50–60¢ on the dollar)',
+  callDebit: 'Call debit ≤30% of strike change (≤35% only with strong conviction; LEAPS target ~30–32%)',
+  rollDown: 'Roll down at support — 4H MR ≤ −2 or buy divergence',
+  putRollUp: 'Roll puts up on strength — up day (price vs prior close) and/or at resistance',
+};
+
+
+function mrpIsLeapsDte(dte) {
+  var d = hmNum(dte);
+  return d != null && d >= LEAPS_DTE_MIN;
+}
+
+/** Put roll down for credit — pct is credit / strike width (0–1 scale in caller, or 0–100 if pct>1). */
+function mrpClassifyPutCreditPct(pct) {
+  var p = hmNum(pct);
+  if (p == null) return 'fail';
+  if (p > 1 && p <= 100) p = p / 100;
+  if (p < 0) return 'fail';
+  if (p >= LAURA_PUT_CREDIT_PASS_MIN) return 'pass';
+  if (p >= LAURA_PUT_CREDIT_AMBER_MIN) return 'amber';
+  return 'fail';
+}
+
+/** Call roll down for debit — pct is debit / strike width. */
+function mrpClassifyCallDebitPct(pct, opts = {}) {
+  var p = hmNum(pct);
+  if (p == null) return 'fail';
+  if (p > 1 && p <= 100) p = p / 100;
+  if (p < 0) return 'fail';
+  var passMax = opts.isLeaps ? LAURA_CALL_DEBIT_LEAPS_PASS_MAX : LAURA_CALL_DEBIT_PASS_MAX;
+  if (p <= passMax) return 'pass';
+  if (p <= LAURA_CALL_DEBIT_AMBER_MAX) return 'amber';
+  return 'fail';
+}
+
+function mrpRollLegPricingTier(leg, pct, dte) {
+  return leg === 'put'
+    ? mrpClassifyPutCreditPct(pct)
+    : mrpClassifyCallDebitPct(pct, { isLeaps: mrpIsLeapsDte(dte) });
+}
+
+function mrpIsRollPricingPass(tier) {
+  return tier === 'pass';
+}
+
+/**
+ * @param {{ leg: 'call'|'put', width: number, amount?: number, dte?: number, pct?: number|null }}
+ */
+function mrpAnnotateRollCandidatePricing(cand, { leg, width, dte }) {
+  if (!cand) return cand;
+  var w = hmNum(width);
+  var amt = hmNum(cand.amount);
+  var pct = cand.pct != null ? hmNum(cand.pct) : null;
+  if (pct != null && pct > 1) pct = pct / 100;
+  if (pct == null && w != null && w > 0 && amt != null) pct = amt / w;
+  var pricingTier = mrpRollLegPricingTier(leg, pct, dte);
+  cand.pct = pct != null && pct <= 1 ? pct * 100 : cand.pct;
+  cand.pricingTier = pricingTier;
+  cand.viable = mrpIsRollPricingPass(pricingTier);
+  return cand;
+}
+
+function mrpUpDayFromChange(change) {
+  if (change == null || change === '') return false;
+  var c = hmNum(change);
+  return c != null && c > 0;
+}
+
+function mrpPriceNearResistance(price, resistance, withinPct = 0.03) {
+  var px = hmNum(price);
+  var r = hmNum(resistance);
+  if (px == null || r == null || r <= 0) return false;
+  if (px >= r) return true;
+  return (r - px) / r <= withinPct;
+}
+
+function mrpRollDownTimingOpen({ hasMR, mr, buyDivConfirmed }) {
+  var mrVal = hmNum(mr);
+  var mrDeep = !!hasMR && mrVal != null && mrVal <= -2;
+  return mrDeep || !!buyDivConfirmed;
+}
+
+function mrpPutRollUpTimingOpen({ change, price, resistance }) {
+  return mrpUpDayFromChange(change) || mrpPriceNearResistance(price, resistance);
+}
+
+/** Nominal Laura pass bands for labels (confluence no longer relaxes pricing). */
+function mrpAdjustRuleThresholds(_mr, _confluence) {
+  return {
+    callMax: LAURA_CALL_DEBIT_PASS_MAX,
+    putMin: LAURA_PUT_CREDIT_PASS_MIN,
+    relaxed: false,
+  };
+}
+
+/** Star nearest passing strike with OI ≥ 100; tiebreak cheaper debit / richer credit. */
+function mslPickRollStar(candidates, leg) {
+  if (!Array.isArray(candidates) || !candidates.length) return null;
+  var isPut = leg === 'put';
+  var pool = candidates.filter((c) => c && c.viable && c.pricingTier === 'pass' && c.oi != null && c.oi >= 100);
+  if (!pool.length) return null;
+  pool.sort((a, b) => {
+    if (b.strike !== a.strike) return b.strike - a.strike;
+    if (isPut) return (b.pct ?? -Infinity) - (a.pct ?? -Infinity);
+    return (a.pct ?? Infinity) - (b.pct ?? Infinity);
+  });
+  return pool[0];
+}
+/* MSL_ROLL_PRICING_SYNC_END */
 function mslAdjConfluence(price, sma200, support) {
   if (price == null || !isFinite(price)) return false;
   if (sma200 != null && isFinite(sma200) && price <= sma200) return true;
@@ -17364,18 +17505,6 @@ function mslAdjLegAt(chain, strike) {
     }
   }
   return null;
-}
-
-function mslPickRollStar(cands, leg) {
-  var isPut = leg === 'put';
-  var pool = (cands || []).filter(function(c) { return c && c.viable && c.oi != null && c.oi >= 100; });
-  if (!pool.length) return null;
-  pool.sort(function(a, b) {
-    if (b.strike !== a.strike) return b.strike - a.strike;
-    if (isPut) return (b.pct || 0) - (a.pct || 0);
-    return (a.pct || 0) - (b.pct || 0);
-  });
-  return pool[0];
 }
 
 function mslPosAdd() {
@@ -17622,9 +17751,8 @@ async function runMslAdjust() {
     var mrDeep = hasMR && mr <= -2;
     var mrClose = hasMR && mr <= -1.5 && mr > -2;
     var rollOpen = mrDeep || buyDivConfirmed;
-    var relax = mrDeep && confluence;
-    var CALL_MAX = relax ? 0.33 : 0.30;
-    var PUT_MIN = relax ? 0.55 : 0.60;
+    var putRollUpTiming = mrpPutRollUpTimingOpen({ change: pd.change, price: pd.price, resistance: pd.resistance });
+    var rollDownTiming = mrpRollDownTimingOpen({ hasMR: hasMR, mr: mr, buyDivConfirmed: buyDivConfirmed });
 
     var callCands = [];
     if (curCall && callChain && callChain.strike) {
@@ -17638,10 +17766,12 @@ async function runMslAdjust() {
         var cMidAmt = leg.mid - curCall.mid;
         var cPct = cw > 0 ? (cAmt / cw) * 100 : null;
         var cMidPct = cw > 0 ? (cMidAmt / cw) * 100 : null;
-        callCands.push({
+        var cCand = {
           strike: ck, width: cw, amount: cAmt, midAmount: cMidAmt, pct: cPct, midPct: cMidPct,
-          viable: cAmt <= cw * CALL_MAX, beDrop: cw - cAmt, oi: leg.oi, isCredit: cAmt < 0
-        });
+          beDrop: cw - cAmt, oi: leg.oi, isCredit: cAmt < 0
+        };
+        mrpAnnotateRollCandidatePricing(cCand, { leg: 'call', width: cw, dte: dte });
+        callCands.push(cCand);
       }
     }
     callCands.sort(function(a,b){ return b.strike - a.strike; });
@@ -17660,10 +17790,12 @@ async function runMslAdjust() {
         var pMidAmt = curPut.mid - legP.mid;
         var pPct = pw > 0 ? (pAmt / pw) * 100 : null;
         var pMidPct = pw > 0 ? (pMidAmt / pw) * 100 : null;
-        putCands.push({
+        var pCand = {
           strike: pk, width: pw, amount: pAmt, midAmount: pMidAmt, pct: pPct, midPct: pMidPct,
-          viable: pAmt >= pw * PUT_MIN, beDrop: pAmt, oi: legP.oi, isCredit: true
-        });
+          beDrop: pAmt, oi: legP.oi, isCredit: true
+        };
+        mrpAnnotateRollCandidatePricing(pCand, { leg: 'put', width: pw, dte: dte });
+        putCands.push(pCand);
       }
     }
     putCands.sort(function(a,b){ return b.strike - a.strike; });
@@ -17683,7 +17815,13 @@ async function runMslAdjust() {
       bestCall: bestCall,
       bestPut: bestPut,
     });
-    var chk = mrvPlanRollChecklistState({ mrDeep: mrDeep, buyDivConfirmed: buyDivConfirmed, confluence: confluence });
+    var chk = mrvPlanRollChecklistState({
+      mrDeep: mrDeep,
+      buyDivConfirmed: buyDivConfirmed,
+      confluence: confluence,
+      rollDownTiming: rollDownTiming,
+      putRollUpTiming: putRollUpTiming,
+    });
 
     var beCell = (estBE !== null ? fmtDollar(estBE) + ' live' : '—') +
       (costBE !== null ? ' · ' + fmtDollar(costBE) + ' cost basis' : '');
@@ -17728,14 +17866,17 @@ async function runMslAdjust() {
       var rows = '';
       show.forEach(function(c) {
         var isBest = Math.abs(c.strike - best.strike) < 0.001;
-        var okCls = c.viable ? 'up' : 'down';
+        var tier = c.pricingTier || (c.viable ? 'pass' : 'fail');
+        var okCls = tier === 'pass' ? 'up' : (tier === 'amber' ? '' : 'down');
+        var ruleMark = tier === 'pass' ? '✓' : (tier === 'amber' ? '~' : '✗');
+        var ruleCol = tier === 'pass' ? 'var(--green)' : (tier === 'amber' ? 'var(--yellow)' : 'var(--red)');
         var amtTxt = c.isCredit ? '<span style="color:var(--green)">+$' + fmt(Math.abs(c.amount),2) + ' cr</span>' : '$' + fmt(Math.abs(c.amount),2) + ' db';
         var pctTxt = c.pct !== null ? fmt(c.pct, 0) + '%' : '—';
         if (c.midPct != null) pctTxt += ' <span style="color:var(--text-muted);font-size:10px">(at mid ' + fmt(c.midPct, 0) + '%)</span>';
         rows += '<tr' + (isBest ? ' class="recommended"' : '') + '>' +
           '<td style="text-align:left;font-weight:700">' + (isBest ? '★ ' : '') + fmtDollar(c.strike) + '</td>' +
           '<td>$' + fmt(c.width, 0) + '</td><td>' + amtTxt + '</td><td class="' + okCls + '">' + pctTxt + '</td>' + oiCell(c.oi) +
-          '<td class="' + okCls + '" style="font-weight:800">' + (c.viable ? '✓' : '✗') + '</td></tr>';
+          '<td style="font-weight:800;color:' + ruleCol + '">' + ruleMark + '</td></tr>';
       });
       return '<div class="chain-section"><h3>' + title + '</h3><div class="chain-table-wrap"><table><thead><tr>' +
         '<th style="text-align:left">Roll To</th><th>Width</th><th>' + amtLabel + '</th><th>' + pctLabel + '</th><th>OI</th><th>Rule</th></tr></thead><tbody>' + rows +
@@ -17743,9 +17884,10 @@ async function runMslAdjust() {
         ' ★ = nearest strike that <b>passes</b> with OI ≥ 100 (natural prices). Pass/fail uses conservative debit/credit.</div></div>';
     }
 
-    var candidatesInner = scanTable('Roll Call Down', callCands, bestCall, 'Debit/Credit', '% of width (≤' + Math.round(CALL_MAX * 100) + ')', 'Roll the long call down for debit ≤' + Math.round(CALL_MAX * 100) + '% of strike change.' + (relax ? ' Relaxed to ~33% with MR ≤ −2 + confluence.' : '') + (isSlRoll ? ' (SL — call roll only.)' : ''), 'call');
+    var leapsNote = mrpIsLeapsDte(dte) ? ' LEAPS use pass ≤32% debit, amber to 35%.' : '';
+    var candidatesInner = scanTable('Roll Call Down', callCands, bestCall, 'Debit/Credit', '% of width', MRP_CHECKLIST_LABELS.callDebit + leapsNote + (isSlRoll ? ' (SL — call roll only.)' : ''), 'call');
     if (!isSlRoll) {
-      candidatesInner += scanTable('Roll Long Put Down', putCands, bestPut, 'Credit', '% of width (≥' + Math.round(PUT_MIN * 100) + ')', 'Roll the long put down for credit ≥' + Math.round(PUT_MIN * 100) + '% of strike change.' + (relax ? ' Relaxed to ~55% with MR ≤ −2 + confluence.' : ''), 'put');
+      candidatesInner += scanTable('Roll Long Put Down', putCands, bestPut, 'Credit', '% of width', MRP_CHECKLIST_LABELS.putCredit + ' Roll down only when the roll-down timing row above is ✓.', 'put');
     }
 
     var callDebit = bestCall ? bestCall.amount : null;
