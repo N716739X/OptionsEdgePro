@@ -288,6 +288,8 @@ header {
 .holdings-health-bar-fill.is-act { background: var(--red); }
 .holdings-health-score { font-size: 11px; font-weight: 800; min-width: 24px; }
 .holdings-health-reason { font-size: 11px; color: var(--text-muted); flex: 1 1 140px; min-width: 0; line-height: 1.35; }
+.holdings-health-laura { font-size: 11px; flex: 1 1 100%; min-width: 0; line-height: 1.35; color: var(--text); font-weight: 600; }
+.holdings-health-safety { font-size: 10px; flex: 1 1 100%; min-width: 0; line-height: 1.3; color: var(--text-muted); }
 .holdings-health-cell { min-width: 140px; }
 .holdings-leg-line { font-size: 11px; padding: 3px 0; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .holdings-leg-line:first-of-type { border-top: none; }
@@ -2378,6 +2380,9 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <div class="holdings-toolbar">
     <span class="analyzer-label">Brokerage holdings</span>
     <button type="button" class="btn-primary" id="holdings-refresh-btn" onclick="refreshBrokerageHoldings(true)">Refresh</button>
+    <label class="holdings-health-toggle" title="Add Laura course alerts (and bundled safety nets) when holdings load">
+      <input type="checkbox" id="holdings-laura-auto-toggle" onchange="setHoldingsLauraAuto(this.checked)">Laura alerts on automatically
+    </label>
     <span id="holdings-refreshed-at" style="font-size:11px;color:var(--text-muted)"></span>
     <div id="holdings-health-summary" class="holdings-health-summary" hidden></div>
   </div>
@@ -7257,6 +7262,7 @@ async function refreshBrokerageHoldings(manual) {
     _brokerageHoldingsRefreshedAt = d.refreshed_at != null ? Number(d.refreshed_at) : null;
     if (stamp) stamp.textContent = formatHoldingsRefreshed(d.refreshed_at);
     renderHoldingsTable();
+    if (_authToken) await loadHoldingAlerts(true);
   } catch (e) {
     if (wrap) wrap.innerHTML = '<p style="color:var(--bad)">' + (e.message || 'Error') + '</p>';
   }
@@ -7974,10 +7980,20 @@ function buildHoldingAlertsCtxForSymbol(sym) {
 }
 function renderHoldingsAlertBadgeHtml(group) {
   var gkey = haGroupKey(group);
+  var ek = holdingEsc(gkey);
+  var strat = group && group.strategy;
+  if (AUTO_STRATEGIES.has(strat)) {
+    var lc = lauraCountForGroup(group, _holdingAlertDefs || []);
+    if (lc.active > 0) {
+      return '<button type="button" class="holdings-alert-badge" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">Laura alerts ✓ (' + lc.active + ')</button>';
+    }
+    if (lc.total > 0) {
+      return '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">Laura alerts (' + lc.active + '/' + lc.total + ')</button>';
+    }
+  }
   var panel = haGroupPanel(group, _holdingAlertDefs || [], buildHoldingAlertsCtxForSymbol(group.symbol));
   var active = panel.activeCount;
   var total = panel.total;
-  var ek = holdingEsc(gkey);
   if (total === 0) {
     return '<button type="button" class="holdings-alert-badge is-muted" onclick="toggleHoldingGroupAlerts(\'' + ek + '\')">No alerts</button>';
   }
@@ -8306,6 +8322,12 @@ function hmLauraAlertPresets(group) {
   }
 
   if (strat === 'SL') {
+    presets.push({
+      label: `${sym} MR ≤ −2 (4H) — bottom signal`,
+      kind: 'laura',
+      source: 'ONBOARDING.md §4 — SL roll call down on bottom signal (~30¢ on the dollar); not a Laura DTE exit',
+      body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
+    });
     const optLeg = hmAnyOptionLegId(group);
     if (optLeg) {
       presets.push({
@@ -8770,14 +8792,17 @@ function formatReason(source, text) {
 
 function pushPenalty(bucket, scoreRef, rule, text) {
   scoreRef.score -= rule.penalty;
+  const source = rule.source || 'app';
   bucket.push({
     w: rule.weight,
-    text: formatReason(rule.source, text),
+    source,
+    kind: source === 'laura' ? 'laura' : 'app',
+    text: formatReason(source, text),
   });
 }
 
 function pushNote(bucket, source, text, weight) {
-  bucket.push({ w: weight || 1, text: formatReason(source, text) });
+  bucket.push({ w: weight || 1, source, kind: source === 'laura' ? 'laura' : 'app', text: formatReason(source, text) });
 }
 
 function pctBelowStrike(spot, strike) {
@@ -8877,7 +8902,7 @@ function applyLauraTakeProfit(group, strat, stratRules, bucket, scoreRef) {
       penalty: cfg.penalty.value,
       weight: cfg.penalty.weight,
       source: cfg.penalty.source,
-    }, 'Take profit: 80–90% of max (Laura)');
+    }, `Take profit (${Math.round(m.profitPctOfMax)}% of max)`);
     return;
   }
   if (strat === 'MSL' && stratRules.lauraShortPutTakeProfit) {
@@ -8889,7 +8914,7 @@ function applyLauraTakeProfit(group, strat, stratRules, bucket, scoreRef) {
       penalty: cfg.penalty.value,
       weight: cfg.penalty.weight,
       source: cfg.penalty.source,
-    }, 'Close short put: worth 10–20% of credit (Laura)');
+    }, `Close short put (${Math.round(m.profitPctOfMax)}% of credit captured)`);
   }
 }
 
@@ -8915,13 +8940,13 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
           penalty: r.value,
           weight: r.weight,
           source: r.source,
-        }, `Price ${px} is at/above breakeven${detail} — roll if you don’t want to be called away (Laura)`);
+        }, `Price ${px} is at/above breakeven${detail} — roll if you do not want to be called away`);
       }
     }
   }
 
   if (strat === 'CC' && stratRules.lauraMrHoldInfo && mr != null && mr >= stratRules.lauraMrHoldInfo.mrMin.value) {
-    pushNote(bucket, 'laura', 'MR is extended — hold the short call unless you want to roll (Laura)', 2);
+    pushNote(bucket, 'laura', 'MR is extended — hold the short call unless you want to roll', 2);
   }
 
   if (strat === 'SL' && stratRules.lauraBottomSignal && hhBottomSignalOpen(ctx, stratRules.lauraBottomSignal)) {
@@ -8930,7 +8955,7 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
       penalty: r.penalty,
       weight: r.weight,
       source: r.source,
-    }, 'Bottom signal — consider rolling the call down for ~30¢ on the dollar (Laura)');
+    }, 'Bottom signal — consider rolling the call down for ~30¢ on the dollar');
   }
 
   if (strat === 'MSL' && stratRules.lauraBottomSignal && hmMslRollOpen(ctx)) {
@@ -8939,7 +8964,7 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
       penalty: r.penalty,
       weight: r.weight,
       source: r.source,
-    }, 'Bottom signal — roll long call down for ≤30% of width, long put down for ≥55–60% credit (Laura)');
+    }, 'Bottom signal — roll long call down for ≤30% of width, long put down for ≥55–60% credit');
   }
 
   if (strat === 'Collar' && stratRules.lauraCapAtCall && spot != null) {
@@ -8952,7 +8977,7 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
         penalty: r.value,
         weight: r.weight,
         source: r.source,
-      }, `Through the cap — price ${px} at/above ${cap} call — roll the collar forward (Laura)`);
+      }, `Through the cap — price ${px} at/above ${cap} call — roll the collar forward`);
     }
   }
 
@@ -9067,6 +9092,8 @@ function hhScoreHealth(group, ctx) {
   if (needsSpot && spot == null) {
     bucket.push({
       w: HH_RULES.shared.priceMissing.weight,
+      source: 'app',
+      kind: 'app',
       text: formatReason(HH_RULES.shared.priceMissing.source, 'Price data unavailable'),
     });
   }
@@ -9087,7 +9114,70 @@ function hhScoreHealth(group, ctx) {
 
   const score = Math.max(0, Math.min(100, scoreRef.score));
   bucket.sort((a, b) => b.w - a.w);
-  return { score, level: hhLevelFromScore(score), reasons: bucket.map((r) => r.text) };
+  const lines = hhHealthDisplay(group, ctx, bucket);
+  return {
+    score,
+    level: hhLevelFromScore(score),
+    reasons: bucket.map((r) => r.text),
+    lauraLine: lines.lauraLine,
+    safetyLine: lines.safetyLine,
+  };
+}
+
+function hhStripReason(text) {
+  if (!text) return '';
+  if (text.startsWith('Laura rule — ')) return text.slice('Laura rule — '.length);
+  if (text.startsWith('Safety net (app) — ')) return text.slice('Safety net (app) — '.length);
+  return text;
+}
+
+function hhFmtMrShort(mr) {
+  const n = hmNum(mr);
+  if (n == null) return 'MR —';
+  return `MR ${n > 0 ? '+' : ''}${n.toFixed(2)}`;
+}
+
+/** @param {Array<{ kind?: string, source?: string, text: string }>} bucket */
+function hhLauraVerdict(group, ctx, bucket) {
+  const strat = (group && group.strategy) || 'Other';
+  const lauraHits = (bucket || []).filter((b) => b.kind === 'laura' || b.source === 'laura');
+  if (lauraHits.length) {
+    const raw = hhStripReason(lauraHits[0].text);
+    if (/Take profit/.test(raw)) {
+      const pctM = raw.match(/(\d+)%/);
+      return `Laura: Take profit (${pctM ? pctM[1] : '80+'})`;
+    }
+    if (/Bottom signal/.test(raw)) {
+      if (strat === 'MSL') return 'Laura: Bottom signal — roll long call down for ≤30% of width';
+      return 'Laura: Bottom signal — consider rolling call down ≤ 30¢ on the dollar';
+    }
+    if (/breakeven/i.test(raw)) return 'Laura: At/above breakeven — roll if you do not want assignment';
+    if (/Through the cap/.test(raw)) return 'Laura: Through the cap — roll the collar forward';
+    if (/Close short put/.test(raw)) return 'Laura: Close short put — worth 10–20% of credit';
+    if (/hold the short call/i.test(raw)) return `Laura: Hold — MR extended (${hhFmtMrShort(ctx && ctx.mr)})`;
+    return `Laura: ${raw.replace(/\s*\(Laura\)\s*$/i, '').trim()}`;
+  }
+  const mr = hhFmtMrShort(ctx && ctx.mr);
+  if (strat === 'MSL' || strat === 'SL') return `Laura: Hold — no bottom signal (${mr})`;
+  if (strat === 'CSP') return `Laura: Hold — no roll trigger (${mr})`;
+  if (strat === 'CC') return `Laura: Hold — short call OK (${mr})`;
+  if (strat === 'Collar') return `Laura: Hold — cap OK (${mr})`;
+  return `Laura: Hold (${mr})`;
+}
+
+function hhSafetyLine(bucket) {
+  const safety = (bucket || []).filter((b) => b.kind === 'app' || b.source === 'app');
+  if (!safety.length) return null;
+  const top = hhStripReason(safety[0].text);
+  if (top === 'No alerts set') return null;
+  return `Safety net: ${top}`;
+}
+
+function hhHealthDisplay(group, ctx, bucket) {
+  return {
+    lauraLine: hhLauraVerdict(group, ctx, bucket),
+    safetyLine: hhSafetyLine(bucket),
+  };
 }
 
 function hhScoreSimplePnl(group, ctx, strat) {
@@ -9104,7 +9194,15 @@ function hhScoreSimplePnl(group, ctx, strat) {
 
   const score = Math.max(0, Math.min(100, scoreRef.score));
   bucket.sort((a, b) => b.w - a.w);
-  return { score, level: hhLevelFromScore(score), reasons: bucket.map((r) => r.text) };
+  const pseudo = { strategy: strat, legs: group.legs || [] };
+  const lines = hhHealthDisplay(pseudo, ctx, bucket);
+  return {
+    score,
+    level: hhLevelFromScore(score),
+    reasons: bucket.map((r) => r.text),
+    lauraLine: lines.lauraLine,
+    safetyLine: lines.safetyLine,
+  };
 }
 
 function hhScorePosition(position, ctx) {
@@ -9117,6 +9215,175 @@ function hhScorePosition(position, ctx) {
   return hhScoreSimplePnl(pseudo, ctx, pseudo.strategy);
 }
 /* HOLDING_HEALTH_SYNC_END */
+/* HOLDING_LAURA_AUTO_SYNC_START — generated by scripts/sync-holding-laura-auto-front.mjs */
+const LAURA_ALERTS_AUTO_KEY = 'oep_laura_alerts_auto';
+const LAURA_ALERTS_DISMISSED_KEY = 'oep_laura_alert_dismissed_fps';
+
+const AUTO_STRATEGIES = new Set(['CSP', 'CC', 'SL', 'MSL', 'Collar']);
+
+/** @param {Storage|null} storage */
+function lauraAutoEnabled(storage) {
+  if (!storage) return true;
+  try {
+    const v = storage.getItem(LAURA_ALERTS_AUTO_KEY);
+    if (v == null) return true;
+    return v === '1' || v === 'true';
+  } catch (e) {
+    return true;
+  }
+}
+
+/** @param {Storage|null} storage @param {boolean} on */
+function lauraAutoSetEnabled(storage, on) {
+  if (!storage) return;
+  try { storage.setItem(LAURA_ALERTS_AUTO_KEY, on ? '1' : '0'); } catch (e) { /* ignore */ }
+}
+
+/** @param {Storage|null} storage @returns {Set<string>} */
+function lauraAutoLoadDismissed(storage) {
+  const set = new Set();
+  if (!storage) return set;
+  try {
+    const raw = storage.getItem(LAURA_ALERTS_DISMISSED_KEY);
+    if (!raw) return set;
+    const arr = JSON.parse(raw);
+    if (Array.isArray(arr)) arr.forEach((fp) => { if (fp) set.add(String(fp)); });
+  } catch (e) { /* ignore */ }
+  return set;
+}
+
+/** @param {Storage|null} storage @param {string} fingerprint */
+function lauraAutoDismissFp(storage, fingerprint) {
+  if (!storage || !fingerprint) return;
+  const set = lauraAutoLoadDismissed(storage);
+  set.add(String(fingerprint));
+  try { storage.setItem(LAURA_ALERTS_DISMISSED_KEY, JSON.stringify([...set])); } catch (e) { /* ignore */ }
+}
+
+/**
+ * @param {object[]} groups
+ * @param {object[]} existingAlerts
+ * @param {Set<string>} dismissed
+ * @returns {Array<{ preset: object, fingerprint: string, body: object }>}
+ */
+function lauraPlanAutoCreates(groups, existingAlerts, dismissed) {
+  const toCreate = [];
+  const seen = new Set();
+  for (const group of groups || []) {
+    if (!AUTO_STRATEGIES.has(group.strategy)) continue;
+    const presets = hmLauraAlertPresets(group);
+    const plan = hmPlanLauraAlerts(presets, existingAlerts || []);
+    for (const preset of plan.toCreate) {
+      const fp = hmAlertFingerprint(preset.body);
+      if (dismissed && dismissed.has(fp)) continue;
+      if (seen.has(fp)) continue;
+      seen.add(fp);
+      toCreate.push({ preset, fingerprint: fp, body: preset.body });
+    }
+  }
+  return toCreate;
+}
+
+/**
+ * @param {object} group
+ * @param {object[]} existingAlerts
+ */
+function lauraCountForGroup(group, existingAlerts) {
+  const presets = hmLauraAlertPresets(group);
+  let active = 0;
+  for (const p of presets) {
+    const fp = hmAlertFingerprint(p.body);
+    const have = (existingAlerts || []).some((a) => {
+      if (a.armed === false || a.armed === 0) return false;
+      return hmAlertFingerprint({
+        type: a.type,
+        symbol: a.symbol,
+        positionId: a.positionId,
+        params: a.params,
+      }) === fp;
+    });
+    if (have) active += 1;
+  }
+  return { active, total: presets.length };
+}
+/* HOLDING_LAURA_AUTO_SYNC_END */
+
+var _lauraAutoRunPromise = null;
+
+function loadHoldingsLauraAutoPrefs() {
+  var el = document.getElementById('holdings-laura-auto-toggle');
+  if (!el) return;
+  try { el.checked = lauraAutoEnabled(localStorage); } catch (e) { el.checked = true; }
+}
+
+function setHoldingsLauraAuto(on) {
+  try { lauraAutoSetEnabled(localStorage, !!on); } catch (e) {}
+  if (on) runAutoLauraAlerts({ refreshList: true });
+}
+
+function collectHoldingsLauraGroups() {
+  if (!_brokerageHoldings.length) return [];
+  var grouped = applyHoldingGroupOverridesFront(_brokerageHoldings, _holdingGroupOverrides);
+  return (grouped.groups || []).filter(function(g) { return AUTO_STRATEGIES.has(g.strategy); });
+}
+
+function holdingAlertBodyFingerprint(alert) {
+  if (!alert) return '';
+  return hmAlertFingerprint({
+    type: alert.type,
+    symbol: alert.symbol,
+    positionId: alert.positionId,
+    params: alert.params,
+  });
+}
+
+function rememberDismissedLauraAlert(alert) {
+  var fp = holdingAlertBodyFingerprint(alert);
+  if (!fp) return;
+  try { lauraAutoDismissFp(localStorage, fp); } catch (e) {}
+}
+
+async function runAutoLauraAlerts(opts) {
+  if (!_authToken || !_brokerageEnabled) return;
+  if (!lauraAutoEnabled(localStorage)) return;
+  if (_lauraAutoRunPromise) return _lauraAutoRunPromise;
+  opts = opts || {};
+  _lauraAutoRunPromise = (async function() {
+    try {
+      var groups = collectHoldingsLauraGroups();
+      var dismissed = lauraAutoLoadDismissed(localStorage);
+      var plan = lauraPlanAutoCreates(groups, _holdingAlertDefs || [], dismissed);
+      if (!plan.length) return;
+      var created = 0;
+      for (var i = 0; i < plan.length; i++) {
+        var item = plan[i];
+        try {
+          var r = await fetch(CF_PROXY + 'api/holding-alerts', {
+            method: 'POST', headers: _mrAuthHeaders(), body: JSON.stringify(item.body),
+          });
+          var d = await r.json();
+          if (!r.ok) throw new Error(d.error || 'Could not save alert');
+          created++;
+        } catch (e) { /* skip */ }
+        if ((i + 1) % 3 === 0 && i + 1 < plan.length) {
+          await new Promise(function(res) { setTimeout(res, 120); });
+        }
+      }
+      if (created > 0) {
+        try {
+          var r2 = await fetch(CF_PROXY + 'api/holding-alerts', { headers: { Authorization: 'Bearer ' + _authToken } });
+          var d2 = await r2.json();
+          if (r2.ok) _holdingAlertDefs = d2.alerts || [];
+        } catch (e) {}
+      }
+      if (opts.refreshList) renderHoldingAlertsList();
+      if (_brokerageHoldings.length) renderHoldingsTable();
+    } finally {
+      _lauraAutoRunPromise = null;
+    }
+  })();
+  return _lauraAutoRunPromise;
+}
 
 var _holdingsProblemsOnly = false;
 var HOLDINGS_PROBLEMS_ONLY_KEY = 'oep_holdings_show_problems_only';
@@ -9124,6 +9391,7 @@ function loadHoldingsHealthPrefs() {
   try {
     _holdingsProblemsOnly = localStorage.getItem(HOLDINGS_PROBLEMS_ONLY_KEY) === '1';
   } catch (e) { _holdingsProblemsOnly = false; }
+  loadHoldingsLauraAutoPrefs();
 }
 function setHoldingsProblemsOnly(on) {
   _holdingsProblemsOnly = !!on;
@@ -9201,12 +9469,15 @@ function sortHoldingsByHealth(items, scoreFn) {
 function renderHoldingsHealthBarHtml(health) {
   if (!health) return '';
   var tip = (health.reasons && health.reasons.length) ? health.reasons.join('\n') : 'All checks look fine';
-  var top = (health.reasons && health.reasons[0]) ? health.reasons[0] : 'Looks healthy';
+  var laura = health.lauraLine || ((health.reasons && health.reasons[0]) ? health.reasons[0] : 'Looks healthy');
+  var safety = health.safetyLine || '';
   var cls = health.level === 'act' ? 'is-act' : (health.level === 'watch' ? 'is-watch' : 'is-good');
-  return '<div class="holdings-health-row" title="' + holdingEsc(tip) + '">' +
+  var html = '<div class="holdings-health-row" title="' + holdingEsc(tip) + '">' +
     '<div class="holdings-health-bar-wrap" aria-hidden="true"><div class="holdings-health-bar-fill ' + cls + '" style="width:' + Math.round(health.score) + '%"></div></div>' +
     '<span class="holdings-health-score">' + Math.round(health.score) + '</span>' +
-    '<span class="holdings-health-reason">' + holdingEsc(top) + '</span></div>';
+    '<span class="holdings-health-laura">' + holdingEsc(laura) + '</span>';
+  if (safety) html += '<span class="holdings-health-safety">' + holdingEsc(safety) + '</span>';
+  return html + '</div>';
 }
 function countHoldingsHealthLevels(entries) {
   var act = 0, watch = 0, good = 0;
@@ -9723,6 +9994,7 @@ async function loadHoldingAlerts(alsoRenderList) {
     }
     renderHoldingAlertInbox();
     if (alsoRenderList) renderHoldingAlertsList();
+    await runAutoLauraAlerts({ refreshList: alsoRenderList });
     if (_brokerageHoldings.length) renderHoldingsTable();
     if (_holdingManageGroupActive && document.getElementById('holding-manage-modal').classList.contains('open')) {
       var g0 = _holdingManageGroupActive;
@@ -9773,9 +10045,11 @@ async function rearmHoldingAlert(id) {
   loadHoldingAlerts(true);
 }
 async function deleteHoldingAlert(id) {
+  var prev = (_holdingAlertDefs || []).find(function(a) { return String(a.id) === String(id); });
   await fetch(CF_PROXY + 'api/holding-alerts/' + encodeURIComponent(id), {
     method: 'DELETE', headers: { Authorization: 'Bearer ' + _authToken },
   });
+  if (prev) rememberDismissedLauraAlert(prev);
   loadHoldingAlerts(true);
 }
 async function markHoldingAlertEventsRead(all) {

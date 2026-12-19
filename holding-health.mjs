@@ -197,14 +197,17 @@ function formatReason(source, text) {
 
 function pushPenalty(bucket, scoreRef, rule, text) {
   scoreRef.score -= rule.penalty;
+  const source = rule.source || 'app';
   bucket.push({
     w: rule.weight,
-    text: formatReason(rule.source, text),
+    source,
+    kind: source === 'laura' ? 'laura' : 'app',
+    text: formatReason(source, text),
   });
 }
 
 function pushNote(bucket, source, text, weight) {
-  bucket.push({ w: weight || 1, text: formatReason(source, text) });
+  bucket.push({ w: weight || 1, source, kind: source === 'laura' ? 'laura' : 'app', text: formatReason(source, text) });
 }
 
 function pctBelowStrike(spot, strike) {
@@ -304,7 +307,7 @@ function applyLauraTakeProfit(group, strat, stratRules, bucket, scoreRef) {
       penalty: cfg.penalty.value,
       weight: cfg.penalty.weight,
       source: cfg.penalty.source,
-    }, 'Take profit: 80–90% of max (Laura)');
+    }, `Take profit (${Math.round(m.profitPctOfMax)}% of max)`);
     return;
   }
   if (strat === 'MSL' && stratRules.lauraShortPutTakeProfit) {
@@ -316,7 +319,7 @@ function applyLauraTakeProfit(group, strat, stratRules, bucket, scoreRef) {
       penalty: cfg.penalty.value,
       weight: cfg.penalty.weight,
       source: cfg.penalty.source,
-    }, 'Close short put: worth 10–20% of credit (Laura)');
+    }, `Close short put (${Math.round(m.profitPctOfMax)}% of credit captured)`);
   }
 }
 
@@ -342,13 +345,13 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
           penalty: r.value,
           weight: r.weight,
           source: r.source,
-        }, `Price ${px} is at/above breakeven${detail} — roll if you don’t want to be called away (Laura)`);
+        }, `Price ${px} is at/above breakeven${detail} — roll if you do not want to be called away`);
       }
     }
   }
 
   if (strat === 'CC' && stratRules.lauraMrHoldInfo && mr != null && mr >= stratRules.lauraMrHoldInfo.mrMin.value) {
-    pushNote(bucket, 'laura', 'MR is extended — hold the short call unless you want to roll (Laura)', 2);
+    pushNote(bucket, 'laura', 'MR is extended — hold the short call unless you want to roll', 2);
   }
 
   if (strat === 'SL' && stratRules.lauraBottomSignal && bottomSignalOpen(ctx, stratRules.lauraBottomSignal)) {
@@ -357,7 +360,7 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
       penalty: r.penalty,
       weight: r.weight,
       source: r.source,
-    }, 'Bottom signal — consider rolling the call down for ~30¢ on the dollar (Laura)');
+    }, 'Bottom signal — consider rolling the call down for ~30¢ on the dollar');
   }
 
   if (strat === 'MSL' && stratRules.lauraBottomSignal && mslRollWindowOpen(ctx)) {
@@ -366,7 +369,7 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
       penalty: r.penalty,
       weight: r.weight,
       source: r.source,
-    }, 'Bottom signal — roll long call down for ≤30% of width, long put down for ≥55–60% credit (Laura)');
+    }, 'Bottom signal — roll long call down for ≤30% of width, long put down for ≥55–60% credit');
   }
 
   if (strat === 'Collar' && stratRules.lauraCapAtCall && spot != null) {
@@ -379,7 +382,7 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
         penalty: r.value,
         weight: r.weight,
         source: r.source,
-      }, `Through the cap — price ${px} at/above ${cap} call — roll the collar forward (Laura)`);
+      }, `Through the cap — price ${px} at/above ${cap} call — roll the collar forward`);
     }
   }
 
@@ -494,6 +497,8 @@ export function scoreHoldingHealth(group, ctx) {
   if (needsSpot && spot == null) {
     bucket.push({
       w: HEALTH_RULES.shared.priceMissing.weight,
+      source: 'app',
+      kind: 'app',
       text: formatReason(HEALTH_RULES.shared.priceMissing.source, 'Price data unavailable'),
     });
   }
@@ -514,7 +519,70 @@ export function scoreHoldingHealth(group, ctx) {
 
   const score = Math.max(0, Math.min(100, scoreRef.score));
   bucket.sort((a, b) => b.w - a.w);
-  return { score, level: levelFromHealthScore(score), reasons: bucket.map((r) => r.text) };
+  const lines = buildHealthDisplayLines(group, ctx, bucket);
+  return {
+    score,
+    level: levelFromHealthScore(score),
+    reasons: bucket.map((r) => r.text),
+    lauraLine: lines.lauraLine,
+    safetyLine: lines.safetyLine,
+  };
+}
+
+function stripHealthReasonPrefix(text) {
+  if (!text) return '';
+  if (text.startsWith('Laura rule — ')) return text.slice('Laura rule — '.length);
+  if (text.startsWith('Safety net (app) — ')) return text.slice('Safety net (app) — '.length);
+  return text;
+}
+
+function formatMrShort(mr) {
+  const n = num(mr);
+  if (n == null) return 'MR —';
+  return `MR ${n > 0 ? '+' : ''}${n.toFixed(2)}`;
+}
+
+/** @param {Array<{ kind?: string, source?: string, text: string }>} bucket */
+export function buildLauraVerdictLine(group, ctx, bucket) {
+  const strat = (group && group.strategy) || 'Other';
+  const lauraHits = (bucket || []).filter((b) => b.kind === 'laura' || b.source === 'laura');
+  if (lauraHits.length) {
+    const raw = stripHealthReasonPrefix(lauraHits[0].text);
+    if (/Take profit/.test(raw)) {
+      const pctM = raw.match(/(\d+)%/);
+      return `Laura: Take profit (${pctM ? pctM[1] : '80+'})`;
+    }
+    if (/Bottom signal/.test(raw)) {
+      if (strat === 'MSL') return 'Laura: Bottom signal — roll long call down for ≤30% of width';
+      return 'Laura: Bottom signal — consider rolling call down ≤ 30¢ on the dollar';
+    }
+    if (/breakeven/i.test(raw)) return 'Laura: At/above breakeven — roll if you do not want assignment';
+    if (/Through the cap/.test(raw)) return 'Laura: Through the cap — roll the collar forward';
+    if (/Close short put/.test(raw)) return 'Laura: Close short put — worth 10–20% of credit';
+    if (/hold the short call/i.test(raw)) return `Laura: Hold — MR extended (${formatMrShort(ctx && ctx.mr)})`;
+    return `Laura: ${raw.replace(/\s*\(Laura\)\s*$/i, '').trim()}`;
+  }
+  const mr = formatMrShort(ctx && ctx.mr);
+  if (strat === 'MSL' || strat === 'SL') return `Laura: Hold — no bottom signal (${mr})`;
+  if (strat === 'CSP') return `Laura: Hold — no roll trigger (${mr})`;
+  if (strat === 'CC') return `Laura: Hold — short call OK (${mr})`;
+  if (strat === 'Collar') return `Laura: Hold — cap OK (${mr})`;
+  return `Laura: Hold (${mr})`;
+}
+
+export function buildSafetyNetLine(bucket) {
+  const safety = (bucket || []).filter((b) => b.kind === 'app' || b.source === 'app');
+  if (!safety.length) return null;
+  const top = stripHealthReasonPrefix(safety[0].text);
+  if (top === 'No alerts set') return null;
+  return `Safety net: ${top}`;
+}
+
+export function buildHealthDisplayLines(group, ctx, bucket) {
+  return {
+    lauraLine: buildLauraVerdictLine(group, ctx, bucket),
+    safetyLine: buildSafetyNetLine(bucket),
+  };
 }
 
 function scoreSimplePnlHealth(group, ctx, strat) {
@@ -531,7 +599,15 @@ function scoreSimplePnlHealth(group, ctx, strat) {
 
   const score = Math.max(0, Math.min(100, scoreRef.score));
   bucket.sort((a, b) => b.w - a.w);
-  return { score, level: levelFromHealthScore(score), reasons: bucket.map((r) => r.text) };
+  const pseudo = { strategy: strat, legs: group.legs || [] };
+  const lines = buildHealthDisplayLines(pseudo, ctx, bucket);
+  return {
+    score,
+    level: levelFromHealthScore(score),
+    reasons: bucket.map((r) => r.text),
+    lauraLine: lines.lauraLine,
+    safetyLine: lines.safetyLine,
+  };
 }
 
 export function scorePositionHealth(position, ctx) {

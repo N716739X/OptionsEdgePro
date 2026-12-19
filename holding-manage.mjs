@@ -402,6 +402,12 @@ export function lauraHoldingAlertPresets(group) {
   }
 
   if (strat === 'SL') {
+    presets.push({
+      label: `${sym} MR ≤ −2 (4H) — bottom signal`,
+      kind: 'laura',
+      source: 'ONBOARDING.md §4 — SL roll call down on bottom signal (~30¢ on the dollar); not a Laura DTE exit',
+      body: { type: 'mr_minus_2', symbol: sym, positionId: null, params: {} },
+    });
     const optLeg = anyOptionLegId(group);
     if (optLeg) {
       presets.push({

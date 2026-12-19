@@ -74,6 +74,15 @@ test('HOLDING_ALERT_DISPLAY sync block has no un-renamed holding-alerts helpers'
   );
 });
 
+test('HOLDING_LAURA_AUTO sync block has no un-renamed holding-laura-auto exports', () => {
+  const block = syncBlockBetween('HOLDING_LAURA_AUTO_SYNC_START', 'HOLDING_LAURA_AUTO_SYNC_END');
+  const exports = exportedBindingNames('holding-laura-auto.mjs');
+  const allowed = new Set(['LAURA_ALERTS_AUTO_KEY', 'LAURA_ALERTS_DISMISSED_KEY']);
+  const forbidden = exports.filter((n) => !allowed.has(n));
+  assertNoBareIdentifiers(block, forbidden, 'holding-laura-auto');
+  assertNoBareIdentifiers(block, ['lauraHoldingAlertPresets', 'planLauraHoldingAlerts', 'holdingAlertFingerprint'], 'holding-laura-auto imports');
+});
+
 test('HOLDING_HEALTH sync block has no un-renamed holding-health exports', () => {
   const block = syncBlockBetween('HOLDING_HEALTH_SYNC_START', 'HOLDING_HEALTH_SYNC_END');
   const exports = exportedBindingNames('holding-health.mjs');
