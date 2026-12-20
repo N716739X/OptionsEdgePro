@@ -16344,7 +16344,7 @@ function _stripAfterReorder() {
 }
 
 function renderTickerStrip() {
-  if (_stripDragActive) { _stripPendingRender = true; return; }
+  if (_stripDragActive || _stripChipPointerDown) { _stripPendingRender = true; return; }
   var strip = document.getElementById('ticker-strip');
   if (!strip) return;
   var activeTab = document.querySelector('.tab.active');
@@ -16368,6 +16368,8 @@ function renderTickerStrip() {
 // ── Watchlist chip reordering — desktop HTML5 DnD + touch pointer drag ──
 var _stripDragActive = false;
 var _stripPendingRender = false;
+var _stripChipPointerDown = false;
+var _stripReorderCommitted = false;
 var _dragTicker = null;
 var _stripDidDrag = false;
 var _stripBlockClick = false;
@@ -16440,16 +16442,22 @@ function _stripHideDropIndicator() {
   for (var i = 0; i < chips.length; i++) chips[i].classList.remove('drop-target');
 }
 
+function reorderWatchlistTickers(list, dragged, insertIndex) {
+  var arr = (list || []).slice();
+  var from = arr.indexOf(dragged);
+  if (from < 0) return { tickers: arr, changed: false };
+  var idx = insertIndex == null || insertIndex < 0 ? 0 : insertIndex;
+  if (idx > arr.length) idx = arr.length;
+  if (idx === from || idx === from + 1) return { tickers: arr, changed: false };
+  arr.splice(from, 1);
+  if (from < idx) idx--;
+  arr.splice(idx, 0, dragged);
+  return { tickers: arr, changed: true };
+}
 function reorderWatchlistTicker(dragged, insertIndex) {
-  var from = tickers.indexOf(dragged);
-  if (from < 0) return false;
-  if (insertIndex == null || insertIndex < 0) insertIndex = 0;
-  if (insertIndex > tickers.length) insertIndex = tickers.length;
-  var same = (insertIndex === from || insertIndex === from + 1);
-  if (same) return false;
-  tickers.splice(from, 1);
-  if (from < insertIndex) insertIndex--;
-  tickers.splice(insertIndex, 0, dragged);
+  var res = reorderWatchlistTickers(tickers, dragged, insertIndex);
+  if (!res.changed) return false;
+  tickers = res.tickers;
   persistWatchlistOrder();
   return true;
 }
@@ -16467,6 +16475,8 @@ function _stripCommitReorder(dragged, insertIndex) {
 
 function _stripEndDragSession() {
   _stripDragActive = false;
+  _stripChipPointerDown = false;
+  _stripReorderCommitted = false;
   _dragTicker = null;
   _stripHideDropIndicator();
   setTimeout(function() { _stripBlockClick = false; }, 0);
@@ -16495,6 +16505,7 @@ function stripDragStart(ev, t) {
   _stripDragActive = true;
   _stripBlockClick = true;
   _stripDidDrag = false;
+  _stripReorderCommitted = false;
   _dragTicker = t;
   ev.dataTransfer.effectAllowed = 'move';
   try { ev.dataTransfer.setData('text/plain', t); } catch (e) {}
@@ -16512,13 +16523,24 @@ function stripDragLeave(ev) {
 }
 function stripDrop(ev) {
   ev.preventDefault();
-  if (!_dragTicker) return;
+  _stripReorderCommitted = true;
+  if (!_dragTicker) {
+    _stripHideDropIndicator();
+    return;
+  }
   var idx = _stripDropInsertIdx >= 0 ? _stripDropInsertIdx : _stripInsertIndexFromX(ev.clientX);
   _stripCommitReorder(_dragTicker, idx);
   _dragTicker = null;
   _stripHideDropIndicator();
 }
-function stripDragEnd() {
+function stripDragEnd(ev) {
+  if (_dragTicker && !_stripReorderCommitted) {
+    var cx = ev && ev.clientX != null ? ev.clientX : null;
+    var idx = _stripDropInsertIdx >= 0 ? _stripDropInsertIdx : (cx != null ? _stripInsertIndexFromX(cx) : tickers.indexOf(_dragTicker));
+    _stripCommitReorder(_dragTicker, idx);
+    _dragTicker = null;
+    _stripHideDropIndicator();
+  }
   _stripEndDragSession();
 }
 
@@ -16539,6 +16561,7 @@ function _stripOnPointerDown(ev) {
   if (ev.button !== 0 && ev.pointerType === 'mouse') return;
   var t = _stripChipFromEvent(ev);
   if (!t) return;
+  _stripChipPointerDown = true;
   _stripPointer.id = ev.pointerId;
   _stripPointer.ticker = t;
   _stripPointer.startX = ev.clientX;
@@ -16558,8 +16581,9 @@ function _stripOnPointerMove(ev) {
   var dy = ev.clientY - _stripPointer.startY;
   if (!_stripPointer.dragging && (Math.abs(dx) > STRIP_DRAG_THRESHOLD || Math.abs(dy) > STRIP_DRAG_THRESHOLD)) {
     if (_stripPointer.holdTimer) { clearTimeout(_stripPointer.holdTimer); _stripPointer.holdTimer = null; }
-    if (ev.pointerType === 'mouse' && (ev.buttons & 1)) _stripBeginPointerDrag(_stripPointer.ticker, ev.pointerId);
-    else if (ev.pointerType !== 'mouse') return;
+    // Desktop mouse: native HTML5 DnD (draggable chips). Pointer capture fights drop on Chrome.
+    if (ev.pointerType === 'mouse') return;
+    return;
   }
   if (!_stripPointer.dragging || !_dragTicker) return;
   ev.preventDefault();
@@ -16570,6 +16594,7 @@ function _stripOnPointerUp(ev) {
   if (_stripPointer.id !== ev.pointerId) return;
   if (_stripPointer.holdTimer) { clearTimeout(_stripPointer.holdTimer); _stripPointer.holdTimer = null; }
   if (_stripPointer.dragging && _dragTicker) {
+    _stripReorderCommitted = true;
     var idx = _stripDropInsertIdx >= 0 ? _stripDropInsertIdx : _stripInsertIndexFromX(ev.clientX);
     _stripCommitReorder(_dragTicker, idx);
     var strip = document.getElementById('ticker-strip');

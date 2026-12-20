@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { reorderWatchlistTickers } from '../watchlist-reorder.mjs';
 
 const html = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
 
@@ -10,10 +12,31 @@ test('index.html and marketwatch-dev.html are byte-identical', () => {
 });
 
 test('watchlist strip defers re-render during drag', () => {
-  assert.match(html, /if \(_stripDragActive\) \{ _stripPendingRender = true; return; \}/);
+  assert.match(html, /if \(_stripDragActive \|\| _stripChipPointerDown\) \{ _stripPendingRender = true; return; \}/);
   assert.match(html, /function reorderWatchlistTicker\(/);
+  assert.match(html, /function reorderWatchlistTickers\(/);
   assert.match(html, /strip\._owpStripDnD/);
   assert.match(html, /\.strip-drop-indicator/);
+});
+
+test('desktop mouse uses HTML5 DnD only (pointer capture blocked drop)', () => {
+  const move = html.slice(html.indexOf('function _stripOnPointerMove'), html.indexOf('function _stripOnPointerUp'));
+  assert.match(move, /ev\.pointerType === 'mouse'\) return/);
+  assert.doesNotMatch(move, /_stripBeginPointerDrag\(_stripPointer\.ticker, ev\.pointerId\)/);
+});
+
+test('dragend commits when drop event is missed', () => {
+  assert.match(html, /function stripDragEnd\(ev\)/);
+  assert.match(html, /if \(_dragTicker && !_stripReorderCommitted\)/);
+  assert.match(html, /_stripReorderCommitted = true/);
+});
+
+test('reorderWatchlistTickers splices like the strip handler', () => {
+  const a = reorderWatchlistTickers(['A', 'B', 'C', 'D'], 'D', 1);
+  assert.equal(a.changed, true);
+  assert.deepEqual(a.tickers, ['A', 'D', 'B', 'C']);
+  const noop = reorderWatchlistTickers(['A', 'B'], 'B', 2);
+  assert.equal(noop.changed, false);
 });
 
 test('watchlist order persists and survives tier merge', () => {
