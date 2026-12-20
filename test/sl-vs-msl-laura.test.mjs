@@ -5,6 +5,8 @@ import {
   putCreditBand,
   breakevenGuidelineNote,
   MR_STRONG_BOTTOM,
+  assertVerdictHeadlineOk,
+  formatSma200VsPrice,
 } from '../sl-vs-msl-laura.mjs';
 import { pickDeepItmCall5050, pickMslPutSpread } from '../msl-app-pick.mjs';
 import { computeSlVsMslVerdict } from '../sl-vs-msl-verdict.mjs';
@@ -36,7 +38,8 @@ test('strong bottom → SL eligible headline', () => {
     pnlMslAt30: -3500,
     ticker: 'XYZ',
   });
-  assert.match(v.headline, /SL fits|bottom confirmed/i);
+  assert.match(v.headlineTitle || v.headline, /SL fits|bottom confirmed/i);
+  assert.equal(assertVerdictHeadlineOk(v.headlineTitle, v.headlineTagline), true);
   assert.equal(v.bottomConfidence.slEligible, true);
   assert.ok(v.winner === 'sl' || v.winner === 'close');
 });
@@ -51,10 +54,13 @@ test('GOOG-like MR +0.20 above support → MSL fits / not chase SL', () => {
   assert.equal(b.slEligible, false);
   assert.equal(b.leanMsl, true);
 
+  const sma200 = 278.61 / (1 - 0.16);
+  assert.match(formatSma200VsPrice(278.61, sma200, 'GOOG'), /16% below/);
+
   const v = computeSlVsMslVerdict({
     mr: 0.2,
     price: 278.61,
-    sma200: 250,
+    sma200,
     support: 260,
     slNetDebit100: 2240,
     mslNetDebit100: 7438,
@@ -68,8 +74,13 @@ test('GOOG-like MR +0.20 above support → MSL fits / not chase SL', () => {
     pnlMslAt30: -3500,
     ticker: 'GOOG',
   });
-  assert.match(v.headline, /MSL fits better/i);
+  assert.match(v.headlineTitle || v.headline, /MSL fits better/i);
   assert.doesNotMatch(v.headline, /MSL is better here/i);
+  assert.match(v.headlineTagline, /below its 200-day average/i);
+  assert.doesNotMatch(`${v.headlineTitle} — ${v.headlineTagline}`, /\?/);
+  assert.equal(assertVerdictHeadlineOk(v.headlineTitle, v.headlineTagline), true);
+  assert.ok(v.bullets.some((b) => /MM104/.test(b)));
+  assert.ok(v.bullets.some((b) => /MM82/.test(b)));
 });
 
 test('put-spread credit band thresholds', () => {

@@ -5,6 +5,7 @@ import {
   expiryPnlMsl100,
   expiryPnlSl100,
   assertVerdictGrammarOk,
+  assertVerdictHeadlineOk,
   EXTRA_COST_RATIO_MSL,
 } from '../sl-vs-msl-verdict.mjs';
 
@@ -32,7 +33,8 @@ test('MSL wins on cost when drawdowns ok (headline still reflects MR context)', 
     sma200: 120,
   });
   assert.equal(vLean.winner, 'msl');
-  assert.match(vLean.headline, /MSL fits better/i);
+  assert.match(vLean.headlineTitle, /MSL fits better/i);
+  assert.equal(assertVerdictHeadlineOk(vLean.headlineTitle, vLean.headlineTagline), true);
   assertNoBadConjunctions(vLean);
 });
 
@@ -118,7 +120,9 @@ test('GOOG-like case must not say MSL is better when moderate drops favor SL', (
     support: 265,
   });
   assert.notEqual(v.winner, 'msl');
-  assert.match(v.headline, /MSL fits better/i);
+  assert.match(v.headlineTitle, /MSL fits better/i);
+  assert.equal(assertVerdictHeadlineOk(v.headlineTitle, v.headlineTagline), true);
+  assert.doesNotMatch(`${v.headlineTitle} — ${v.headlineTagline}`, /\?/);
   assert.ok(v.bullets.some((b) => /below \$178/i.test(b)));
   assertNoBadConjunctions(v);
   assert.match(v.detailParagraph, /moderate-drop|−20%|20%/i);

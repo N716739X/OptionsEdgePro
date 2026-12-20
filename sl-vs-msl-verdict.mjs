@@ -14,7 +14,10 @@ import {
   LAURA_MARGIN_BULLET,
   LAURA_MSL_LEVERS_BULLET,
   RISK_VS_SL_GOAL_PCT,
+  assertVerdictHeadlineOk,
 } from './sl-vs-msl-laura.mjs';
+
+export { assertVerdictHeadlineOk };
 
 export const EXTRA_COST_RATIO_MSL = 0.4;
 export const EXTRA_COST_RATIO_SL = 0.55;
@@ -219,7 +222,7 @@ export function computeSlVsMslVerdict(input) {
     if (extraCostRatio <= EXTRA_COST_RATIO_MSL) {
       mslScore += 3;
       bullets.push(
-        `MSL saves ${fmtMoney(lossSaved)} at max loss for ${fmtMoney(extraCost)} extra debit (${extraCostRatio <= 0.2 ? 'efficient' : 'within'} the ~40% premium-for-protection rule).`,
+        `MSL saves ${fmtMoney(lossSaved)} at max loss for ${fmtMoney(extraCost)} extra debit (${extraCostRatio <= 0.2 ? 'efficient' : 'within'} app rule of thumb: extra cost ≤ ~40% of max-loss saved).`,
       );
     } else if (extraCostRatio > EXTRA_COST_RATIO_SL) {
       slScore += 3;
@@ -318,7 +321,12 @@ export function computeSlVsMslVerdict(input) {
     support: num(input.support),
     buyDivergence: !!input.buyDivergence,
   });
-  const lauraLead = buildBottomConfidenceHeadline(bottom, ticker);
+  const lauraLead = buildBottomConfidenceHeadline(
+    bottom,
+    ticker,
+    num(input.price),
+    num(input.sma200),
+  );
 
   if (bottom.waitChase) {
     winner = 'wait';
@@ -335,7 +343,18 @@ export function computeSlVsMslVerdict(input) {
   }
 
   const lauraBullets = [LAURA_MARGIN_BULLET];
-  if (bottom.leanMsl && !bottom.waitChase) lauraBullets.push(LAURA_MSL_LEVERS_BULLET);
+  if (lauraLead.lauraBullets?.length) {
+    for (const b of lauraLead.lauraBullets) {
+      if (b && !lauraBullets.includes(b)) lauraBullets.push(b);
+    }
+  }
+  if (winner === 'close' && !bottom.waitChase && mslLosesMoreAtModerateDrop) {
+    lauraBullets.push(
+      'Cost and moderate-drop P/L pull toward the SL; tail cap and margin still favor the MSL on a deep crash.',
+    );
+  } else if (winner === 'close' && !bottom.waitChase) {
+    lauraBullets.push('Cost, risk ratio, and margin are mixed — use the table below.');
+  }
 
   const skipParts = [];
   if (input.threeXPass === false) skipParts.push('3× profit target is above the 52-week high');
@@ -345,43 +364,49 @@ export function computeSlVsMslVerdict(input) {
     bullets.push(`Skip both if: ${joinClauses(skipParts, { lastJoin: 'or' })}.`);
   }
 
-  const uniqBullets = [];
-  for (const b of lauraBullets.concat(bullets)) {
-    if (b && !uniqBullets.includes(b)) uniqBullets.push(b);
-  }
-  const showBullets = uniqBullets.slice(0, 6);
-
-  let headline = lauraLead.headline;
-  let summaryLine = lauraLead.summaryLine;
+  let headlineTitle = lauraLead.title;
+  let headlineTagline = lauraLead.tagline;
+  let summaryLine = lauraLead.summaryLine || '';
 
   if (winner === 'msl' && !bottom.waitChase && !bottom.leanMsl) {
-    summaryLine = `${summaryLine} ${buildMslSummary({ extraCost, mslMax, slMax, marginSaved })}`;
+    lauraBullets.push(buildMslSummary({ extraCost, mslMax, slMax, marginSaved }));
   } else if (winner === 'sl' && bottom.slEligible) {
     const parts = [];
     if (extraCost != null && extraCost > 0) {
       parts.push(`MSL still costs ${fmtMoney(extraCost)} more upfront`);
     }
     if (mslLosesMoreAtModerateDrop) {
-      parts.push('and loses more on moderate drops at expiry');
+      parts.push('loses more on moderate drops at expiry');
     }
     if (parts.length) {
-      summaryLine = `${summaryLine} Secondary: ${joinClauses(parts)}.`;
+      lauraBullets.push(`On cost and P/L: ${joinClauses(parts)}.`);
     }
-  } else if (winner === 'close' && !bottom.waitChase) {
-    summaryLine = `${summaryLine} ${mslLosesMoreAtModerateDrop
-      ? 'Cost and moderate-drop P/L pull toward the SL; tail cap and margin still favor the MSL on a crash.'
-      : 'Cost, risk ratio, and margin are mixed — use the table below.'}`;
   }
 
   if (input.mslMeetsLaura === false && !bottom.waitChase) {
-    headline = 'MSL doesn\'t meet Laura\'s criteria here';
-    summaryLine =
-      'Put-spread credit or width failed Laura\'s MSL gates (Course 301 L3–L5; MM82). Compare numbers for education, but she would likely wait or resize strikes.';
+    headlineTitle = 'MSL doesn\'t meet Laura\'s criteria here';
+    headlineTagline =
+      'Put-spread credit or width failed Course 301 MSL gates — compare for education only.';
+    lauraBullets.push(
+      'Laura would likely wait or resize strikes when credit/width does not clear (MM82).',
+    );
   }
+
+  if (!assertVerdictHeadlineOk(headlineTitle, headlineTagline)) {
+    headlineTagline = headlineTagline.replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+  }
+
+  const headline = `${headlineTitle} — ${headlineTagline}`;
 
   if (!assertVerdictGrammarOk(summaryLine)) {
     summaryLine = summaryLine.replace(/\bbut\s+and\b/gi, 'and');
   }
+
+  const uniqBulletsFinal = [];
+  for (const b of lauraBullets.concat(bullets)) {
+    if (b && !uniqBulletsFinal.includes(b)) uniqBulletsFinal.push(b);
+  }
+  const showBulletsFinal = uniqBulletsFinal.slice(0, 8);
 
   const detailParagraph = formatSlVsMslDetailParagraph({
     winner,
@@ -402,8 +427,10 @@ export function computeSlVsMslVerdict(input) {
   return {
     winner,
     headline,
+    headlineTitle,
+    headlineTagline,
     summaryLine,
-    bullets: showBullets,
+    bullets: showBulletsFinal,
     footer,
     detailParagraph,
     bottomConfidence: bottom,

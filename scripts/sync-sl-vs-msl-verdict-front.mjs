@@ -10,8 +10,10 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 function prepForBrowser(src, { renameVerdict = false } = {}) {
   let mjs = src;
   mjs = mjs.replace(/^import[\s\S]*?from\s+['"].+['"];\s*\n/gm, '');
+  mjs = mjs.replace(/^export \{[\s\S]*?\};\s*\n/gm, '');
   mjs = mjs.replace(/^export const /gm, 'var ');
   mjs = mjs.replace(/^export function /gm, 'function ');
+  mjs = mjs.replace(/^export /gm, '');
   mjs = mjs.replace(/^\/\*\*[\s\S]*?\*\/\n\n/m, '');
   if (renameVerdict) {
     mjs = mjs

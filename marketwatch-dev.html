@@ -18279,34 +18279,78 @@ function formatMrForLaura(mr) {
   return `MR ${n >= 0 ? '+' : ''}${n.toFixed(2)}`;
 }
 
-function buildBottomConfidenceHeadline(bottom, ticker) {
+function formatSma200VsPrice(price, sma200, ticker) {
+  const p = num(price);
+  const s = num(sma200);
+  const sym = ticker ? String(ticker).toUpperCase() : 'Price';
+  if (p == null || s == null || s <= 0) {
+    return `${sym}: 200-day average not available on this card`;
+  }
+  if (nearLevel(p, s, SMA_TOUCH_PCT)) {
+    return `${sym} is at/retesting the 200-day average`;
+  }
+  const pct = ((p - s) / s) * 100;
+  const abs = Math.abs(pct).toFixed(0);
+  if (pct > 0) return `${sym} is ${abs}% above its 200-day average`;
+  return `${sym} is ${abs}% below its 200-day average`;
+}
+
+function mrLauraEntryHint(mr) {
+  const n = num(mr);
+  if (n == null || n <= MR_STRONG_BOTTOM) return '';
+  return ' (Laura wants about −2)';
+}
+
+var LAURA_MM104_BULLET =
+  'Laura uses an SL only when she is ~90–95% sure the bottom is in (MM104).';
+
+var LAURA_MM82_MSL_BULLET =
+  'Without a perfect entry she often builds with an MSL for defined risk and roll levers (MM82).';
+
+/** @returns {{ title: string, tagline: string, lauraBullets: string[], summaryLine: string }} */
+function buildBottomConfidenceHeadline(bottom, ticker, price, sma200) {
   const sym = ticker ? String(ticker).toUpperCase() : 'this name';
   const mrTxt = formatMrForLaura(bottom.mr);
-  const smaTxt = bottom.atSma ? 'yes' : 'no';
-  const supTxt = bottom.atSupport ? 'at support' : 'not at support';
+  const smaPlain = formatSma200VsPrice(price, sma200, ticker || sym);
+  const mrHint = mrLauraEntryHint(bottom.mr);
 
   if (bottom.waitChase) {
     return {
-      headline: 'Wait — Laura doesn\'t chase',
-      summaryLine: `${mrTxt} is stretched (MM80/MM83). Laura waits for a better entry before new SLs or MSLs on ${sym}.`,
-    };
-  }
-  if (bottom.level === 'no_signal') {
-    return {
-      headline: 'MSL fits better',
-      summaryLine: `Bottom not confirmed (${mrTxt}; at 200 SMA? ${smaTxt}). Laura uses SLs only when ~90–95% sure of the bottom (MM104) — otherwise MSL levers and defined risk (MM82).`,
+      title: 'Wait — Laura doesn\'t chase',
+      tagline: `${mrTxt} is stretched; ${sym} is not a fresh buy zone (MM80/MM83).`,
+      lauraBullets: [
+        'Laura waits for a better MR/structure read before new SLs or MSLs.',
+      ],
+      summaryLine: '',
     };
   }
   if (bottom.slEligible) {
+    const tail = bottom.buyDivergence ? ', with buy divergence on the chart' : '';
     return {
-      headline: 'SL fits — bottom confirmed enough',
-      summaryLine: `${mrTxt}, ${bottom.atSma ? 'holding near the 200 SMA' : supTxt}${bottom.buyDivergence ? ', buy divergence noted' : ''}. Laura will use an SL when highly confident the bottom is in (MM104/MM82).`,
+      title: 'SL fits — bottom confirmed enough',
+      tagline: `${mrTxt}${tail}; ${smaPlain}.`,
+      lauraBullets: [LAURA_MM104_BULLET],
+      summaryLine: '',
     };
   }
+  const tagline = `bottom not confirmed: ${mrTxt}${mrHint} and ${smaPlain}.`;
   return {
-    headline: 'MSL fits better',
-    summaryLine: `Bottom not confirmed (${mrTxt}; at 200 SMA? ${smaTxt}). Laura uses SLs only when ~90–95% sure of the bottom (MM104) — MSL when building long-term without a perfect entry (MM82).`,
+    title: 'MSL fits better',
+    tagline,
+    lauraBullets: [LAURA_MM104_BULLET, LAURA_MM82_MSL_BULLET],
+    summaryLine: '',
   };
+}
+
+function verdictHeadlineWordCount(title, tagline) {
+  const line = `${title || ''} ${tagline || ''}`.trim();
+  return line.split(/\s+/).filter(Boolean).length;
+}
+
+function assertVerdictHeadlineOk(title, tagline, maxWords = 25) {
+  const line = `${title || ''} — ${tagline || ''}`;
+  if (/\?/.test(line)) return false;
+  return verdictHeadlineWordCount(title, tagline) <= maxWords;
 }
 
 function putCreditBand(pct) {
@@ -18547,7 +18591,7 @@ function svsComputeVerdict(input) {
     if (extraCostRatio <= EXTRA_COST_RATIO_MSL) {
       mslScore += 3;
       bullets.push(
-        `MSL saves ${fmtMoney(lossSaved)} at max loss for ${fmtMoney(extraCost)} extra debit (${extraCostRatio <= 0.2 ? 'efficient' : 'within'} the ~40% premium-for-protection rule).`,
+        `MSL saves ${fmtMoney(lossSaved)} at max loss for ${fmtMoney(extraCost)} extra debit (${extraCostRatio <= 0.2 ? 'efficient' : 'within'} app rule of thumb: extra cost ≤ ~40% of max-loss saved).`,
       );
     } else if (extraCostRatio > EXTRA_COST_RATIO_SL) {
       slScore += 3;
@@ -18646,7 +18690,12 @@ function svsComputeVerdict(input) {
     support: hmNum(input.support),
     buyDivergence: !!input.buyDivergence,
   });
-  const lauraLead = buildBottomConfidenceHeadline(bottom, ticker);
+  const lauraLead = buildBottomConfidenceHeadline(
+    bottom,
+    ticker,
+    hmNum(input.price),
+    hmNum(input.sma200),
+  );
 
   if (bottom.waitChase) {
     winner = 'wait';
@@ -18663,7 +18712,18 @@ function svsComputeVerdict(input) {
   }
 
   const lauraBullets = [LAURA_MARGIN_BULLET];
-  if (bottom.leanMsl && !bottom.waitChase) lauraBullets.push(LAURA_MSL_LEVERS_BULLET);
+  if (lauraLead.lauraBullets?.length) {
+    for (const b of lauraLead.lauraBullets) {
+      if (b && !lauraBullets.includes(b)) lauraBullets.push(b);
+    }
+  }
+  if (winner === 'close' && !bottom.waitChase && mslLosesMoreAtModerateDrop) {
+    lauraBullets.push(
+      'Cost and moderate-drop P/L pull toward the SL; tail cap and margin still favor the MSL on a deep crash.',
+    );
+  } else if (winner === 'close' && !bottom.waitChase) {
+    lauraBullets.push('Cost, risk ratio, and margin are mixed — use the table below.');
+  }
 
   const skipParts = [];
   if (input.threeXPass === false) skipParts.push('3× profit target is above the 52-week high');
@@ -18673,43 +18733,49 @@ function svsComputeVerdict(input) {
     bullets.push(`Skip both if: ${joinClauses(skipParts, { lastJoin: 'or' })}.`);
   }
 
-  const uniqBullets = [];
-  for (const b of lauraBullets.concat(bullets)) {
-    if (b && !uniqBullets.includes(b)) uniqBullets.push(b);
-  }
-  const showBullets = uniqBullets.slice(0, 6);
-
-  let headline = lauraLead.headline;
-  let summaryLine = lauraLead.summaryLine;
+  let headlineTitle = lauraLead.title;
+  let headlineTagline = lauraLead.tagline;
+  let summaryLine = lauraLead.summaryLine || '';
 
   if (winner === 'msl' && !bottom.waitChase && !bottom.leanMsl) {
-    summaryLine = `${summaryLine} ${buildMslSummary({ extraCost, mslMax, slMax, marginSaved })}`;
+    lauraBullets.push(buildMslSummary({ extraCost, mslMax, slMax, marginSaved }));
   } else if (winner === 'sl' && bottom.slEligible) {
     const parts = [];
     if (extraCost != null && extraCost > 0) {
       parts.push(`MSL still costs ${fmtMoney(extraCost)} more upfront`);
     }
     if (mslLosesMoreAtModerateDrop) {
-      parts.push('and loses more on moderate drops at expiry');
+      parts.push('loses more on moderate drops at expiry');
     }
     if (parts.length) {
-      summaryLine = `${summaryLine} Secondary: ${joinClauses(parts)}.`;
+      lauraBullets.push(`On cost and P/L: ${joinClauses(parts)}.`);
     }
-  } else if (winner === 'close' && !bottom.waitChase) {
-    summaryLine = `${summaryLine} ${mslLosesMoreAtModerateDrop
-      ? 'Cost and moderate-drop P/L pull toward the SL; tail cap and margin still favor the MSL on a crash.'
-      : 'Cost, risk ratio, and margin are mixed — use the table below.'}`;
   }
 
   if (input.mslMeetsLaura === false && !bottom.waitChase) {
-    headline = 'MSL doesn\'t meet Laura\'s criteria here';
-    summaryLine =
-      'Put-spread credit or width failed Laura\'s MSL gates (Course 301 L3–L5; MM82). Compare numbers for education, but she would likely wait or resize strikes.';
+    headlineTitle = 'MSL doesn\'t meet Laura\'s criteria here';
+    headlineTagline =
+      'Put-spread credit or width failed Course 301 MSL gates — compare for education only.';
+    lauraBullets.push(
+      'Laura would likely wait or resize strikes when credit/width does not clear (MM82).',
+    );
   }
+
+  if (!assertVerdictHeadlineOk(headlineTitle, headlineTagline)) {
+    headlineTagline = headlineTagline.replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+  }
+
+  const headline = `${headlineTitle} — ${headlineTagline}`;
 
   if (!assertVerdictGrammarOk(summaryLine)) {
     summaryLine = summaryLine.replace(/\bbut\s+and\b/gi, 'and');
   }
+
+  const uniqBulletsFinal = [];
+  for (const b of lauraBullets.concat(bullets)) {
+    if (b && !uniqBulletsFinal.includes(b)) uniqBulletsFinal.push(b);
+  }
+  const showBulletsFinal = uniqBulletsFinal.slice(0, 8);
 
   const detailParagraph = formatSlVsMslDetailParagraph({
     winner,
@@ -18730,8 +18796,10 @@ function svsComputeVerdict(input) {
   return {
     winner,
     headline,
+    headlineTitle,
+    headlineTagline,
     summaryLine,
-    bullets: showBullets,
+    bullets: showBulletsFinal,
     footer,
     detailParagraph,
     bottomConfidence: bottom,
@@ -19004,7 +19072,7 @@ async function runCompare(forceTicker) {
     });
     var svsCls = svs.winner === 'wait' ? 'weak' : (svs.winner === 'msl' ? 'strong' : (svs.winner === 'sl' ? 'moderate' : 'moderate'));
     html += '<div class="plan-roll-verdict sl-vs-msl-verdict ' + svsCls + '" style="margin-bottom:14px">' +
-      '<h4><strong>' + svs.headline + '</strong> — ' + svs.summaryLine + '</h4>';
+      '<h4><strong>' + (svs.headlineTitle || svs.headline) + '</strong> — ' + (svs.headlineTagline || svs.summaryLine || '') + '</h4>';
     if (svs.bullets && svs.bullets.length) {
       html += '<ul style="margin:10px 0 0 18px;padding:0;font-size:12px;line-height:1.55;color:var(--text)">';
       svs.bullets.forEach(function (b) { html += '<li style="margin-bottom:4px">' + b + '</li>'; });
