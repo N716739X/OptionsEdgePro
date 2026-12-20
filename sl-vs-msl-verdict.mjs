@@ -9,15 +9,16 @@
 import {
   computeBottomConfidence,
   buildBottomConfidenceHeadline,
-  breakevenGuidelineNote,
   riskVsSlBand,
   LAURA_MARGIN_BULLET,
-  LAURA_MSL_LEVERS_BULLET,
+  LAURA_BOTTOM_MSL_RULE_BULLET,
   RISK_VS_SL_GOAL_PCT,
   assertVerdictHeadlineOk,
 } from './sl-vs-msl-laura.mjs';
 
 export { assertVerdictHeadlineOk };
+
+export const SVS_MAX_VERDICT_BULLETS = 4;
 
 export const EXTRA_COST_RATIO_MSL = 0.4;
 export const EXTRA_COST_RATIO_SL = 0.55;
@@ -97,34 +98,79 @@ function joinClauses(parts, { lastJoin = 'and' } = {}) {
   return `${p.slice(0, -1).join(', ')}, ${lastJoin} ${p[p.length - 1]}`;
 }
 
+function buildPriorityCostBullet({
+  costMultiple,
+  lossSaved,
+  extraCost,
+  extraCostRatio,
+}) {
+  const mult =
+    costMultiple != null && costMultiple >= 1.2
+      ? `MSL costs ${costMultiple.toFixed(1)}× the SL upfront`
+      : null;
+  const saved =
+    lossSaved != null && lossSaved > 0 ? `saves ${fmtMoney(lossSaved)} at max loss` : null;
+
+  if (mult && saved) return `${mult} but ${saved}.`;
+  if (mult) return `${mult}.`;
+  if (saved && extraCost != null && extraCost > 0) {
+    const ratioNote =
+      extraCostRatio != null && extraCostRatio <= EXTRA_COST_RATIO_MSL
+        ? ' (app rule of thumb: extra cost ≤ ~40% of max-loss saved)'
+        : '';
+    return `MSL ${saved} for ${fmtMoney(extraCost)} extra debit${ratioNote}.`;
+  }
+  if (
+    extraCost != null &&
+    extraCost > 0 &&
+    lossSaved != null &&
+    lossSaved > 0 &&
+    extraCostRatio != null &&
+    extraCostRatio > EXTRA_COST_RATIO_SL
+  ) {
+    return `MSL charges ${fmtMoney(extraCost)} more upfront for only ${fmtMoney(lossSaved)} less max loss.`;
+  }
+  if (saved) return `MSL ${saved}.`;
+  return null;
+}
+
+function pickVerdictBullets({
+  bottom,
+  lauraLead,
+  mslMeetsLaura,
+  crossoverBullet,
+  costMultiple,
+  lossSaved,
+  extraCost,
+  extraCostRatio,
+}) {
+  const bullets = [];
+  if (mslMeetsLaura === false) {
+    bullets.push(
+      'Laura would likely wait or resize strikes when credit/width does not clear (MM82).',
+    );
+  } else if (bottom.waitChase && lauraLead.lauraBullets?.[0]) {
+    bullets.push(lauraLead.lauraBullets[0]);
+  } else {
+    bullets.push(LAURA_BOTTOM_MSL_RULE_BULLET);
+  }
+  bullets.push(LAURA_MARGIN_BULLET);
+  if (crossoverBullet) bullets.push(crossoverBullet);
+  const costB = buildPriorityCostBullet({
+    costMultiple,
+    lossSaved,
+    extraCost,
+    extraCostRatio,
+  });
+  if (costB) bullets.push(costB);
+  return bullets.filter(Boolean).slice(0, SVS_MAX_VERDICT_BULLETS);
+}
+
 /** @param {string} text */
 export function assertVerdictGrammarOk(text) {
   if (!text) return true;
   const bad = /\bbut\s+and\b/i.test(text) || /\band\s+and\b/i.test(text);
   return !bad;
-}
-
-function buildMslSummary({ extraCost, mslMax, slMax, marginSaved }) {
-  const lead = [];
-  if (extraCost != null && extraCost > 0) {
-    lead.push(`costs ${fmtMoney(extraCost)} more upfront`);
-  } else if (extraCost != null && extraCost < 0) {
-    lead.push(`costs ${fmtMoney(Math.abs(extraCost))} less upfront`);
-  }
-  const tail = [];
-  if (mslMax != null && slMax != null) {
-    tail.push(
-      `caps your worst-case loss at ${fmtMoney(mslMax)} vs ${fmtMoney(slMax)} for the SL`,
-    );
-  }
-  if (marginSaved != null && marginSaved > 0) {
-    tail.push('uses less margin');
-  }
-  if (!lead.length && !tail.length) return 'Risk/cost trade-off favors the capped MSL structure.';
-  if (lead.length && tail.length) {
-    return `${lead[0]} but ${joinClauses(tail)}.`;
-  }
-  return `${joinClauses(lead.concat(tail))}.`;
 }
 
 /**
@@ -149,7 +195,6 @@ export function computeSlVsMslVerdict(input) {
   const ticker = input.ticker ? String(input.ticker) : '';
 
   const footer = 'Educational tool — Not advice.';
-  const bullets = [];
 
   if (slCost == null && mslCost == null) {
     return {
@@ -199,42 +244,26 @@ export function computeSlVsMslVerdict(input) {
     crossoverPrice,
     crossoverMovePct,
   );
-  if (crossoverBullet) bullets.push(crossoverBullet);
 
   let mslScore = 0;
   let slScore = 0;
 
   if (mslLosesMoreAtModerateDrop) {
     slScore += 3;
-    bullets.push(
-      'At about −20% and −30% spot moves, the MSL loses more than the SL at expiry — the extra debit hurts before the tail cap matters.',
-    );
   }
 
   if (costMultiple != null && costMultiple >= HIGH_UPFRONT_MULT) {
     slScore += 2;
-    bullets.push(
-      `MSL costs ${costMultiple.toFixed(1)}× the SL upfront — you pay much more before protection shows up.`,
-    );
   }
 
   if (extraCostRatio != null && lossSaved > 0) {
     if (extraCostRatio <= EXTRA_COST_RATIO_MSL) {
       mslScore += 3;
-      bullets.push(
-        `MSL saves ${fmtMoney(lossSaved)} at max loss for ${fmtMoney(extraCost)} extra debit (${extraCostRatio <= 0.2 ? 'efficient' : 'within'} app rule of thumb: extra cost ≤ ~40% of max-loss saved).`,
-      );
     } else if (extraCostRatio > EXTRA_COST_RATIO_SL) {
       slScore += 3;
-      bullets.push(
-        `MSL premium is high: ${fmtMoney(extraCost)} extra buys only ${fmtMoney(lossSaved)} less max loss (${Math.round(extraCostRatio * 100)}% of savings).`,
-      );
     } else {
       slScore += 1;
       mslScore += 1;
-      bullets.push(
-        `Protection premium is in the gray zone (~${Math.round(extraCostRatio * 100)}% of max-loss saved) — neither side dominates on cost alone.`,
-      );
     }
   }
 
@@ -242,13 +271,8 @@ export function computeSlVsMslVerdict(input) {
     mslScore += 1;
   } else if (lossRedPct != null && lossRedPct < MIN_LOSS_RED_PCT && lossRedPct > 0) {
     slScore += 1;
-    bullets.push('Max-loss gap between the two is small — harder to justify MSL complexity.');
   }
 
-  const beGuideline = breakevenGuidelineNote(beDiffPct);
-  if (beGuideline) {
-    bullets.push(beGuideline);
-  }
   if (beDiffPct != null && beDiffPct <= BE_WORSE_PCT && beDiffPct > 0) {
     mslScore += 1;
   } else if (beDiffPct != null && beDiffPct > BE_WORSE_PCT && beDiffPct <= 10) {
@@ -262,41 +286,21 @@ export function computeSlVsMslVerdict(input) {
     (extraCostRatio == null || extraCostRatio <= EXTRA_COST_RATIO_MSL)
   ) {
     mslScore += 2;
-    bullets.push(
-      `SL ties up about ${fmtMoney(slMargin)} margin vs ${fmtMoney(mslMargin)} on the MSL spread${
-        marginSaved != null && marginSaved > 0
-          ? ` (${fmtMoney(marginSaved)} less buying power)`
-          : ''
-      }.`,
-    );
   } else if (marginSaved != null && marginSaved > 500 && mslMargin != null) {
     mslScore += 1;
-  }
-
-  if (slMax == null || mslMax == null) {
-    bullets.push('Max loss not available for one side — treat risk numbers as estimates.');
   }
 
   const riskVsSl = riskVsSlBand(mslMax, slMax);
   if (riskVsSl.pct != null) {
     if (riskVsSl.pct > RISK_VS_SL_GOAL_PCT) {
       slScore += 1;
-      bullets.push(
-        `MSL risk vs SL risk is ${riskVsSl.pct.toFixed(0)}% — above the Course 301 ~⅓–½ goal (MSL max / SL max).`,
-      );
     } else {
       mslScore += 1;
-      bullets.push(
-        `MSL risk vs SL risk is ${riskVsSl.pct.toFixed(0)}% of the SL max loss — inside the Course 301 ~50% goal.`,
-      );
     }
   }
 
   if (input.mslMeetsLaura === false) {
     slScore += 2;
-    bullets.push(
-      'MSL doesn\'t meet Laura\'s criteria here (put-spread credit or width) — fix strikes or wait for better IV.',
-    );
   }
 
   let winner = 'close';
@@ -342,54 +346,14 @@ export function computeSlVsMslVerdict(input) {
     winner = 'sl';
   }
 
-  const lauraBullets = [LAURA_MARGIN_BULLET];
-  if (lauraLead.lauraBullets?.length) {
-    for (const b of lauraLead.lauraBullets) {
-      if (b && !lauraBullets.includes(b)) lauraBullets.push(b);
-    }
-  }
-  if (winner === 'close' && !bottom.waitChase && mslLosesMoreAtModerateDrop) {
-    lauraBullets.push(
-      'Cost and moderate-drop P/L pull toward the SL; tail cap and margin still favor the MSL on a deep crash.',
-    );
-  } else if (winner === 'close' && !bottom.waitChase) {
-    lauraBullets.push('Cost, risk ratio, and margin are mixed — use the table below.');
-  }
-
-  const skipParts = [];
-  if (input.threeXPass === false) skipParts.push('3× profit target is above the 52-week high');
-  if (bottom.waitChase) skipParts.push('MR is overbought — Laura doesn\'t chase');
-  if (input.thinOpenInterest) skipParts.push('option open interest looks thin on one or more legs');
-  if (skipParts.length) {
-    bullets.push(`Skip both if: ${joinClauses(skipParts, { lastJoin: 'or' })}.`);
-  }
-
   let headlineTitle = lauraLead.title;
   let headlineTagline = lauraLead.tagline;
   let summaryLine = lauraLead.summaryLine || '';
-
-  if (winner === 'msl' && !bottom.waitChase && !bottom.leanMsl) {
-    lauraBullets.push(buildMslSummary({ extraCost, mslMax, slMax, marginSaved }));
-  } else if (winner === 'sl' && bottom.slEligible) {
-    const parts = [];
-    if (extraCost != null && extraCost > 0) {
-      parts.push(`MSL still costs ${fmtMoney(extraCost)} more upfront`);
-    }
-    if (mslLosesMoreAtModerateDrop) {
-      parts.push('loses more on moderate drops at expiry');
-    }
-    if (parts.length) {
-      lauraBullets.push(`On cost and P/L: ${joinClauses(parts)}.`);
-    }
-  }
 
   if (input.mslMeetsLaura === false && !bottom.waitChase) {
     headlineTitle = 'MSL doesn\'t meet Laura\'s criteria here';
     headlineTagline =
       'Put-spread credit or width failed Course 301 MSL gates — compare for education only.';
-    lauraBullets.push(
-      'Laura would likely wait or resize strikes when credit/width does not clear (MM82).',
-    );
   }
 
   if (!assertVerdictHeadlineOk(headlineTitle, headlineTagline)) {
@@ -402,11 +366,16 @@ export function computeSlVsMslVerdict(input) {
     summaryLine = summaryLine.replace(/\bbut\s+and\b/gi, 'and');
   }
 
-  const uniqBulletsFinal = [];
-  for (const b of lauraBullets.concat(bullets)) {
-    if (b && !uniqBulletsFinal.includes(b)) uniqBulletsFinal.push(b);
-  }
-  const showBulletsFinal = uniqBulletsFinal.slice(0, 8);
+  const showBulletsFinal = pickVerdictBullets({
+    bottom,
+    lauraLead,
+    mslMeetsLaura: input.mslMeetsLaura,
+    crossoverBullet,
+    costMultiple,
+    lossSaved,
+    extraCost,
+    extraCostRatio,
+  });
 
   const detailParagraph = formatSlVsMslDetailParagraph({
     winner,
