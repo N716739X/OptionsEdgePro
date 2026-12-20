@@ -9,6 +9,8 @@
 import {
   computeBottomConfidence,
   buildBottomConfidenceHeadline,
+  mrReadingKnown,
+  sma200Known,
   riskVsSlBand,
   LAURA_MARGIN_BULLET,
   LAURA_BOTTOM_MSL_RULE_BULLET,
@@ -32,6 +34,7 @@ export const BIG_LOSS_SAVE_PCT = 25;
 export const BIG_MARGIN_SAVE = 3000;
 
 function num(v) {
+  if (v == null || v === '') return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }
@@ -318,8 +321,14 @@ export function computeSlVsMslVerdict(input) {
     winner = bigTailAndMargin ? 'close' : 'sl';
   }
 
+  const mrKnown =
+    input.mrKnown !== undefined
+      ? !!input.mrKnown
+      : mrReadingKnown(input.mr ?? input.meanRev, { stale: !!input.mrStale });
   const bottom = computeBottomConfidence({
-    mr: num(input.mr) ?? num(input.meanRev),
+    mr: input.mr ?? input.meanRev,
+    mrKnown,
+    mrStale: !!input.mrStale,
     price: num(input.price),
     sma200: num(input.sma200),
     support: num(input.support),
@@ -379,6 +388,7 @@ export function computeSlVsMslVerdict(input) {
 
   const detailParagraph = formatSlVsMslDetailParagraph({
     winner,
+    ticker,
     mslMax,
     slMax,
     lossRedPct,
@@ -391,6 +401,9 @@ export function computeSlVsMslVerdict(input) {
     crossoverMovePct,
     mslLosesMoreAtModerateDrop,
     bigTailAndMargin,
+    mrKnown: bottom.mrKnown,
+    sma200Known: bottom.sma200Known,
+    bottomLevel: bottom.level,
   });
 
   return {
@@ -410,7 +423,18 @@ export function computeSlVsMslVerdict(input) {
 
 export function formatSlVsMslDetailParagraph(m) {
   const winner = m.winner;
+  const sym = m.ticker ? String(m.ticker).toUpperCase() : 'This name';
   const parts = [];
+  if (m.mrKnown === false) {
+    parts.push(
+      `MR is not set yet on ${sym} — timing is unknown until a TradingView or manual reading lands (Laura wants about −2 for buy-side entries).`,
+    );
+  }
+  if (m.sma200Known === false) {
+    parts.push(
+      `${sym} is too new for a 200-day average; weigh support and price action until enough daily history builds.`,
+    );
+  }
   if (m.mslMax != null && m.slMax != null) {
     parts.push(
       `Worst-case at expiry: MSL about ${fmtMoney(m.mslMax)} vs SL ${fmtMoney(m.slMax)}${

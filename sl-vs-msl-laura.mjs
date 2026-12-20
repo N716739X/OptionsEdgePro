@@ -14,8 +14,20 @@ export const SMA_TOUCH_PCT = 2.5;
 export const SUPPORT_TOUCH_PCT = 2;
 
 function num(v) {
+  if (v == null || v === '') return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
+}
+
+/** MR is usable for bottom-confidence only when present and not stale/unset. */
+export function mrReadingKnown(mr, { stale = false, mrKnown } = {}) {
+  if (mrKnown === false || stale) return false;
+  return num(mr) != null;
+}
+
+export function sma200Known(sma200) {
+  const s = num(sma200);
+  return s != null && s > 0;
 }
 
 function nearLevel(price, level, pctBand) {
@@ -35,8 +47,13 @@ function nearLevel(price, level, pctBand) {
  * }} input
  */
 export function computeBottomConfidence(input) {
-  const mr = num(input.mr);
-  const atSma = nearLevel(input.price, input.sma200, SMA_TOUCH_PCT);
+  const known = mrReadingKnown(input.mr, {
+    stale: !!input.mrStale,
+    mrKnown: input.mrKnown,
+  });
+  const mr = known ? num(input.mr) : null;
+  const hasSma = sma200Known(input.sma200);
+  const atSma = hasSma && nearLevel(input.price, input.sma200, SMA_TOUCH_PCT);
   const atSupport = nearLevel(input.price, input.support, SUPPORT_TOUCH_PCT);
   const atStructure = atSma || atSupport;
   const buyDiv = !!input.buyDivergence;
@@ -72,12 +89,16 @@ export function computeBottomConfidence(input) {
     atStructure,
     buyDivergence: buyDiv,
     mr,
+    mrKnown: known,
+    sma200Known: hasSma,
   };
 }
 
-export function formatMrForLaura(mr) {
+export function formatMrForLaura(mr, { mrKnown, stale } = {}) {
+  if (!mrReadingKnown(mr, { stale, mrKnown })) {
+    return 'MR not set yet (Laura wants about −2)';
+  }
   const n = num(mr);
-  if (n == null) return 'no MR reading';
   return `MR ${n >= 0 ? '+' : ''}${n.toFixed(2)}`;
 }
 
@@ -85,8 +106,8 @@ export function formatSma200VsPrice(price, sma200, ticker) {
   const p = num(price);
   const s = num(sma200);
   const sym = ticker ? String(ticker).toUpperCase() : 'Price';
-  if (p == null || s == null || s <= 0) {
-    return `${sym}: 200-day average not available on this card`;
+  if (!sma200Known(sma200)) {
+    return `${sym} is too new for a 200-day average`;
   }
   if (nearLevel(p, s, SMA_TOUCH_PCT)) {
     return `${sym} is at/retesting the 200-day average`;
@@ -97,10 +118,18 @@ export function formatSma200VsPrice(price, sma200, ticker) {
   return `${sym} is ${abs}% below its 200-day average`;
 }
 
-function mrLauraEntryHint(mr) {
+function mrLauraEntryHint(mr, { mrKnown, stale } = {}) {
+  if (!mrReadingKnown(mr, { mrKnown, stale })) return '';
   const n = num(mr);
   if (n == null || n <= MR_STRONG_BOTTOM) return '';
   return ' (Laura wants about −2)';
+}
+
+function joinHeadlineClauses(parts) {
+  const p = parts.filter(Boolean);
+  if (!p.length) return 'bottom not confirmed.';
+  if (p.length === 1) return `bottom not confirmed: ${p[0]}.`;
+  return `bottom not confirmed: ${p[0]}, and ${p[1]}.`;
 }
 
 export const LAURA_BOTTOM_MSL_RULE_BULLET =
@@ -109,14 +138,18 @@ export const LAURA_BOTTOM_MSL_RULE_BULLET =
 /** @returns {{ title: string, tagline: string, lauraBullets: string[], summaryLine: string }} */
 export function buildBottomConfidenceHeadline(bottom, ticker, price, sma200) {
   const sym = ticker ? String(ticker).toUpperCase() : 'this name';
-  const mrTxt = formatMrForLaura(bottom.mr);
+  const mrOpts = { mrKnown: bottom.mrKnown, stale: false };
+  const mrTxt = formatMrForLaura(bottom.mr, mrOpts);
   const smaPlain = formatSma200VsPrice(price, sma200, ticker || sym);
-  const mrHint = mrLauraEntryHint(bottom.mr);
+  const mrHint = mrLauraEntryHint(bottom.mr, mrOpts);
+  const mrClause = bottom.mrKnown
+    ? `${mrTxt}${mrHint}`
+    : mrTxt;
 
   if (bottom.waitChase) {
     return {
       title: 'Wait — Laura doesn\'t chase',
-      tagline: `${mrTxt} is stretched; ${sym} is not a fresh buy zone (MM80/MM83).`,
+      tagline: `${mrClause} is stretched; ${sym} is not a fresh buy zone (MM80/MM83).`,
       lauraBullets: [
         'Laura waits for a better MR/structure read before new SLs or MSLs.',
       ],
@@ -132,7 +165,7 @@ export function buildBottomConfidenceHeadline(bottom, ticker, price, sma200) {
       summaryLine: '',
     };
   }
-  const tagline = `bottom not confirmed: ${mrTxt}${mrHint} and ${smaPlain}.`;
+  const tagline = joinHeadlineClauses([mrClause, smaPlain]);
   return {
     title: 'MSL fits better',
     tagline,

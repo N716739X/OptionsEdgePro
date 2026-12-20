@@ -18212,8 +18212,20 @@ var SMA_TOUCH_PCT = 2.5;
 var SUPPORT_TOUCH_PCT = 2;
 
 function num(v) {
+  if (v == null || v === '') return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
+}
+
+/** MR is usable for bottom-confidence only when present and not stale/unset. */
+function mrReadingKnown(mr, { stale = false, mrKnown } = {}) {
+  if (mrKnown === false || stale) return false;
+  return num(mr) != null;
+}
+
+function sma200Known(sma200) {
+  const s = num(sma200);
+  return s != null && s > 0;
 }
 
 function nearLevel(price, level, pctBand) {
@@ -18233,8 +18245,13 @@ function nearLevel(price, level, pctBand) {
  * }} input
  */
 function computeBottomConfidence(input) {
-  const mr = num(input.mr);
-  const atSma = nearLevel(input.price, input.sma200, SMA_TOUCH_PCT);
+  const known = mrReadingKnown(input.mr, {
+    stale: !!input.mrStale,
+    mrKnown: input.mrKnown,
+  });
+  const mr = known ? num(input.mr) : null;
+  const hasSma = sma200Known(input.sma200);
+  const atSma = hasSma && nearLevel(input.price, input.sma200, SMA_TOUCH_PCT);
   const atSupport = nearLevel(input.price, input.support, SUPPORT_TOUCH_PCT);
   const atStructure = atSma || atSupport;
   const buyDiv = !!input.buyDivergence;
@@ -18270,12 +18287,16 @@ function computeBottomConfidence(input) {
     atStructure,
     buyDivergence: buyDiv,
     mr,
+    mrKnown: known,
+    sma200Known: hasSma,
   };
 }
 
-function formatMrForLaura(mr) {
+function formatMrForLaura(mr, { mrKnown, stale } = {}) {
+  if (!mrReadingKnown(mr, { stale, mrKnown })) {
+    return 'MR not set yet (Laura wants about −2)';
+  }
   const n = num(mr);
-  if (n == null) return 'no MR reading';
   return `MR ${n >= 0 ? '+' : ''}${n.toFixed(2)}`;
 }
 
@@ -18283,8 +18304,8 @@ function formatSma200VsPrice(price, sma200, ticker) {
   const p = num(price);
   const s = num(sma200);
   const sym = ticker ? String(ticker).toUpperCase() : 'Price';
-  if (p == null || s == null || s <= 0) {
-    return `${sym}: 200-day average not available on this card`;
+  if (!sma200Known(sma200)) {
+    return `${sym} is too new for a 200-day average`;
   }
   if (nearLevel(p, s, SMA_TOUCH_PCT)) {
     return `${sym} is at/retesting the 200-day average`;
@@ -18295,10 +18316,18 @@ function formatSma200VsPrice(price, sma200, ticker) {
   return `${sym} is ${abs}% below its 200-day average`;
 }
 
-function mrLauraEntryHint(mr) {
+function mrLauraEntryHint(mr, { mrKnown, stale } = {}) {
+  if (!mrReadingKnown(mr, { mrKnown, stale })) return '';
   const n = num(mr);
   if (n == null || n <= MR_STRONG_BOTTOM) return '';
   return ' (Laura wants about −2)';
+}
+
+function joinHeadlineClauses(parts) {
+  const p = parts.filter(Boolean);
+  if (!p.length) return 'bottom not confirmed.';
+  if (p.length === 1) return `bottom not confirmed: ${p[0]}.`;
+  return `bottom not confirmed: ${p[0]}, and ${p[1]}.`;
 }
 
 var LAURA_BOTTOM_MSL_RULE_BULLET =
@@ -18307,14 +18336,18 @@ var LAURA_BOTTOM_MSL_RULE_BULLET =
 /** @returns {{ title: string, tagline: string, lauraBullets: string[], summaryLine: string }} */
 function buildBottomConfidenceHeadline(bottom, ticker, price, sma200) {
   const sym = ticker ? String(ticker).toUpperCase() : 'this name';
-  const mrTxt = formatMrForLaura(bottom.mr);
+  const mrOpts = { mrKnown: bottom.mrKnown, stale: false };
+  const mrTxt = formatMrForLaura(bottom.mr, mrOpts);
   const smaPlain = formatSma200VsPrice(price, sma200, ticker || sym);
-  const mrHint = mrLauraEntryHint(bottom.mr);
+  const mrHint = mrLauraEntryHint(bottom.mr, mrOpts);
+  const mrClause = bottom.mrKnown
+    ? `${mrTxt}${mrHint}`
+    : mrTxt;
 
   if (bottom.waitChase) {
     return {
       title: 'Wait — Laura doesn\'t chase',
-      tagline: `${mrTxt} is stretched; ${sym} is not a fresh buy zone (MM80/MM83).`,
+      tagline: `${mrClause} is stretched; ${sym} is not a fresh buy zone (MM80/MM83).`,
       lauraBullets: [
         'Laura waits for a better MR/structure read before new SLs or MSLs.',
       ],
@@ -18330,7 +18363,7 @@ function buildBottomConfidenceHeadline(bottom, ticker, price, sma200) {
       summaryLine: '',
     };
   }
-  const tagline = `bottom not confirmed: ${mrTxt}${mrHint} and ${smaPlain}.`;
+  const tagline = joinHeadlineClauses([mrClause, smaPlain]);
   return {
     title: 'MSL fits better',
     tagline,
@@ -18399,6 +18432,7 @@ var BIG_LOSS_SAVE_PCT = 25;
 var BIG_MARGIN_SAVE = 3000;
 
 function hmNum(v) {
+  if (v == null || v === '') return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 }
@@ -18538,29 +18572,6 @@ function assertVerdictGrammarOk(text) {
   if (!text) return true;
   const bad = /\bbut\s+and\b/i.test(text) || /\band\s+and\b/i.test(text);
   return !bad;
-}
-
-function buildMslSummary({ extraCost, mslMax, slMax, marginSaved }) {
-  const lead = [];
-  if (extraCost != null && extraCost > 0) {
-    lead.push(`costs ${fmtMoney(extraCost)} more upfront`);
-  } else if (extraCost != null && extraCost < 0) {
-    lead.push(`costs ${fmtMoney(Math.abs(extraCost))} less upfront`);
-  }
-  const tail = [];
-  if (mslMax != null && slMax != null) {
-    tail.push(
-      `caps your worst-case loss at ${fmtMoney(mslMax)} vs ${fmtMoney(slMax)} for the SL`,
-    );
-  }
-  if (marginSaved != null && marginSaved > 0) {
-    tail.push('uses less margin');
-  }
-  if (!lead.length && !tail.length) return 'Risk/cost trade-off favors the capped MSL structure.';
-  if (lead.length && tail.length) {
-    return `${lead[0]} but ${joinClauses(tail)}.`;
-  }
-  return `${joinClauses(lead.concat(tail))}.`;
 }
 
 /**
@@ -18708,8 +18719,14 @@ function svsComputeVerdict(input) {
     winner = bigTailAndMargin ? 'close' : 'sl';
   }
 
+  const mrKnown =
+    input.mrKnown !== undefined
+      ? !!input.mrKnown
+      : mrReadingKnown(input.mr ?? input.meanRev, { stale: !!input.mrStale });
   const bottom = computeBottomConfidence({
-    mr: hmNum(input.mr) ?? hmNum(input.meanRev),
+    mr: input.mr ?? input.meanRev,
+    mrKnown,
+    mrStale: !!input.mrStale,
     price: hmNum(input.price),
     sma200: hmNum(input.sma200),
     support: hmNum(input.support),
@@ -18769,6 +18786,7 @@ function svsComputeVerdict(input) {
 
   const detailParagraph = formatSlVsMslDetailParagraph({
     winner,
+    ticker,
     mslMax,
     slMax,
     lossRedPct,
@@ -18781,6 +18799,9 @@ function svsComputeVerdict(input) {
     crossoverMovePct,
     mslLosesMoreAtModerateDrop,
     bigTailAndMargin,
+    mrKnown: bottom.mrKnown,
+    sma200Known: bottom.sma200Known,
+    bottomLevel: bottom.level,
   });
 
   return {
@@ -18800,7 +18821,18 @@ function svsComputeVerdict(input) {
 
 function formatSlVsMslDetailParagraph(m) {
   const winner = m.winner;
+  const sym = m.ticker ? String(m.ticker).toUpperCase() : 'This name';
   const parts = [];
+  if (m.mrKnown === false) {
+    parts.push(
+      `MR is not set yet on ${sym} — timing is unknown until a TradingView or manual reading lands (Laura wants about −2 for buy-side entries).`,
+    );
+  }
+  if (m.sma200Known === false) {
+    parts.push(
+      `${sym} is too new for a 200-day average; weigh support and price action until enough daily history builds.`,
+    );
+  }
   if (m.mslMax != null && m.slMax != null) {
     parts.push(
       `Worst-case at expiry: MSL about ${fmtMoney(m.mslMax)} vs SL ${fmtMoney(m.slMax)}${
@@ -19034,6 +19066,9 @@ async function runCompare(forceTicker) {
       if (msl.callStrike == null || msl.netDebit == null) return null;
       return (Math.max(S - msl.callStrike, 0) - Math.max(msl.soldPutStrike - S, 0) + Math.max(msl.boughtPutStrike - S, 0) - msl.netDebit) * 100;
     }
+    var cmpMrCtx = analyzerMrCtx(ticker, pd, 'bull');
+    var cmpMrParts = mrParts(ticker, pd.meanRev);
+    var cmpMrKnown = !cmpMrParts.unset && !cmpMrCtx.stale;
     var svs = svsComputeVerdict({
       slNetDebit100: slNet100,
       mslNetDebit100: mslNet100,
@@ -19051,9 +19086,11 @@ async function runCompare(forceTicker) {
       crossoverMovePct: crossPct,
       costMultiple: costMult,
       ticker: ticker,
-      mr: pd.meanRev,
+      mr: cmpMrParts.unset ? null : cmpMrParts.n,
+      mrKnown: cmpMrKnown,
+      mrStale: cmpMrCtx.stale,
       price: pd.price,
-      sma200: pd.sma200,
+      sma200: (pd.sma200 != null && isFinite(pd.sma200)) ? pd.sma200 : null,
       support: pd.support,
       buyDivergence: false,
       mslMeetsLaura: mslMeetsLaura,
