@@ -60,6 +60,11 @@ test('marketwatch-dev grouped card uses More menu not inline secondary buttons',
   assert.match(body, /hcaBuildGroupCardActionsHtml/);
 });
 
+test('holdings group card header scan styles and health label', () => {
+  assert.match(dev, /\.holdings-symbol-ticker[\s\S]*font-size:\s*23px/);
+  assert.match(dev, /holdings-health-score">Health '\s*\+\s*Math\.round\(health\.score\)\s*\+\s*'\/100/);
+});
+
 test('holdings card actions render inside group head before health row', () => {
   const fn = dev.slice(dev.indexOf('function renderHoldingsGroupCard'));
   const body = fn.slice(0, fn.indexOf('function renderHoldingsUngroupedRows'));
