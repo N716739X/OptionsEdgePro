@@ -6,13 +6,26 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-let mjs = readFileSync(join(root, 'sl-vs-msl-verdict.mjs'), 'utf8');
-mjs = mjs.replace(/^export const /gm, 'var ');
-mjs = mjs.replace(/^export function /gm, 'function ');
-mjs = mjs.replace(/^\/\*\*[\s\S]*?\*\/\n\n/m, '');
-mjs = mjs
-  .replace(/^function computeSlVsMslVerdict/gm, 'function svsComputeVerdict')
-  .replace(/\bnum\(/g, 'hmNum(');
+
+function prepForBrowser(src, { renameVerdict = false } = {}) {
+  let mjs = src;
+  mjs = mjs.replace(/^import[\s\S]*?from\s+['"].+['"];\s*\n/gm, '');
+  mjs = mjs.replace(/^export const /gm, 'var ');
+  mjs = mjs.replace(/^export function /gm, 'function ');
+  mjs = mjs.replace(/^\/\*\*[\s\S]*?\*\/\n\n/m, '');
+  if (renameVerdict) {
+    mjs = mjs
+      .replace(/^function computeSlVsMslVerdict/gm, 'function svsComputeVerdict')
+      .replace(/\bnum\(/g, 'hmNum(');
+  }
+  return mjs.trim();
+}
+
+const laura = prepForBrowser(readFileSync(join(root, 'sl-vs-msl-laura.mjs'), 'utf8'));
+const verdict = prepForBrowser(readFileSync(join(root, 'sl-vs-msl-verdict.mjs'), 'utf8'), {
+  renameVerdict: true,
+});
+let mjs = `${laura}\n\n${verdict}`;
 
 const block =
   '/* SL_VS_MSL_VERDICT_SYNC_START — scripts/sync-sl-vs-msl-verdict-front.mjs */\n' +

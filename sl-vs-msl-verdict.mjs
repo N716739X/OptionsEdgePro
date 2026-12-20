@@ -1,14 +1,20 @@
 /**
  * Plain-language verdict for the SL vs MSL initial-trade comparison tab.
  *
- * Scoring rules (documented constants below):
- * 1. **Max-loss trade-off** — extraCostRatio vs max-loss saved (~40% rule).
- * 2. **Breakeven** — favor SL when MSL breakeven > BE_WORSE_PCT % above SL.
- * 3. **Margin** — favor MSL when SL margin is large and protection is fairly priced.
- * 4. **Realistic drawdowns** — at -20% and -30% spot moves, if MSL P/L is worse than SL,
- *    the verdict cannot be "MSL is better" (close call if tail-risk/margin savings are large, else SL).
- * 5. **Crossover** — always surface the price where MSL starts losing less than SL at expiry.
+ * Primary (Laura): bottom confidence — SL only when ~90–95% sure the bottom is in (MM104/MM83/MM82);
+ * otherwise lean MSL for defined risk and levers. Secondary: cost, MSL risk vs SL risk, margin,
+ * realistic −20%/−30% P&amp;L (#198), crossover at expiry.
  */
+
+import {
+  computeBottomConfidence,
+  buildBottomConfidenceHeadline,
+  breakevenGuidelineNote,
+  riskVsSlBand,
+  LAURA_MARGIN_BULLET,
+  LAURA_MSL_LEVERS_BULLET,
+  RISK_VS_SL_GOAL_PCT,
+} from './sl-vs-msl-laura.mjs';
 
 export const EXTRA_COST_RATIO_MSL = 0.4;
 export const EXTRA_COST_RATIO_SL = 0.55;
@@ -236,18 +242,14 @@ export function computeSlVsMslVerdict(input) {
     bullets.push('Max-loss gap between the two is small — harder to justify MSL complexity.');
   }
 
-  if (beWorse) {
-    slScore += 2;
-    bullets.push(
-      `MSL breakeven is ${beDiffPct.toFixed(1)}% above the SL — you need more upside before the trade pays.`,
-    );
-  } else if (beDiffPct != null && Math.abs(beDiffPct) <= BE_WORSE_PCT) {
+  const beGuideline = breakevenGuidelineNote(beDiffPct);
+  if (beGuideline) {
+    bullets.push(beGuideline);
+  }
+  if (beDiffPct != null && beDiffPct <= BE_WORSE_PCT && beDiffPct > 0) {
     mslScore += 1;
-    if (beDiffPct > 0) {
-      bullets.push(
-        `Breakevens are close (MSL only ${beDiffPct.toFixed(1)}% higher) — protection may be cheap enough.`,
-      );
-    }
+  } else if (beDiffPct != null && beDiffPct > BE_WORSE_PCT && beDiffPct <= 10) {
+    slScore += 1;
   }
 
   if (
@@ -272,6 +274,28 @@ export function computeSlVsMslVerdict(input) {
     bullets.push('Max loss not available for one side — treat risk numbers as estimates.');
   }
 
+  const riskVsSl = riskVsSlBand(mslMax, slMax);
+  if (riskVsSl.pct != null) {
+    if (riskVsSl.pct > RISK_VS_SL_GOAL_PCT) {
+      slScore += 1;
+      bullets.push(
+        `MSL risk vs SL risk is ${riskVsSl.pct.toFixed(0)}% — above the Course 301 ~⅓–½ goal (MSL max / SL max).`,
+      );
+    } else {
+      mslScore += 1;
+      bullets.push(
+        `MSL risk vs SL risk is ${riskVsSl.pct.toFixed(0)}% of the SL max loss — inside the Course 301 ~50% goal.`,
+      );
+    }
+  }
+
+  if (input.mslMeetsLaura === false) {
+    slScore += 2;
+    bullets.push(
+      'MSL doesn\'t meet Laura\'s criteria here (put-spread credit or width) — fix strikes or wait for better IV.',
+    );
+  }
+
   let winner = 'close';
   if (Math.abs(mslScore - slScore) > CLOSE_SCORE_GAP) {
     winner = mslScore > slScore ? 'msl' : 'sl';
@@ -287,44 +311,72 @@ export function computeSlVsMslVerdict(input) {
     winner = bigTailAndMargin ? 'close' : 'sl';
   }
 
+  const bottom = computeBottomConfidence({
+    mr: num(input.mr) ?? num(input.meanRev),
+    price: num(input.price),
+    sma200: num(input.sma200),
+    support: num(input.support),
+    buyDivergence: !!input.buyDivergence,
+  });
+  const lauraLead = buildBottomConfidenceHeadline(bottom, ticker);
+
+  if (bottom.waitChase) {
+    winner = 'wait';
+  } else if (bottom.slEligible) {
+    slScore += 2;
+    if (Math.abs(mslScore - slScore) > CLOSE_SCORE_GAP) {
+      winner = mslScore > slScore ? 'msl' : 'sl';
+    } else winner = 'close';
+    if (mslLosesMoreAtModerateDrop && winner === 'msl') {
+      winner = bigTailAndMargin ? 'close' : 'sl';
+    }
+  } else if (bottom.leanMsl && winner === 'msl' && mslLosesMoreAtModerateDrop) {
+    winner = 'sl';
+  }
+
+  const lauraBullets = [LAURA_MARGIN_BULLET];
+  if (bottom.leanMsl && !bottom.waitChase) lauraBullets.push(LAURA_MSL_LEVERS_BULLET);
+
+  const skipParts = [];
+  if (input.threeXPass === false) skipParts.push('3× profit target is above the 52-week high');
+  if (bottom.waitChase) skipParts.push('MR is overbought — Laura doesn\'t chase');
+  if (input.thinOpenInterest) skipParts.push('option open interest looks thin on one or more legs');
+  if (skipParts.length) {
+    bullets.push(`Skip both if: ${joinClauses(skipParts, { lastJoin: 'or' })}.`);
+  }
+
   const uniqBullets = [];
-  for (const b of bullets) {
+  for (const b of lauraBullets.concat(bullets)) {
     if (b && !uniqBullets.includes(b)) uniqBullets.push(b);
   }
-  const showBullets = uniqBullets.slice(0, 4);
+  const showBullets = uniqBullets.slice(0, 6);
 
-  let headline;
-  let summaryLine;
+  let headline = lauraLead.headline;
+  let summaryLine = lauraLead.summaryLine;
 
-  if (winner === 'msl') {
-    headline = 'MSL is better here';
-    summaryLine = buildMslSummary({ extraCost, mslMax, slMax, marginSaved });
-  } else if (winner === 'sl') {
-    headline = 'SL is better here';
+  if (winner === 'msl' && !bottom.waitChase && !bottom.leanMsl) {
+    summaryLine = `${summaryLine} ${buildMslSummary({ extraCost, mslMax, slMax, marginSaved })}`;
+  } else if (winner === 'sl' && bottom.slEligible) {
     const parts = [];
     if (extraCost != null && extraCost > 0) {
-      parts.push(`MSL charges ${fmtMoney(extraCost)} more to enter`);
+      parts.push(`MSL still costs ${fmtMoney(extraCost)} more upfront`);
     }
     if (mslLosesMoreAtModerateDrop) {
-      parts.push('loses more than the SL on moderate drops at expiry');
+      parts.push('and loses more on moderate drops at expiry');
     }
-    if (beWorse && beDiffPct != null) {
-      parts.push(`with a breakeven about ${beDiffPct.toFixed(1)}% higher`);
+    if (parts.length) {
+      summaryLine = `${summaryLine} Secondary: ${joinClauses(parts)}.`;
     }
-    if (slMax != null) {
-      parts.push(`while the SL keeps full ${fmtMoney(slMax)} downside to $0`);
-    }
-    summaryLine = parts.length
-      ? `${joinClauses(parts)}.`
-      : 'Upfront cost and breakeven favor the simpler synthetic long.';
-  } else {
-    headline = 'Close call';
-    summaryLine = mslLosesMoreAtModerateDrop
-      ? 'MSL caps worst-case loss and saves margin, but costs much more upfront and loses more on moderate drops — pick based on how deep a dip you expect.'
-      : 'Neither structure clearly wins on cost, capped loss, margin, and drawdown paths — compare the table below.';
-    if (!showBullets.length) {
-      showBullets.push('Scores are within the close-call band on the documented rules.');
-    }
+  } else if (winner === 'close' && !bottom.waitChase) {
+    summaryLine = `${summaryLine} ${mslLosesMoreAtModerateDrop
+      ? 'Cost and moderate-drop P/L pull toward the SL; tail cap and margin still favor the MSL on a crash.'
+      : 'Cost, risk ratio, and margin are mixed — use the table below.'}`;
+  }
+
+  if (input.mslMeetsLaura === false && !bottom.waitChase) {
+    headline = 'MSL doesn\'t meet Laura\'s criteria here';
+    summaryLine =
+      'Put-spread credit or width failed Laura\'s MSL gates (Course 301 L3–L5; MM82). Compare numbers for education, but she would likely wait or resize strikes.';
   }
 
   if (!assertVerdictGrammarOk(summaryLine)) {
@@ -354,6 +406,8 @@ export function computeSlVsMslVerdict(input) {
     bullets: showBullets,
     footer,
     detailParagraph,
+    bottomConfidence: bottom,
+    riskVsSlPct: riskVsSl.pct,
     debug: { mslScore, slScore, extraCostRatio, lossRedPct, beDiffPct, mslLosesMoreAtModerateDrop },
   };
 }
@@ -387,17 +441,21 @@ export function formatSlVsMslDetailParagraph(m) {
   if (m.costMultiple != null && m.costMultiple >= 1.2) {
     parts.push(`Upfront debit is about ${m.costMultiple.toFixed(1)}× the SL.`);
   }
-  if (winner === 'msl') {
+  if (winner === 'wait') {
     parts.push(
-      'Net: capped tail risk and margin can justify the extra debit if you expect a deep crash more than a moderate dip.',
+      'Net: wait for MR and structure to align before opening a new SL or MSL (MM83/MM104).',
+    );
+  } else if (winner === 'msl') {
+    parts.push(
+      'Net: without a confirmed bottom, Laura\'s MSL gives defined risk and roll levers; tail cap matters if you expect a deep crash more than a moderate dip.',
     );
   } else if (winner === 'sl') {
     parts.push(
-      'Net: simpler entry and better moderate-drop P/L favor the SL unless you need the MSL tail cap.',
+      'Net: with bottom confidence high enough for an SL, simpler entry and moderate-drop P/L can beat paying extra MSL debit unless you need the cap.',
     );
   } else {
     parts.push(
-      'Net: trade-off between moderate-drop P&amp;L and tail-risk cap — align with your margin buffer and dip scenario.',
+      'Net: align structure choice with bottom confidence first, then margin, MSL-vs-SL risk ratio, and your dip scenario.',
     );
   }
   return parts.join(' ');

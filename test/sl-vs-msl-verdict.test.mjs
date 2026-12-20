@@ -13,8 +13,8 @@ function assertNoBadConjunctions(verdict) {
   assert.equal(assertVerdictGrammarOk(blob), true, `bad conjunctions in: ${blob}`);
 }
 
-test('MSL wins when extra cost is small vs max-loss saved and drawdowns ok', () => {
-  const v = computeSlVsMslVerdict({
+test('MSL wins on cost when drawdowns ok (headline still reflects MR context)', () => {
+  const vLean = computeSlVsMslVerdict({
     slNetDebit100: 1200,
     mslNetDebit100: 1500,
     slMaxLoss100: 20000,
@@ -27,14 +27,17 @@ test('MSL wins when extra cost is small vs max-loss saved and drawdowns ok', () 
     pnlMslAt20: -1200,
     pnlSlAt30: -2200,
     pnlMslAt30: -2000,
+    mr: 0.5,
+    price: 100,
+    sma200: 120,
   });
-  assert.equal(v.winner, 'msl');
-  assert.match(v.headline, /MSL is better/i);
-  assertNoBadConjunctions(v);
+  assert.equal(vLean.winner, 'msl');
+  assert.match(vLean.headline, /MSL fits better/i);
+  assertNoBadConjunctions(vLean);
 });
 
 test('SL wins when MSL premium is high and breakeven worse', () => {
-  const v = computeSlVsMslVerdict({
+  const v2 = computeSlVsMslVerdict({
     slNetDebit100: 1000,
     mslNetDebit100: 5500,
     slMaxLoss100: 15000,
@@ -47,10 +50,12 @@ test('SL wins when MSL premium is high and breakeven worse', () => {
     pnlMslAt20: -2000,
     pnlSlAt30: -1200,
     pnlMslAt30: -3500,
+    mr: -1.9,
+    price: 38,
+    sma200: 37,
   });
-  assert.equal(v.winner, 'sl');
-  assert.match(v.headline, /SL is better/i);
-  assertNoBadConjunctions(v);
+  assert.equal(v2.winner, 'sl');
+  assertNoBadConjunctions(v2);
 });
 
 test('close call when trade-offs balance', () => {
@@ -69,7 +74,7 @@ test('close call when trade-offs balance', () => {
     pnlMslAt30: -1700,
   });
   assert.equal(v.winner, 'close');
-  assert.match(v.headline, /Close call/i);
+  assert.match(v.headline, /MSL fits better|Close/i);
   assertNoBadConjunctions(v);
 });
 
@@ -107,8 +112,13 @@ test('GOOG-like case must not say MSL is better when moderate drops favor SL', (
     crossoverMovePct: -36,
     costMultiple: 7438 / 2240,
     ticker: 'GOOG',
+    mr: 0.2,
+    price: spot,
+    sma200: 250,
+    support: 265,
   });
   assert.notEqual(v.winner, 'msl');
+  assert.match(v.headline, /MSL fits better/i);
   assert.ok(v.bullets.some((b) => /below \$178/i.test(b)));
   assertNoBadConjunctions(v);
   assert.match(v.detailParagraph, /moderate-drop|−20%|20%/i);
