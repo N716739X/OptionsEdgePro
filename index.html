@@ -2693,8 +2693,8 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     </div>
     <div id="synth-grade-inputs">
       <label>Expiry<select id="synth-grade-expiry"></select></label>
-      <label>Buy Call<input id="synth-grade-call" type="number" step="1" placeholder="strike" /></label>
-      <label>Sell Put<input id="synth-grade-put" type="number" step="1" placeholder="strike" /></label>
+      <label>Buy Call<input id="synth-grade-call" type="number" step="1" placeholder="strike" oninput="markSynthGradeFieldEdited('call')" /></label>
+      <label>Sell Put<input id="synth-grade-put" type="number" step="1" placeholder="strike" oninput="markSynthGradeFieldEdited('put')" /></label>
       <button class="msl-grade-go" onclick="gradeSynth()">Grade my SL</button>
     </div>
     <div id="synth-results"><div class="placeholder"><div class="ph-icon">↑</div><p>Select a ticker above to analyze</p></div></div>
@@ -2715,9 +2715,9 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
     </div>
     <div id="msl-grade-inputs">
       <label>Expiry<select id="msl-grade-expiry"></select></label>
-      <label>Buy Call<input id="msl-grade-call" type="number" step="1" placeholder="strike" /></label>
-      <label>Sell Put<input id="msl-grade-soldput" type="number" step="1" placeholder="strike" /></label>
-      <label>Buy Put<input id="msl-grade-boughtput" type="number" step="1" placeholder="strike" /></label>
+      <label>Buy Call<input id="msl-grade-call" type="number" step="1" placeholder="strike" oninput="markMslGradeFieldEdited('call')" /></label>
+      <label>Sell Put<input id="msl-grade-soldput" type="number" step="1" placeholder="strike" oninput="markMslGradeFieldEdited('sold')" /></label>
+      <label>Buy Put<input id="msl-grade-boughtput" type="number" step="1" placeholder="strike" oninput="markMslGradeFieldEdited('bought')" /></label>
       <button class="msl-grade-go" onclick="gradeMsl()">Grade my MSL</button>
     </div>
     <div id="msl-results"><div class="placeholder"><div class="ph-icon">↑</div><p>Select a ticker above to analyze</p></div></div>
@@ -14967,6 +14967,7 @@ async function runSynth(forceTicker, overrideExpiry) {
     });
     html += '</div></div>';
 
+    _synthLive = { ticker: ticker, expiry: bestExpiry, call: atmStrike, put: atmStrike };
     document.getElementById('synth-results').innerHTML = html;
   } catch(e) {
     setStatus('synth-status', '✗ ' + e.message, 'error');
@@ -15353,22 +15354,46 @@ function synthAtmIdx(callChain, putChain, price) {
   return { callIdx: bc, putIdx: bp };
 }
 var _synthMode = 'find';
+var _synthLive = null;
+var _synthGradeExpiry = null;
+var _synthGradeStrikeEdited = { ticker: '', call: false, put: false };
+function resetSynthGradeStrikeEdited(ticker) {
+  _synthGradeStrikeEdited = { ticker: String(ticker || '').toUpperCase(), call: false, put: false };
+}
+function markSynthGradeFieldEdited(field) {
+  var t = (document.getElementById('synth-ticker').value || '').trim().toUpperCase();
+  if (!_synthGradeStrikeEdited || _synthGradeStrikeEdited.ticker !== t) resetSynthGradeStrikeEdited(t);
+  if (field === 'call') _synthGradeStrikeEdited.call = true;
+  else if (field === 'put') _synthGradeStrikeEdited.put = true;
+}
+function applySynthGradePrefillFromLive(h) {
+  if (!h) return;
+  var ticker = String(h.ticker || '').toUpperCase();
+  if (!_synthGradeStrikeEdited || _synthGradeStrikeEdited.ticker !== ticker) resetSynthGradeStrikeEdited(ticker);
+  _synthGradeExpiry = h.expiry;
+  var c = document.getElementById('synth-grade-call');
+  var p = document.getElementById('synth-grade-put');
+  if (c && !_synthGradeStrikeEdited.call) c.value = h.call;
+  if (p && !_synthGradeStrikeEdited.put) p.value = h.put;
+}
 function setSynthMode(mode) {
   _synthMode = mode;
   var mf = document.getElementById('synth-mode-find'), mg = document.getElementById('synth-mode-grade'), gi = document.getElementById('synth-grade-inputs');
   if (mf) mf.classList.toggle('on', mode === 'find');
   if (mg) mg.classList.toggle('on', mode === 'grade');
   if (gi) gi.style.display = mode === 'grade' ? 'flex' : 'none';
-  var t = document.getElementById('synth-ticker').value;
+  var t = (document.getElementById('synth-ticker').value || '').trim().toUpperCase();
   if (mode === 'grade') {
-    if (t) synthGradePrep(t);
-    else document.getElementById('synth-results').innerHTML = '<div class="placeholder"><div class="ph-icon">✎</div><p>Pick a ticker in the watchlist, choose an expiry, enter your Buy Call and Sell Put strikes, then <strong>Grade my SL</strong>.</p></div>';
+    if (t) {
+      if (_synthLive && _synthLive.ticker === t) applySynthGradePrefillFromLive(_synthLive);
+      synthGradePrep(t, _synthGradeExpiry);
+    } else document.getElementById('synth-results').innerHTML = '<div class="placeholder"><div class="ph-icon">✎</div><p>Pick a ticker in the watchlist, choose an expiry, enter your Buy Call and Sell Put strikes, then <strong>Grade my SL</strong>.</p></div>';
   } else if (t) {
     runSynth(t);
   }
 }
 // Fill the expiry dropdown (LEAPS ≥365 DTE, farthest first).
-function synthGradePrep(ticker) {
+function synthGradePrep(ticker, preferExpiry) {
   var sel = document.getElementById('synth-grade-expiry');
   if (sel) sel.innerHTML = '<option>loading…</option>';
   fetchExpirations(ticker).then(function(exps) {
@@ -15377,6 +15402,13 @@ function synthGradePrep(ticker) {
     // not just the longest LEAPS. Farthest stays the default; DTE is shown on each option.
     var opts = (exps || []).slice().sort(function(a, b) { return dteFromStr(b) - dteFromStr(a); });
     sel.innerHTML = opts.map(function(e) { return '<option value="' + e + '">' + expiryDisplay(e) + ' · ' + dteFromStr(e) + 'd</option>'; }).join('');
+    var want = preferExpiry || _synthGradeExpiry;
+    _synthGradeExpiry = null;
+    if (want) {
+      for (var oi = 0; oi < sel.options.length; oi++) {
+        if (sel.options[oi].value === want) { sel.value = want; break; }
+      }
+    }
   }).catch(function() { if (sel) sel.innerHTML = '<option value="">(no expirations)</option>'; });
 }
 async function gradeSynth() {
@@ -15479,50 +15511,46 @@ async function gradeSynth() {
 }
 
 var _mslMode = 'find';
+var _mslLive = null;
+var _mslGradeExpiry = null;
+var _mslGradeStrikeEdited = { ticker: '', call: false, sold: false, bought: false };
+function resetMslGradeStrikeEdited(ticker) {
+  _mslGradeStrikeEdited = { ticker: String(ticker || '').toUpperCase(), call: false, sold: false, bought: false };
+}
+function markMslGradeFieldEdited(field) {
+  var t = (document.getElementById('msl-ticker').value || '').trim().toUpperCase();
+  if (!_mslGradeStrikeEdited || _mslGradeStrikeEdited.ticker !== t) resetMslGradeStrikeEdited(t);
+  if (field === 'call') _mslGradeStrikeEdited.call = true;
+  else if (field === 'sold') _mslGradeStrikeEdited.sold = true;
+  else if (field === 'bought') _mslGradeStrikeEdited.bought = true;
+}
+function applyMslGradePrefillFromLive(h) {
+  if (!h) return;
+  var ticker = String(h.ticker || '').toUpperCase();
+  if (!_mslGradeStrikeEdited || _mslGradeStrikeEdited.ticker !== ticker) resetMslGradeStrikeEdited(ticker);
+  _mslGradeExpiry = h.expiry;
+  var c = document.getElementById('msl-grade-call');
+  var s = document.getElementById('msl-grade-soldput');
+  var b = document.getElementById('msl-grade-boughtput');
+  if (c && !_mslGradeStrikeEdited.call) c.value = h.call;
+  if (s && !_mslGradeStrikeEdited.sold) s.value = h.sold;
+  if (b && !_mslGradeStrikeEdited.bought) b.value = h.bought;
+}
 function setMslMode(mode) {
   _mslMode = mode;
   var mf = document.getElementById('msl-mode-find'), mg = document.getElementById('msl-mode-grade'), gi = document.getElementById('msl-grade-inputs');
   if (mf) mf.classList.toggle('on', mode === 'find');
   if (mg) mg.classList.toggle('on', mode === 'grade');
   if (gi) gi.style.display = mode === 'grade' ? 'flex' : 'none';
-  var t = document.getElementById('msl-ticker').value;
+  var t = (document.getElementById('msl-ticker').value || '').trim().toUpperCase();
   if (mode === 'grade') {
-    if (t) mslGradePrep(t, _mslGradeExpiry);
-    else document.getElementById('msl-results').innerHTML = '<div class="placeholder"><div class="ph-icon">✎</div><p>Pick a ticker in the watchlist, choose an expiry, enter your Buy Call / Sell Put / Buy Put strikes, then <strong>Grade my MSL</strong>.</p></div>';
+    if (t) {
+      if (_mslLive && _mslLive.ticker === t) applyMslGradePrefillFromLive(_mslLive);
+      mslGradePrep(t, _mslGradeExpiry);
+    } else document.getElementById('msl-results').innerHTML = '<div class="placeholder"><div class="ph-icon">✎</div><p>Pick a ticker in the watchlist, choose an expiry, enter your Buy Call / Sell Put / Buy Put strikes, then <strong>Grade my MSL</strong>.</p></div>';
   } else if (t) {
     runMsl(t);
   }
-}
-// Fill the expiry dropdown (LEAPS ≥365 DTE, farthest first) for the selected ticker.
-var _mslLive = null;
-var _mslGradeExpiry = null;
-function activateAnalyzerTab(tabId) {
-  document.querySelectorAll('.tab').forEach(function(t) { t.classList.remove('active'); });
-  document.querySelectorAll('.panel').forEach(function(p) { p.classList.remove('active'); });
-  var tabEl = document.querySelector('.tab[data-tab="' + tabId + '"]');
-  var panelEl = document.getElementById('panel-' + tabId);
-  if (tabEl) tabEl.classList.add('active');
-  if (panelEl) panelEl.classList.add('active');
-  try { localStorage.setItem('owp-tab', tabId); } catch (e) {}
-  renderTickerStrip();
-}
-function openGradeMineFromResult() {
-  var h = _mslLive;
-  if (!h) return;
-  activateAnalyzerTab('msl');
-  var inp = document.getElementById('msl-ticker');
-  if (inp) inp.value = h.ticker;
-  activeStripTicker = h.ticker;
-  var c = document.getElementById('msl-grade-call');
-  var s = document.getElementById('msl-grade-soldput');
-  var b = document.getElementById('msl-grade-boughtput');
-  if (c) c.value = h.call;
-  if (s) s.value = h.sold;
-  if (b) b.value = h.bought;
-  _mslGradeExpiry = h.expiry;
-  setMslMode('grade');
-  renderTickerStrip();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 function openAdjustFromResult() {
   var h = _mslLive;
@@ -16287,9 +16315,8 @@ async function runMsl(forceTicker, overrideExpiry) {
 
     _mslLive = { ticker: ticker, expiry: bestExpiry, call: callStrike, sold: soldPutStrike, bought: boughtPutStrike };
     html = '<div class="msl-handoff">' +
-      '<button type="button" class="hbtn" onclick="openGradeMineFromResult()">Grade Mine</button>' +
       '<button type="button" class="hbtn" onclick="openAdjustFromResult()">Roll / Adjust</button>' +
-      '<span class="msl-handoff-note">Opens Grade Mine or the roll calculator with ' + ticker + ', ' + expiryDisplay(bestExpiry) + ', and these strikes filled in.</span>' +
+      '<span class="msl-handoff-note">Opens the roll calculator with ' + ticker + ', ' + expiryDisplay(bestExpiry) + ', and these strikes filled in.</span>' +
     '</div>' + html;
 
     document.getElementById('msl-results').innerHTML = html;
@@ -16785,8 +16812,19 @@ function runStrategyAnalyzerForTab(tabId, ticker, opts) {
 
   if (tabId === 'put') runPut(tk);
   else if (tabId === 'cc') runCC(tk);
-  else if (tabId === 'synth') { if (typeof _synthMode !== 'undefined' && _synthMode === 'grade') synthGradePrep(tk); else runSynth(tk); }
-  else if (tabId === 'msl') { if (typeof _mslMode !== 'undefined' && _mslMode === 'grade') mslGradePrep(tk); else runMsl(tk); }
+  else if (tabId === 'synth') {
+    if (!_synthGradeStrikeEdited || _synthGradeStrikeEdited.ticker !== tk) resetSynthGradeStrikeEdited(tk);
+    if (typeof _synthMode !== 'undefined' && _synthMode === 'grade') {
+      if (_synthLive && _synthLive.ticker === tk) applySynthGradePrefillFromLive(_synthLive);
+      synthGradePrep(tk, _synthGradeExpiry);
+    } else runSynth(tk);
+  } else if (tabId === 'msl') {
+    if (!_mslGradeStrikeEdited || _mslGradeStrikeEdited.ticker !== tk) resetMslGradeStrikeEdited(tk);
+    if (typeof _mslMode !== 'undefined' && _mslMode === 'grade') {
+      if (_mslLive && _mslLive.ticker === tk) applyMslGradePrefillFromLive(_mslLive);
+      mslGradePrep(tk, _mslGradeExpiry);
+    } else runMsl(tk);
+  }
 
   renderMiniRankings(tabId, tk);
   renderTickerStrip();
