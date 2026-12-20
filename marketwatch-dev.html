@@ -16600,6 +16600,16 @@ function _stripOnPointerUp(ev) {
     var strip = document.getElementById('ticker-strip');
     var chip = strip ? strip.querySelector('.ticker-chip[data-tk="' + _dragTicker + '"]') : null;
     try { if (chip) chip.releasePointerCapture(ev.pointerId); } catch (e) {}
+    _stripEndDragSession();
+    return;
+  }
+  // Desktop mouse: HTML5 DnD — mouseup (pointerup) fires before drop/dragend. Do not clear _dragTicker here.
+  if (ev.pointerType === 'mouse' && _stripDragActive && _dragTicker) {
+    _stripChipPointerDown = false;
+    _stripPointer.id = null;
+    _stripPointer.ticker = null;
+    _stripPointer.dragging = false;
+    return;
   }
   _stripEndDragSession();
 }

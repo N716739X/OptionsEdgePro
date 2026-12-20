@@ -25,6 +25,12 @@ test('desktop mouse uses HTML5 DnD only (pointer capture blocked drop)', () => {
   assert.doesNotMatch(move, /_stripBeginPointerDrag\(_stripPointer\.ticker, ev\.pointerId\)/);
 });
 
+test('pointerup during HTML5 mouse drag does not clear _dragTicker before drop', () => {
+  const fn = html.slice(html.indexOf('function _stripOnPointerUp'), html.indexOf('function bestDashboardStrategy'));
+  assert.match(fn, /ev\.pointerType === 'mouse' && _stripDragActive && _dragTicker/);
+  assert.match(fn, /Do not clear _dragTicker/);
+});
+
 test('dragend commits when drop event is missed', () => {
   assert.match(html, /function stripDragEnd\(ev\)/);
   assert.match(html, /if \(_dragTicker && !_stripReorderCommitted\)/);
