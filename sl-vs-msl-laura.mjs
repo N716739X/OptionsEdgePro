@@ -81,34 +81,78 @@ export function formatMrForLaura(mr) {
   return `MR ${n >= 0 ? '+' : ''}${n.toFixed(2)}`;
 }
 
-export function buildBottomConfidenceHeadline(bottom, ticker) {
+export function formatSma200VsPrice(price, sma200, ticker) {
+  const p = num(price);
+  const s = num(sma200);
+  const sym = ticker ? String(ticker).toUpperCase() : 'Price';
+  if (p == null || s == null || s <= 0) {
+    return `${sym}: 200-day average not available on this card`;
+  }
+  if (nearLevel(p, s, SMA_TOUCH_PCT)) {
+    return `${sym} is at/retesting the 200-day average`;
+  }
+  const pct = ((p - s) / s) * 100;
+  const abs = Math.abs(pct).toFixed(0);
+  if (pct > 0) return `${sym} is ${abs}% above its 200-day average`;
+  return `${sym} is ${abs}% below its 200-day average`;
+}
+
+function mrLauraEntryHint(mr) {
+  const n = num(mr);
+  if (n == null || n <= MR_STRONG_BOTTOM) return '';
+  return ' (Laura wants about −2)';
+}
+
+export const LAURA_MM104_BULLET =
+  'Laura uses an SL only when she is ~90–95% sure the bottom is in (MM104).';
+
+export const LAURA_MM82_MSL_BULLET =
+  'Without a perfect entry she often builds with an MSL for defined risk and roll levers (MM82).';
+
+/** @returns {{ title: string, tagline: string, lauraBullets: string[], summaryLine: string }} */
+export function buildBottomConfidenceHeadline(bottom, ticker, price, sma200) {
   const sym = ticker ? String(ticker).toUpperCase() : 'this name';
   const mrTxt = formatMrForLaura(bottom.mr);
-  const smaTxt = bottom.atSma ? 'yes' : 'no';
-  const supTxt = bottom.atSupport ? 'at support' : 'not at support';
+  const smaPlain = formatSma200VsPrice(price, sma200, ticker || sym);
+  const mrHint = mrLauraEntryHint(bottom.mr);
 
   if (bottom.waitChase) {
     return {
-      headline: 'Wait — Laura doesn\'t chase',
-      summaryLine: `${mrTxt} is stretched (MM80/MM83). Laura waits for a better entry before new SLs or MSLs on ${sym}.`,
-    };
-  }
-  if (bottom.level === 'no_signal') {
-    return {
-      headline: 'MSL fits better',
-      summaryLine: `Bottom not confirmed (${mrTxt}; at 200 SMA? ${smaTxt}). Laura uses SLs only when ~90–95% sure of the bottom (MM104) — otherwise MSL levers and defined risk (MM82).`,
+      title: 'Wait — Laura doesn\'t chase',
+      tagline: `${mrTxt} is stretched; ${sym} is not a fresh buy zone (MM80/MM83).`,
+      lauraBullets: [
+        'Laura waits for a better MR/structure read before new SLs or MSLs.',
+      ],
+      summaryLine: '',
     };
   }
   if (bottom.slEligible) {
+    const tail = bottom.buyDivergence ? ', with buy divergence on the chart' : '';
     return {
-      headline: 'SL fits — bottom confirmed enough',
-      summaryLine: `${mrTxt}, ${bottom.atSma ? 'holding near the 200 SMA' : supTxt}${bottom.buyDivergence ? ', buy divergence noted' : ''}. Laura will use an SL when highly confident the bottom is in (MM104/MM82).`,
+      title: 'SL fits — bottom confirmed enough',
+      tagline: `${mrTxt}${tail}; ${smaPlain}.`,
+      lauraBullets: [LAURA_MM104_BULLET],
+      summaryLine: '',
     };
   }
+  const tagline = `bottom not confirmed: ${mrTxt}${mrHint} and ${smaPlain}.`;
   return {
-    headline: 'MSL fits better',
-    summaryLine: `Bottom not confirmed (${mrTxt}; at 200 SMA? ${smaTxt}). Laura uses SLs only when ~90–95% sure of the bottom (MM104) — MSL when building long-term without a perfect entry (MM82).`,
+    title: 'MSL fits better',
+    tagline,
+    lauraBullets: [LAURA_MM104_BULLET, LAURA_MM82_MSL_BULLET],
+    summaryLine: '',
   };
+}
+
+export function verdictHeadlineWordCount(title, tagline) {
+  const line = `${title || ''} ${tagline || ''}`.trim();
+  return line.split(/\s+/).filter(Boolean).length;
+}
+
+export function assertVerdictHeadlineOk(title, tagline, maxWords = 25) {
+  const line = `${title || ''} — ${tagline || ''}`;
+  if (/\?/.test(line)) return false;
+  return verdictHeadlineWordCount(title, tagline) <= maxWords;
 }
 
 export function putCreditBand(pct) {
