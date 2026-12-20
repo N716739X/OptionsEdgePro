@@ -7,6 +7,7 @@ import {
   assertVerdictGrammarOk,
   assertVerdictHeadlineOk,
   EXTRA_COST_RATIO_MSL,
+  SVS_MAX_VERDICT_BULLETS,
 } from '../sl-vs-msl-verdict.mjs';
 
 function assertNoBadConjunctions(verdict) {
@@ -124,8 +125,57 @@ test('GOOG-like case must not say MSL is better when moderate drops favor SL', (
   assert.equal(assertVerdictHeadlineOk(v.headlineTitle, v.headlineTagline), true);
   assert.doesNotMatch(`${v.headlineTitle} — ${v.headlineTagline}`, /\?/);
   assert.ok(v.bullets.some((b) => /below \$178/i.test(b)));
+  assert.ok(v.bullets.length <= SVS_MAX_VERDICT_BULLETS);
+  assert.ok(!v.bullets.some((b) => /−20% and −30%|moderate-drop P\/L pull/i.test(b)));
   assertNoBadConjunctions(v);
   assert.match(v.detailParagraph, /moderate-drop|−20%|20%/i);
+});
+
+test('verdict top bullets never exceed cap', () => {
+  const cases = [
+    {
+      slNetDebit100: 1200,
+      mslNetDebit100: 1500,
+      slMaxLoss100: 20000,
+      mslMaxLoss100: 8000,
+      slBreakeven: 48,
+      mslBreakeven: 49,
+      slMargin100: 12000,
+      mslMargin100: 3500,
+      pnlSlAt20: -1500,
+      pnlMslAt20: -1200,
+      pnlSlAt30: -2200,
+      pnlMslAt30: -2000,
+      mr: 0.5,
+      price: 100,
+      sma200: 120,
+      costMultiple: 1.25,
+      crossoverPrice: 30,
+      crossoverMovePct: -70,
+    },
+    {
+      slNetDebit100: 2240,
+      mslNetDebit100: 7438,
+      slMaxLoss100: 30240,
+      mslMaxLoss100: 12438,
+      slBreakeven: 302.4,
+      mslBreakeven: 304.38,
+      pnlSlAt20: -500,
+      pnlMslAt20: -2000,
+      crossoverPrice: 178,
+      costMultiple: 3.3,
+      mr: 0.2,
+      price: 278.61,
+      sma200: 331,
+    },
+  ];
+  for (const c of cases) {
+    const v = computeSlVsMslVerdict(c);
+    assert.ok(
+      v.bullets.length <= SVS_MAX_VERDICT_BULLETS,
+      `expected ≤${SVS_MAX_VERDICT_BULLETS} bullets, got ${v.bullets.length}: ${v.bullets.join(' | ')}`,
+    );
+  }
 });
 
 test('missing cost data returns incomplete gracefully', () => {

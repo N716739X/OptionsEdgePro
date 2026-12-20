@@ -79,8 +79,8 @@ test('GOOG-like MR +0.20 above support → MSL fits / not chase SL', () => {
   assert.match(v.headlineTagline, /below its 200-day average/i);
   assert.doesNotMatch(`${v.headlineTitle} — ${v.headlineTagline}`, /\?/);
   assert.equal(assertVerdictHeadlineOk(v.headlineTitle, v.headlineTagline), true);
-  assert.ok(v.bullets.some((b) => /MM104/.test(b)));
-  assert.ok(v.bullets.some((b) => /MM82/.test(b)));
+  assert.ok(v.bullets.some((b) => /MM104/.test(b) && /MM82/.test(b)));
+  assert.ok(v.bullets.length <= 4);
 });
 
 test('put-spread credit band thresholds', () => {

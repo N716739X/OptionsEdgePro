@@ -103,11 +103,8 @@ function mrLauraEntryHint(mr) {
   return ' (Laura wants about −2)';
 }
 
-export const LAURA_MM104_BULLET =
-  'Laura uses an SL only when she is ~90–95% sure the bottom is in (MM104).';
-
-export const LAURA_MM82_MSL_BULLET =
-  'Without a perfect entry she often builds with an MSL for defined risk and roll levers (MM82).';
+export const LAURA_BOTTOM_MSL_RULE_BULLET =
+  'Laura uses an SL only when she is ~90–95% sure the bottom is in (MM104); without a perfect entry she often builds with an MSL for defined risk and roll levers (MM82).';
 
 /** @returns {{ title: string, tagline: string, lauraBullets: string[], summaryLine: string }} */
 export function buildBottomConfidenceHeadline(bottom, ticker, price, sma200) {
@@ -131,7 +128,7 @@ export function buildBottomConfidenceHeadline(bottom, ticker, price, sma200) {
     return {
       title: 'SL fits — bottom confirmed enough',
       tagline: `${mrTxt}${tail}; ${smaPlain}.`,
-      lauraBullets: [LAURA_MM104_BULLET],
+      lauraBullets: [LAURA_BOTTOM_MSL_RULE_BULLET],
       summaryLine: '',
     };
   }
@@ -139,7 +136,7 @@ export function buildBottomConfidenceHeadline(bottom, ticker, price, sma200) {
   return {
     title: 'MSL fits better',
     tagline,
-    lauraBullets: [LAURA_MM104_BULLET, LAURA_MM82_MSL_BULLET],
+    lauraBullets: [LAURA_BOTTOM_MSL_RULE_BULLET],
     summaryLine: '',
   };
 }
