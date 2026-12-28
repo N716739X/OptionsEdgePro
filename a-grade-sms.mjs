@@ -2,6 +2,13 @@
  * Opt-in A-grade SMS alerts (client-triggered send, Twilio outbound).
  */
 
+import {
+  isAlertStrategyEnabled,
+  parseStrategiesJson,
+  serializeStrategiesColumn,
+  strategiesFromPrefsColumn,
+} from './a-grade-strategy-filter.mjs';
+
 export const SMS_DAILY_CAP = 10;
 
 export function twilioConfigured(env) {
@@ -52,16 +59,24 @@ export function validateSmsSendBody(body) {
   const alertKey = String(body?.alertKey || '').trim();
   const ticker = String(body?.ticker || '').trim().toUpperCase();
   const strategyLabel = String(body?.strategyLabel || '').trim();
+  const strategyId = String(body?.strategyId || '').trim();
   if (!alertKey || alertKey.length > 200) return { ok: false, error: 'alertKey required' };
   if (!ticker || ticker.length > 12) return { ok: false, error: 'ticker required' };
   if (!strategyLabel || strategyLabel.length > 80) return { ok: false, error: 'strategyLabel required' };
+  if (!strategyId || strategyId.length > 80) return { ok: false, error: 'strategyId required' };
   const score = body?.score;
   const mr = body?.mr;
   const scoreNum = score == null || score === '' ? null : Number(score);
   const mrNum = mr == null || mr === '' ? null : Number(mr);
   if (scoreNum != null && !Number.isFinite(scoreNum)) return { ok: false, error: 'invalid score' };
   if (mrNum != null && !Number.isFinite(mrNum)) return { ok: false, error: 'invalid mr' };
-  return { ok: true, alertKey, ticker, strategyLabel, score: scoreNum, mr: mrNum };
+  return { ok: true, alertKey, ticker, strategyLabel, strategyId, score: scoreNum, mr: mrNum };
+}
+
+export function evaluateSmsStrategyAllowed(prefs, strategyId) {
+  const selected = strategiesFromPrefsColumn(prefs?.strategies);
+  if (!isAlertStrategyEnabled(selected, strategyId)) return { ok: false, reason: 'strategy_filtered' };
+  return { ok: true };
 }
 
 export function formatSmsAGradeMessage({ ticker, strategyLabel, score, mr }) {
@@ -118,6 +133,7 @@ export async function ensureSmsAlertsSchema(db) {
   await db.prepare(
     'CREATE INDEX IF NOT EXISTS idx_user_sms_phone ON user_sms_alert_prefs(phone_e164)',
   ).run().catch(() => {});
+  await db.prepare('ALTER TABLE user_sms_alert_prefs ADD COLUMN strategies TEXT').run().catch(() => {});
   await db.prepare(
     `CREATE TABLE IF NOT EXISTS sms_a_grade_sent (
       user_id TEXT NOT NULL,
@@ -131,8 +147,21 @@ export async function ensureSmsAlertsSchema(db) {
 
 export async function loadSmsPrefs(db, userId) {
   return db.prepare(
-    'SELECT phone_e164, consent_at, enabled, updated_at FROM user_sms_alert_prefs WHERE user_id = ?',
+    'SELECT phone_e164, consent_at, enabled, strategies, updated_at FROM user_sms_alert_prefs WHERE user_id = ?',
   ).bind(userId).first();
+}
+
+export async function saveSmsStrategiesOnly(db, userId, strategiesJson, nowMs, existing) {
+  if (existing) {
+    await db.prepare(
+      'UPDATE user_sms_alert_prefs SET strategies = ?, updated_at = ? WHERE user_id = ?',
+    ).bind(strategiesJson, nowMs, userId).run();
+    return;
+  }
+  await db.prepare(
+    `INSERT INTO user_sms_alert_prefs (user_id, phone_e164, consent_at, enabled, strategies, updated_at)
+     VALUES (?, NULL, NULL, 0, ?, ?)`,
+  ).bind(userId, strategiesJson, nowMs).run();
 }
 
 export async function countSmsSentForDay(db, userId, day) {
@@ -198,6 +227,8 @@ export async function processSmsSend(db, env, userId, body, nowMs = Date.now()) 
   const alreadySent = await smsAlreadySent(db, userId, day, dedupeKey);
   const gate = evaluateSmsSendGate({ twilioOk, prefs, sentTodayCount, alreadySent });
   if (!gate.ok) return { ok: false, reason: gate.reason };
+  const stratGate = evaluateSmsStrategyAllowed(prefs, val.strategyId);
+  if (!stratGate.ok) return { ok: false, reason: stratGate.reason };
 
   const message = formatSmsAGradeMessage(val);
   const sent = await sendTwilioSms(env, { to: prefs.phone_e164, body: message });
@@ -245,6 +276,7 @@ export async function handleSmsAlertsGet(env, auth, cors) {
     enabled: !!(prefs && prefs.enabled),
     phoneLast4: prefs && prefs.phone_e164 ? phoneLast4(prefs.phone_e164) : null,
     consentAt: prefs && prefs.consent_at ? prefs.consent_at : null,
+    strategies: strategiesFromPrefsColumn(prefs && prefs.strategies),
     twilioConfigured: twilioConfigured(env),
     updatedAt: prefs && prefs.updated_at ? prefs.updated_at : null,
   }, 200, cors);
@@ -253,32 +285,54 @@ export async function handleSmsAlertsGet(env, auth, cors) {
 export async function handleSmsAlertsPut(req, env, auth, cors) {
   let body = {};
   try { body = await req.json(); } catch { return jsonSms({ error: 'body must be JSON' }, 400, cors); }
-  const val = validateSmsSettingsBody(body);
-  if (!val.ok) return jsonSms({ error: val.error }, 400, cors);
   await ensureSmsAlertsSchema(env.DB);
   const now = Date.now();
-  const existing = await loadSmsPrefs(env.DB, auth.user.id);
-  const phone = val.phone || (existing && existing.phone_e164) || null;
-  let consentAt = existing && existing.consent_at ? existing.consent_at : null;
-  if (val.consent) consentAt = now;
-  if (val.enabled && (!phone || !consentAt)) {
-    return jsonSms({ error: 'Phone and consent are required to turn on text alerts' }, 400, cors);
+  let existing = await loadSmsPrefs(env.DB, auth.user.id);
+  let touched = false;
+
+  if (Object.prototype.hasOwnProperty.call(body, 'strategies')) {
+    const sv = parseStrategiesJson(body.strategies);
+    if (!sv.ok) return jsonSms({ error: sv.error }, 400, cors);
+    const col = serializeStrategiesColumn(sv.strategies);
+    await saveSmsStrategiesOnly(env.DB, auth.user.id, col, now, existing);
+    existing = await loadSmsPrefs(env.DB, auth.user.id);
+    touched = true;
   }
-  await env.DB.prepare(
-    `INSERT INTO user_sms_alert_prefs (user_id, phone_e164, consent_at, enabled, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       phone_e164 = excluded.phone_e164,
-       consent_at = excluded.consent_at,
-       enabled = excluded.enabled,
-       updated_at = excluded.updated_at`,
-  ).bind(
-    auth.user.id,
-    phone,
-    consentAt,
-    val.enabled ? 1 : 0,
-    now,
-  ).run();
+
+  const hasSmsFields = body.phone !== undefined || body.consent !== undefined || body.enabled !== undefined;
+  if (hasSmsFields) {
+    const val = validateSmsSettingsBody(body);
+    if (!val.ok) return jsonSms({ error: val.error }, 400, cors);
+    const phone = val.phone || (existing && existing.phone_e164) || null;
+    let consentAt = existing && existing.consent_at ? existing.consent_at : null;
+    if (val.consent) consentAt = now;
+    if (val.enabled && (!phone || !consentAt)) {
+      return jsonSms({ error: 'Phone and consent are required to turn on text alerts' }, 400, cors);
+    }
+    const strategiesCol = existing && Object.prototype.hasOwnProperty.call(existing, 'strategies')
+      ? existing.strategies
+      : null;
+    await env.DB.prepare(
+      `INSERT INTO user_sms_alert_prefs (user_id, phone_e164, consent_at, enabled, strategies, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         phone_e164 = excluded.phone_e164,
+         consent_at = excluded.consent_at,
+         enabled = excluded.enabled,
+         updated_at = excluded.updated_at`,
+    ).bind(
+      auth.user.id,
+      phone,
+      consentAt,
+      val.enabled ? 1 : 0,
+      strategiesCol,
+      now,
+    ).run();
+    touched = true;
+  }
+
+  if (!touched) return jsonSms({ error: 'No settings to save' }, 400, cors);
+
   const prefs = await loadSmsPrefs(env.DB, auth.user.id);
   return jsonSms({
     ok: true,
@@ -286,6 +340,7 @@ export async function handleSmsAlertsPut(req, env, auth, cors) {
     phoneLast4: prefs && prefs.phone_e164 ? phoneLast4(prefs.phone_e164) : null,
     consentAt: prefs && prefs.consent_at ? prefs.consent_at : null,
     enabled: !!(prefs && prefs.enabled),
+    strategies: strategiesFromPrefsColumn(prefs && prefs.strategies),
   }, 200, cors);
 }
 
