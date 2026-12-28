@@ -1218,6 +1218,8 @@ import {
   handleSmsAlertsSend,
   handleSmsInbound,
 } from './a-grade-sms.mjs';
+import { pickMslPutSpread } from './msl-app-pick.mjs';
+import { evaluateRiskVsStockPct, riskVsStockPctFromRiskPerShare } from './msl-risk-stock.mjs';
 export {
   MR_4H_CLOSES_ET,
   MR_STALE_MS,
@@ -2351,8 +2353,8 @@ export function synthParts({ mrPass, leaps, sameStrike, liquidity }) {
   ];
 }
 
-// MSL: MR, credit≥42% AND width≤20%, 50/50 call, risk≤50% of the SL AND breakeven
-// within 10%, and the 3× test. LEAPS duration is a filter, not a pill.
+// MSL: MR, put credit≥42% of width (width ≤20% is a watch note), 50/50 call, risk vs stock
+// (≤50% ideal, amber pass to 55%) AND breakeven within 10%, and the 3× test.
 export function mslParts({ mrPass, creditWidth, ie, riskBe, threeX }) {
   return [
     flagPoint(mrPass, GRADE_PTS.og, true),
@@ -2575,37 +2577,10 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   if (!callChain || !callChain.strike || !putChain || !putChain.strike || !callChain.strike.length || !putChain.strike.length) return out;
   callChain = mslFilterRoundStrikes(callChain, price);
   putChain = mslFilterRoundStrikes(putChain, price);
-  // Bull put spread — ATM-anchored (Course 301): SELL the ATM put, BUY a lower put so width ~20%
-  // of price (10-30% band), credit >=42% of width (50% ideal). Mirrors frontend mslPickPutSpread.
-  let soldPutIdx = -1, boughtPutIdx = -1;
-  {
-    const pstrike = putChain.strike, pmid = putChain.mid || [], poi = putChain.openInterest || [];
-    let sBest = Infinity;
-    for (let i = 0; i < pstrike.length; i++) {
-      if (pstrike[i] == null || pmid[i] == null || pmid[i] <= 0) continue;
-      const d = Math.abs(pstrike[i] - price);
-      if (d < sBest) { sBest = d; soldPutIdx = i; }
-    }
-    if (soldPutIdx >= 0) {
-      const Sk = pstrike[soldPutIdx], Sm = pmid[soldPutIdx];
-      const minW = price * 0.10, maxW = price * 0.30, targetW = price * 0.20, FLOOR = 42;
-      let best = null;
-      for (let li = 0; li < pstrike.length; li++) {
-        const Lk = pstrike[li], Lm = pmid[li];
-        if (Lk == null || Lm == null || Lm <= 0 || Lk >= Sk) continue;
-        const w = Sk - Lk; if (w < minW || w > maxW) continue;
-        const c = { li, cr: (Sm - Lm) / w * 100, wdiff: Math.abs(w - targetW), oi: (poi[li] != null ? poi[li] : 0) };
-        if (!best) { best = c; continue; }
-        const aOk = c.cr >= FLOOR, bOk = best.cr >= FLOOR;
-        if (aOk !== bOk) { if (aOk) best = c; continue; }
-        if (Math.abs(c.wdiff - best.wdiff) > 1e-9) { if (c.wdiff < best.wdiff) best = c; continue; }
-        if (c.cr !== best.cr) { if (c.cr > best.cr) best = c; continue; }
-        if (c.oi > best.oi) best = c;
-      }
-      boughtPutIdx = best ? best.li : -1;
-      if (boughtPutIdx < 0) soldPutIdx = -1;
-    }
-  }
+  // Bull put spread — short at or one strike below spot; width ≤20%; credit ≥42% (shared picker).
+  const _ps = pickMslPutSpread(putChain, price);
+  const soldPutIdx = _ps.soldPutIdx;
+  const boughtPutIdx = _ps.boughtPutIdx;
   if (soldPutIdx < 0 || boughtPutIdx < 0) return out;
   const soldPutStrike = putChain.strike[soldPutIdx];
   const soldPutMid = putChain.mid ? putChain.mid[soldPutIdx] : null;
@@ -2659,8 +2634,8 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   const creditOk = putCreditPct !== null ? putCreditPct >= 42 : null;
   const spreadWidthPct = (spreadWidth > 0 && price) ? (spreadWidth / price * 100) : null;
   out.spreadWidthPct = spreadWidthPct;
-  out.c10 = mslWidthPass(spreadWidth, price); // width component of the combined pill; selection may use 30%
-  out.c2 = andPass(creditOk, out.c10); // one pill: credit ≥42% of width AND width ≤20% of price
+  out.c10 = mslWidthPass(spreadWidth, price); // watch/extra: Laura width guideline (not scored in c2)
+  out.c2 = creditOk; // scored: put credit ≥42% of width only
   out.c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
   out.c5 = null; // net-debit cap is not a Laura rule
   out.c6 = callOI !== null ? callOI >= 500 : null;
@@ -2671,12 +2646,15 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   const slBe = atmSl ? atmSl.breakeven : null;
   const slRisk = (atmSl && atmSl.netDebit != null) ? (atmSl.strike + atmSl.netDebit) : null;
   const riskRatio = (slRisk && slRisk > 0 && mslRisk !== null) ? (mslRisk / slRisk * 100) : null;
-  const riskOk = riskRatio !== null ? riskRatio <= 50 : null;
+  const riskVsStockPct = riskVsStockPctFromRiskPerShare(mslRisk, price);
+  const riskStockEval = evaluateRiskVsStockPct(riskVsStockPct);
   out.mslBreakeven = mslBe;
   out.slBreakeven = slBe;
   out.c11 = breakevenWithin10(mslBe, slBe);
-  out.c8 = andPass(riskOk, out.c11); // one pill: risk ≤50% of the same-strike ATM synthetic AND breakeven within 10%
-  out.callRatio = callRatio; out.netDebitPct = netDebitPct; out.putCreditPct = putCreditPct; out.riskRatio = riskRatio; out.riskVsStockPct = null;
+  out.riskVsStockPct = riskVsStockPct;
+  out.riskVsStockWarn = riskStockEval.amber;
+  out.c8 = andPass(riskStockEval.pass, out.c11); // risk vs stock (≤50 ideal, amber to 55%) AND breakeven within 10%
+  out.callRatio = callRatio; out.netDebitPct = netDebitPct; out.putCreditPct = putCreditPct; out.riskRatio = riskRatio;
   out.mslRisk = mslRisk; out.slRisk = slRisk;
   // 3× target = call strike + 3 × net debit. GOOG 240 call at a $75 debit → 465.
   // Above the 52-week high fails the pill and caps the letter at B.

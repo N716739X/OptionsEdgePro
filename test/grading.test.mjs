@@ -173,8 +173,11 @@ test('MSL pills are the five Laura checks, and a 3x miss caps the letter at B', 
     openInterest: [400, 900],
   };
   const wide = scoreMslChains(price, -2.5, '2028-01-21', 700, callChain, putWide, 200);
-  assert.equal(wide.c10, false);
-  assert.equal(wide.c2, false);
+  // Picker only considers spreads ≤20% wide — a 30% width ladder no longer scores.
+  assert.equal(wide.chainScored, false);
+
+  // Width >20% is a watch flag (c10), not part of the scored c2 credit pill.
+  assert.equal(mslWidthPass(21, 100), false);
 
   const short = scoreMslChains(price, -2.5, '2026-06-01', 200, callChain, putTight, 200);
   assert.equal(short.chainScored, false);

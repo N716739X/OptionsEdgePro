@@ -6869,6 +6869,17 @@ function mslWidthOk(width, price) {
   if (width == null || !price || isNaN(Number(width)) || isNaN(Number(price)) || Number(price) <= 0) return null;
   return (Number(width) / Number(price)) <= 0.20;
 }
+function mslEvaluateRiskVsStockPct(pct) {
+  if (pct == null || !isFinite(Number(pct))) return { pass: null, amber: false };
+  var p = Number(pct);
+  if (p <= 50) return { pass: true, amber: false };
+  if (p <= 55) return { pass: true, amber: true };
+  return { pass: false, amber: false };
+}
+function mslRiskVsStockAmberMsg(pct) {
+  if (pct == null || !isFinite(Number(pct))) return null;
+  return 'Risk ' + Math.round(Number(pct)) + '% of stock, slightly over Laura\'s ~50% target';
+}
 function fmtPts(n) {
   if (n == null || !isFinite(n)) return '—';
   var r = Math.round(n * 10) / 10;
@@ -7239,7 +7250,7 @@ var GLOSSARY = {
   'LEAP':  'Laura OG rule (2 points): the furthest LEAPS past one year, preferring the expiry whose at-the-money strike has open interest of at least 100.',
   'ATM':   'Laura OG rule (2 points): buy the call and sell the put at the same at-the-money strike.',
   'LIQ':   'Laura OG rule (2 points): open interest at least 100 and a bid-ask no wider than 15% of mid on both legs. There is no debit-percent cutoff.',
-  'P-CR':  'Laura OG rule (2 points): put-spread credit at least 42% of the width AND the width at most 20% of the stock price.',
+  'P-CR':  'Laura OG rule (2 points): put-spread credit at least 42% of the width. Spread width ≤20% of price is a separate WATCH note, not scored here.',
   'I/E':   'Laura OG rule (2 points): intrinsic vs extrinsic of the deep-ITM call — pass 40–60%, ideal ~50/50.',
   'RISK':  'Laura OG rule (2 points): max risk at most about 50% of the same-strike synthetic long AND the breakeven within 10% of that synthetic.',
   '3X':    'Laura OG rule (2 points): the stock must be able to reach the call strike + 3 × net debit (example: a 240 call with a $75 debit needs 465). Above the 52-week high fails the pill and caps the letter at B.',
@@ -7406,8 +7417,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
     var mPend = d.phase < 3 && !d.phase3Failed && !d.mslChainStale;
     var mslBox = function(v) { return mPend ? '…' : ((v === null || v === undefined) ? '—' : (v ? '✓' : '✗')); };
     var msl3 = (d.msl3xPass === true || d.msl3xPass === false) ? d.msl3xPass : (d.msl3xFail === true ? false : (d.msl3xFail === false ? true : null));
-    var crTip = 'Laura OG rule (2 points): put credit ' + (d.mslPutCreditPct != null ? fmt(d.mslPutCreditPct, 0) + '% of width' : '≥42% of width')
-      + ' and width ' + (d.mslSpreadWidthPct != null ? fmt(d.mslSpreadWidthPct, 0) + '% of price' : '≤20% of price') + '.';
+    var crTip = 'Laura OG rule (2 points): put credit ' + (d.mslPutCreditPct != null ? fmt(d.mslPutCreditPct, 0) + '% of width' : '≥42% of width') + '.';
     criteriaHtml =
       mb('P-CR', d.msl_c2, mslBox(d.msl_c2), crTip) +
       mb('I/E', d.msl_c3, mslBox(d.msl_c3)) +
@@ -13770,12 +13780,13 @@ async function runMslPhase3(ticker) {
     var mslRiskRatioPh3 = (_slRiskPh3 && _slRiskPh3 > 0 && mslRiskPh3 !== null) ? (mslRiskPh3 / _slRiskPh3 * 100) : null;
     var creditOkPh3 = putCreditPct !== null ? putCreditPct >= 42 : null;
     var widthOkPh3 = mslWidthOk(spreadWidth, pd.price);
-    var riskOkPh3 = mslRiskRatioPh3 !== null ? mslRiskRatioPh3 <= 50 : null;
+    var riskVsStockPh3 = (mslRiskPh3 != null && pd.price) ? (mslRiskPh3 / pd.price * 100) : null;
+    var riskStockPh3 = mslEvaluateRiskVsStockPct(riskVsStockPh3);
     var beOkPh3 = breakevenWithin10(_mslBePh3, _atmPh3 ? _atmPh3.breakeven : null);
 
     d.msl_c1 = !isNaN(pd.meanRev) ? pd.meanRev <= -2 : null;
     d.mslMR  = fourHourMR;
-    d.msl_c2 = andPass(creditOkPh3, widthOkPh3);
+    d.msl_c2 = creditOkPh3;
     d.msl_c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
     d.mslCallRatio = callRatio;
     d.msl_c4 = null;
@@ -13783,14 +13794,15 @@ async function runMslPhase3(ticker) {
     d.mslNetDebitPct = netDebitPct;
     d.msl_c6 = callOI !== null ? callOI >= 100 : null;
     d.msl_c7 = soldPutOI !== null ? soldPutOI >= 100 : null;
-    d.msl_c8 = andPass(riskOkPh3, beOkPh3);
+    d.msl_c8 = andPass(riskStockPh3.pass, beOkPh3);
     d.msl_c9 = null;
     d.msl_c10 = widthOkPh3;
     d.msl_c11 = beOkPh3;
     d.mslPutCreditPct = putCreditPct;
     d.mslSpreadWidthPct = (spreadWidth > 0 && pd.price) ? (spreadWidth / pd.price * 100) : null;
     d.mslRiskRatio = mslRiskRatioPh3;
-    d.mslRiskVsStock = null;
+    d.mslRiskVsStock = riskVsStockPh3;
+    d.mslRiskVsStockWarn = riskStockPh3.amber;
     d.mslBreakeven = _mslBePh3;
     d.slBreakeven = _atmPh3 ? _atmPh3.breakeven : null;
     var _t3x = mslTarget3x(callStrike, netDebit);
@@ -15662,16 +15674,11 @@ function mslPickCall(callChain, price) {
   if (idx < 0) { var dB = Infinity; for (var c = 0; c < callChain.strike.length; c++) { if (callChain.strike[c] >= price) continue; var m = callChain.mid ? callChain.mid[c] : null; if (m == null || m <= 0) continue; var it = price - callChain.strike[c], ex = m - it; if (ex <= 0) continue; var dd = Math.abs((it / m) - 0.5); if (dd < dB) { dB = dd; idx = c; } } }
   return idx;
 }
-// Course 301 MSL put credit spread — ATM-anchored (single source of truth; runMsl / runMslPhase3
-// both call this, and the Worker mirrors it):
-//   • SELL the at-the-money put (nearest listed strike to price).
-//   • BUY a lower put so the spread WIDTH is ~20% of price (10–30% band).
-//   • Land a credit ≥42% of width (≥50% ideal).
-// Earlier builds pushed the short put "furthest OTM" — a misread of "put spread at 10–20% of price":
-// that 10–20% is the spread WIDTH, and the short put sits ATM. All course examples confirm ATM:
-// PLTR 135/105 @ $135, CPER 36/30 @ $36, AMD 210/170 @ ~$200.
+// Course 301 MSL put credit spread — SYNC msl-app-pick.mjs + worker pickMslPutSpread:
+//   • SELL the at-the-money put or one listed strike BELOW spot (never above spot).
+//   • BUY a lower put so spread WIDTH ≤ 20% of price; credit ≥ 42% of width (≥ 50% ideal).
 // Keep in sync with worker.js (resolveTypedStrike, sameStrikeAtmSynthetic, legLiquidity,
-// breakevenGapPct, breakevenWithin10, mslPutCreditGuidance).
+// breakevenGapPct, breakevenWithin10, mslPutCreditGuidance, msl-risk-stock.mjs).
 function resolveTypedStrike(strikes, typed) {
   if (!strikes || !strikes.length || typed == null || isNaN(typed)) return { idx: -1, strike: null, snapped: false, typed: typed };
   var i;
@@ -15729,34 +15736,52 @@ function strikeSnapHtml(legs) {
     '</ul></div>';
 }
 
-function mslPickPutSpread(putChain, price) {
-  var strike = putChain.strike, mid = putChain.mid || [], oi = putChain.openInterest || [];
-  // Short put = nearest listed strike to price (ATM).
-  var sIdx = -1, sBest = Infinity;
+function mslShortPutCandidateIndices(putChain, price) {
+  var strike = putChain.strike, mid = putChain.mid || [];
+  var atOrBelow = [];
   for (var i = 0; i < strike.length; i++) {
     if (strike[i] == null || mid[i] == null || mid[i] <= 0) continue;
-    var d = Math.abs(strike[i] - price);
-    if (d < sBest) { sBest = d; sIdx = i; }
+    if (strike[i] <= price) atOrBelow.push(i);
   }
-  if (sIdx < 0) return { soldPutIdx: -1, boughtPutIdx: -1 };
-  var Sk = strike[sIdx], Sm = mid[sIdx];
-  var minW = price * 0.10, maxW = price * 0.30, targetW = price * 0.20, FLOOR = 42;
-  // Long put: width in [10%,30%] of price; prefer credit ≥42%, then width closest to ~20%,
-  // then higher credit (course "loves >50%"), then liquidity.
-  var best = null;
-  for (var li = 0; li < strike.length; li++) {
-    var Lk = strike[li], Lm = mid[li];
-    if (Lk == null || Lm == null || Lm <= 0 || Lk >= Sk) continue;
-    var w = Sk - Lk; if (w < minW || w > maxW) continue;
-    var c = { li: li, cr: (Sm - Lm) / w * 100, wdiff: Math.abs(w - targetW), oi: (oi[li] != null ? oi[li] : 0) };
-    if (!best) { best = c; continue; }
-    var aOk = c.cr >= FLOOR, bOk = best.cr >= FLOOR;
-    if (aOk !== bOk) { if (aOk) best = c; continue; }
-    if (Math.abs(c.wdiff - best.wdiff) > 1e-9) { if (c.wdiff < best.wdiff) best = c; continue; }
-    if (c.cr !== best.cr) { if (c.cr > best.cr) best = c; continue; }
-    if (c.oi > best.oi) best = c;
+  if (!atOrBelow.length) return [];
+  atOrBelow.sort(function(a, b) { return strike[b] - strike[a]; });
+  var out = [atOrBelow[0]];
+  if (atOrBelow.length > 1) out.push(atOrBelow[1]);
+  return out;
+}
+function mslComparePutSpreadCandidates(a, b) {
+  var FLOOR = 42, PASS = 50;
+  var aOk = a.cr >= FLOOR, bOk = b.cr >= FLOOR;
+  if (aOk !== bOk) return aOk ? -1 : 1;
+  var a50 = a.cr >= PASS, b50 = b.cr >= PASS;
+  if (a50 !== b50) return a50 ? -1 : 1;
+  var aDist = a.cr >= PASS ? a.cr - PASS : PASS - a.cr;
+  var bDist = b.cr >= PASS ? b.cr - PASS : PASS - b.cr;
+  if (Math.abs(aDist - bDist) > 1e-9) return aDist < bDist ? -1 : 1;
+  if (a.w !== b.w) return a.w < b.w ? -1 : 1;
+  if (a.spreadRisk !== b.spreadRisk) return a.spreadRisk < b.spreadRisk ? -1 : 1;
+  if (a.oi !== b.oi) return a.oi > b.oi ? -1 : 1;
+  return 0;
+}
+function mslPickPutSpread(putChain, price) {
+  var strike = putChain.strike, mid = putChain.mid || [], oi = putChain.openInterest || [];
+  var maxW = price * 0.20, best = null, bestShort = -1;
+  var shortIdxs = mslShortPutCandidateIndices(putChain, price);
+  for (var si = 0; si < shortIdxs.length; si++) {
+    var sIdx = shortIdxs[si];
+    var Sk = strike[sIdx], Sm = mid[sIdx];
+    for (var li = 0; li < strike.length; li++) {
+      var Lk = strike[li], Lm = mid[li];
+      if (Lk == null || Lm == null || Lm <= 0 || Lk >= Sk) continue;
+      var w = Sk - Lk;
+      if (w <= 0 || w > maxW) continue;
+      var credit = Sm - Lm, cr = credit / w * 100;
+      if (cr < 42) continue;
+      var c = { li: li, sIdx: sIdx, cr: cr, w: w, spreadRisk: w - credit, oi: (oi[li] != null ? oi[li] : 0) };
+      if (!best || mslComparePutSpreadCandidates(c, best) < 0) { best = c; bestShort = sIdx; }
+    }
   }
-  return best ? { soldPutIdx: sIdx, boughtPutIdx: best.li } : { soldPutIdx: -1, boughtPutIdx: -1 };
+  return best ? { soldPutIdx: bestShort, boughtPutIdx: best.li } : { soldPutIdx: -1, boughtPutIdx: -1 };
 }
 // Metrics + the six criteria for a specific (call, sold-put, bought-put) index set.
 function mslComputeGrade(pd, callChain, putChain, cIdx, sIdx, bIdx, dte) {
@@ -15803,7 +15828,7 @@ function mslComputeGrade(pd, callChain, putChain, cIdx, sIdx, bIdx, dte) {
   var creditOkM = putCreditPct != null ? putCreditPct >= 42 : null;
   m.spreadWidthPct = (spreadWidth > 0 && price) ? (spreadWidth / price * 100) : null;
   m.c10 = mslWidthOk(spreadWidth, price);
-  m.c2 = andPass(creditOkM, m.c10);
+  m.c2 = creditOkM;
   m.c3 = (callRatio != null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
   m.c4 = null;
   m.c5 = null;
@@ -15812,7 +15837,9 @@ function mslComputeGrade(pd, callChain, putChain, cIdx, sIdx, bIdx, dte) {
   var mslRiskPer = (netDebit != null && spreadWidth > 0) ? (netDebit + spreadWidth) : null;
   var riskPctM = (slRiskM && slRiskM > 0 && mslRiskPer != null) ? (mslRiskPer / slRiskM * 100) : null;
   m.c11 = breakevenWithin10(breakeven, atmSl ? atmSl.breakeven : null);
-  m.c8 = andPass(riskPctM != null ? riskPctM <= 50 : null, m.c11);
+  var riskStockGM = mslEvaluateRiskVsStockPct(riskVsStockPct);
+  m.riskVsStockWarn = riskStockGM.amber;
+  m.c8 = andPass(riskStockGM.pass, m.c11);
   m.riskRatio = riskPctM;
   m.premOfPricePct = null;
   m.c9 = null;
@@ -16264,9 +16291,9 @@ async function gradeMsl() {
     html += '<div class="scorecard"><h3>Your MSL — Grade</h3><div class="criteria-list">';
     html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), um.c1, mrCtxGradeMsl.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxGradeMsl);
-    html += critRow(2, 'Put credit ≥ 42% of width and width ≤ 20% of price ' + wtPill('og'), um.c2, (um.putCreditPct != null ? fmt(um.putCreditPct, 1) + '% credit' : '—') + (um.spreadWidthPct != null ? ' · ' + fmt(um.spreadWidthPct, 0) + '% wide' : ''));
+    html += critRow(2, 'Put credit ≥ 42% of width ' + wtPill('og'), um.c2, (um.putCreditPct != null ? fmt(um.putCreditPct, 1) + '% credit' : '—') + (um.spreadWidthPct != null ? ' · ' + fmt(um.spreadWidthPct, 0) + '% wide (watch ≤20%)' : ''));
     html += critRow(3, 'Call intrinsic/extrinsic 40–60% ' + wtPill('og'), um.c3, um.callRatio != null ? fmt(um.callRatio * 100, 0) + '/' + fmt((1 - um.callRatio) * 100, 0) : 'N/A');
-    html += critRow(4, 'Risk ≤ 50% of the synthetic long and breakeven within 10% ' + wtPill('og'), um.c8, um.riskRatio != null ? fmt(um.riskRatio, 0) + '% of the SL' : 'N/A');
+    html += critRow(4, 'Risk ≤ 55% of stock (ideal ≤50%) and breakeven within 10% ' + wtPill('og'), um.c8, (um.riskVsStockPct != null ? fmt(um.riskVsStockPct, 0) + '% of stock' : '—') + (um.riskRatio != null ? ' · ' + fmt(um.riskRatio, 0) + '% of SL (info)' : ''));
     html += critRow(5, '3× test (strike + 3 × net debit) ' + wtPill('og'), um.threeXPass, um.target3x != null ? fmtDollar(um.target3x) : 'N/A');
     html += '</div>' + scoreSummaryHtml(um.score, um.total, um.grade) + '</div>';
 
@@ -16306,7 +16333,9 @@ async function gradeMsl() {
     pushMrStaleAnalyzerNeed(sw, mrCtxGradeMsl, um.t1Pass && um.weighted >= 7);
     if (um.c1 !== true && !mrCtxGradeMsl.stale) sw.push('💡 <strong>Not at the −2 MR trigger:</strong> MSL is a mean-reversion play — best entered at a 4H low. This is a timing gate, independent of your strikes.');
     if (um.c2 !== true && um.putCreditPct != null) sw.push('⚠️ <strong>Put credit ' + fmt(um.putCreditPct, 1) + '% (&lt; 42%):</strong> ' + mslPutCreditGuidance(um.putCreditPct) + (rm ? ' The app’s ATM short put is ' + fmtDollar(rm.soldPutStrike) + '.' : ''));
-    if (um.c8 !== true && um.riskVsStockPct != null) sw.push('⚠️ <strong>Risk ' + fmt(um.riskVsStockPct, 0) + '% of owning the stock (> 50%):</strong> over Laura\'s "less than half" rule (MM60). A wider bull-put spread or a tighter (deeper) call lowers the max risk; usually it only clears 50% at a lower entry / lower IV.');
+    if (um.c10 === false && um.spreadWidthPct != null) sw.push('⚠️ <strong>Spread width ' + fmt(um.spreadWidthPct, 0) + '% of price (&gt; 20%):</strong> Laura\'s guideline is to keep the put spread at or below 20% of the stock — watch only, not scored in the credit row.');
+    if (um.c8 === true && um.riskVsStockWarn && um.riskVsStockPct != null) sw.push('⚠️ <strong>' + mslRiskVsStockAmberMsg(um.riskVsStockPct) + '.</strong> Still passes — Laura aims for about half the stock; a tighter spread or lower entry usually brings it under 50%.');
+    if (um.c8 !== true && um.riskVsStockPct != null && um.riskVsStockPct > 55) sw.push('⚠️ <strong>Risk ' + fmt(um.riskVsStockPct, 0) + '% of owning the stock (> 55%):</strong> over Laura\'s target (~50%). A narrower spread or a deeper call lowers max risk; she often waits for a lower entry / lower IV.');
     if (um.c3 !== true && um.callRatio != null) sw.push('💡 <strong>Call I/E off 50/50 (' + fmt(um.callRatio * 100, 0) + '/' + fmt((1 - um.callRatio) * 100, 0) + '):</strong> ' + (um.callRatio > 0.60 ? 'too deep — try a higher strike' : 'not deep enough — try a lower strike') + ' (app picks ' + (rm ? fmtDollar(rm.callStrike) : '—') + ').');
     if (um.c5 !== true && um.netDebitPct != null) sw.push('💡 <strong>Net debit ' + fmt(um.netDebitPct, 1) + '% (> 45%):</strong> the put-spread credit isn\'t offsetting enough of the call cost (sanity cap is ≤45% of price; course MSLs run 24-42%).');
     if (um.c9 !== true && um.premOfPricePct != null) sw.push('💡 <strong>Thin premium credit ' + fmt(um.premOfPricePct, 1) + '% of price (< 6%):</strong> the put spread isn\'t collecting enough income relative to the stock — Laura targets ≥6%.');
@@ -16441,7 +16470,7 @@ async function runMsl(forceTicker, overrideExpiry) {
     // 6 criteria (IV Rank removed; added Call I/E quality and MSL-vs-SL Risk Reduction)
     var mrCtxMsl = analyzerMrCtx(ticker, pd, 'bull');
     var c1 = mrCtxMsl.pass;
-    var c2 = putCreditPct !== null ? putCreditPct >= 42 : null;  // Laura's floor; >=50% = ideal (badge)
+    var c2 = putCreditPct !== null ? putCreditPct >= 42 : null;  // scored OG pill; width ≤20% is watch only (c10)
     var c2Ideal = putCreditPct !== null && putCreditPct >= 50;
     var c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null; // 50/50 I/E (40-60 pass, 45-55 ideal)
     var c3Ideal = (callRatio !== null && !isNaN(callRatio)) && (callRatio >= 0.45 && callRatio <= 0.55);
@@ -16535,8 +16564,10 @@ async function runMsl(forceTicker, overrideExpiry) {
     // ≤ 50% of OWNING the stock (price × 100), NOT relative to a synthetic long. (Marvell
     // 124/196 = 63% → fail; Astera 66% → fail.) The synthetic-long ratio stays as context below.
     var riskVsStockPct = (mslMaxRisk && pd.price) ? (mslMaxRisk / (pd.price * 100) * 100) : null;
-    c8 = riskVsStockPct !== null ? riskVsStockPct <= 50 : null;
-    var c8Ideal = riskVsStockPct !== null && riskVsStockPct <= 50; // Laura's MM60 rule: within 50% of owning the stock = good (no separate 40% tier)
+    var riskStockRun = mslEvaluateRiskVsStockPct(riskVsStockPct);
+    var riskVsStockWarn = riskStockRun.amber;
+    c8 = null; // set with breakeven below
+    var c8Ideal = riskVsStockPct !== null && riskVsStockPct <= 50;
     // Laura's 3X rule (BUYING OPTIONS): new-trade target for a 3X PROFIT = strike + 3 × net debit,
     // where premium = the net debit (cash paid) — the extra 1× backs the cost out of the gain, so the
     // net profit is 3× the money in. (Equivalent to breakeven + 3 × net debit.) Flag when that target
@@ -16554,7 +16585,6 @@ async function runMsl(forceTicker, overrideExpiry) {
       gap3xPct < 0    ? 'the 3× target is just ' + fmt(Math.abs(gap3xPct),0) + '% under the 52-wk high — clean, but tight' :
       gap3xPct <= 15  ? 'the 3× target is only ' + fmt(gap3xPct,0) + '% above the 52-wk high — almost clean; a modest dip or IV cool-off likely brings it under' :
                         'the 3× target is ' + fmt(gap3xPct,0) + '% above the 52-wk high — well above, so it needs a much deeper dip / cheaper entry to get clean';
-    // MM60 width rule: "the widest I go is 20% of the price." We allow up to 30% (MM56) but warn past 20%.
     var spreadWidthPct = (spreadWidth && pd.price) ? (spreadWidth / pd.price * 100) : null;
     var c10 = mslWidthOk(spreadWidth, pd.price);
     var widthOverLaura = c10 === false;
@@ -16567,11 +16597,10 @@ async function runMsl(forceTicker, overrideExpiry) {
     var beDiffPct = breakevenGapPct(beMSL, beSL);
     var beWithin10 = breakevenWithin10(beMSL, beSL);
     var c11 = beWithin10;
-    c2 = andPass(putCreditPct !== null ? putCreditPct >= 42 : null, c10);
     var slRiskShare = (atmSl && atmSl.netDebit != null) ? (atmSl.strike + atmSl.netDebit) : null;
     var mslRiskShare = (netDebit != null && spreadWidth > 0) ? (netDebit + spreadWidth) : null;
     var riskVsSlPct = (slRiskShare && slRiskShare > 0 && mslRiskShare != null) ? (mslRiskShare / slRiskShare * 100) : null;
-    c8 = andPass(riskVsSlPct != null ? riskVsSlPct <= 50 : null, c11);
+    c8 = andPass(riskStockRun.pass, c11);
     var threeXPass = target3xAboveHigh === true ? false : (target3xAboveHigh === false ? true : null);
     var mslGradeCaps = (mrCtxMsl.mrCaps || []).slice();
     if (threeXPass === false) mslGradeCaps.push('B');
@@ -16722,9 +16751,9 @@ async function runMsl(forceTicker, overrideExpiry) {
     html += '<div class="scorecard scorecard-tight"><h3>Modified Synthetic Long (MSL) — Score</h3><div class="criteria-list">';
     html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), c1, mrCtxMsl.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxMsl);
-    html += critRow(2, 'Put credit ≥ 42% of width and width ≤ 20% of price ' + wtPill('og'), c2, (putCreditPct !== null ? fmt(putCreditPct,1) + '% credit' : '—') + (spreadWidthPct !== null ? ' · ' + fmt(spreadWidthPct, 0) + '% wide' : ''));
+    html += critRow(2, 'Put credit ≥ 42% of width ' + wtPill('og'), c2, (putCreditPct !== null ? fmt(putCreditPct,1) + '% credit' : '—') + (spreadWidthPct !== null ? ' · ' + fmt(spreadWidthPct, 0) + '% wide' : ''));
     html += critRow(3, 'Call intrinsic/extrinsic 40–60% ' + wtPill('og'), c3, (callRatio !== null && !isNaN(callRatio)) ? fmt(callRatio*100,0) + '/' + fmt((1-callRatio)*100,0) : 'N/A');
-    html += critRow(4, 'Risk ≤ 50% of the synthetic long and breakeven within 10% ' + wtPill('og'), c8, (riskVsSlPct != null ? fmt(riskVsSlPct,0) + '% of the SL' : '—') + (beDiffPct != null ? ' · BE gap ' + fmt(beDiffPct, 1) + '%' : ''));
+    html += critRow(4, 'Risk ≤ 55% of stock (ideal ≤50%) and breakeven within 10% ' + wtPill('og'), c8, (riskVsStockPct != null ? fmt(riskVsStockPct,0) + '% of stock' : '—') + (beDiffPct != null ? ' · BE gap ' + fmt(beDiffPct, 1) + '%' : '') + (riskVsSlPct != null ? ' · ' + fmt(riskVsSlPct,0) + '% of SL (info)' : ''));
     html += critRow(5, '3× test (strike + 3 × net debit) ' + wtPill('og'), threeXPass, target3x != null ? fmtDollar(target3x) : 'N/A');
     var mslExtras = '';
     // Reward-quality flag (NOT scored, but caps the grade below IDEAL).
@@ -16776,12 +16805,12 @@ async function runMsl(forceTicker, overrideExpiry) {
     if (!structReady && _riskNear) {
       // Risk just over Laura's 50% line, everything else set — "almost there", not a hard fail.
       sumCls = 'moderate';
-      sumLabel = '⚠️ Nearly ready — risk is ' + fmt(riskVsStockPct,0) + '% of owning the stock, just over Laura\'s 50% line. Everything else is set; a slightly lower entry / lower IV (near the 200 SMA) brings it under. Letter is capped at C until risk is ≤50%, and at B until MR passes.';
+      sumLabel = '⚠️ Nearly ready — check risk vs stock and breakeven. Letter needs structure gates plus MR for an A.';
     } else if (!structReady) {
       sumCls = 'wait';
       var failed = [];
-      if (c2 !== true) failed.push('Put Credit ≥42%');
-      if (c8 !== true) failed.push('Risk ≤ 50% of Stock');
+      if (c2 !== true) failed.push('Put credit ≥42%');
+      if (c8 !== true) failed.push('Risk vs stock / breakeven');
       if (oiHardReject) failed.push('Untradeable Liquidity');
       sumLabel = '⏳ Structure not ready — missing: ' + failed.join(', ') + '. The letter also needs a passing MR for an A.';
     } else if ((mslWeighted / (_mslTotal || 1)) >= 0.70 && target3xAboveHigh === true) {
@@ -16830,8 +16859,11 @@ async function runMsl(forceTicker, overrideExpiry) {
     } else if (c4 && !c4Ideal) {
       suggWarn.push('⚠️ <strong>LEAPS but under ideal:</strong> ' + dte + ' DTE qualifies as LEAPS but Laura prefers ≥540 (1.5yr+). Time decay accelerates in the last 90 DTE.');
     }
-    if (!c8 && riskVsStockPct !== null) {
-      suggWarn.push('❌ <strong>Risk more than half the stock:</strong> max risk $' + fmt(mslMaxRisk,0) + ' is ' + fmt(riskVsStockPct,0) + '% of owning ' + fmtDollar(pd.price * 100) + ' of stock — over Laura\'s "less than half" rule (MM60). Usually elevated IV making the call expensive; she waits for lower prices / lower IV (near the 200 SMA) where it prices under 50%.');
+    if (c8 === true && riskVsStockWarn && riskVsStockPct != null) {
+      suggWarn.push('⚠️ <strong>' + mslRiskVsStockAmberMsg(riskVsStockPct) + '.</strong> Still passes — max risk $' + fmt(mslMaxRisk,0) + ' vs ' + fmtDollar(pd.price * 100) + ' of stock. Laura aims for ~50%; a lower entry or tighter legs help.');
+    }
+    if (!c8 && riskVsStockPct !== null && riskVsStockPct > 55) {
+      suggWarn.push('❌ <strong>Risk too high vs the stock:</strong> max risk $' + fmt(mslMaxRisk,0) + ' is ' + fmt(riskVsStockPct,0) + '% of owning ' + fmtDollar(pd.price * 100) + ' of stock — over 55% (Laura targets ~50%). Usually elevated IV on the call; she waits for lower prices / lower IV.');
     }
     // MM60 3x test — flag when the price needed for a 3x return is above the 52-week high
     if (target3xAboveHigh === true && target3x !== null) {
@@ -16841,7 +16873,7 @@ async function runMsl(forceTicker, overrideExpiry) {
     }
     // MM60 width rule — allowed up to 30% (MM56) but warn past Laura's 20% baseline
     if (widthOverLaura) {
-      suggWarn.push('⚠️ <strong>Spread wider than Laura\'s 20% rule:</strong> the ' + fmtDollar(spreadWidth) + ' put spread is ' + fmt(spreadWidthPct,0) + '% of price — MM60 says "the widest I go is 20%." Allowed here to bring in credit (MM56), but a tighter spread hews closer to her rule.');
+      suggWarn.push('⚠️ <strong>Spread wider than Laura\'s guideline:</strong> the ' + fmtDollar(spreadWidth) + ' put spread is ' + fmt(spreadWidthPct,0) + '% of price — she usually keeps width at or below 20% of the stock. A tighter spread hews closer to her rule.');
     }
     if (!c5 && netDebitPct !== null) {
       suggWarn.push('💡 <strong>Net debit too high:</strong> ' + fmt(netDebitPct,1) + '% of price — above the 45% sanity cap (course MSLs run 24-42%). The put spread credit isn\'t offsetting enough of the call cost.');
@@ -16904,8 +16936,8 @@ async function runMsl(forceTicker, overrideExpiry) {
     }
     // MM60 risk rule — strength only when the gate PASSES (the fail case is the ❌ warning above).
     // The synthetic-long reduction is shown as secondary context, not as the rule.
-    if (c8 === true && riskVsStockPct !== null) {
-      suggGood.push('✅ <strong>Risk under half the stock:</strong> max risk $' + fmt(mslMaxRisk,0) + ' is ' + fmt(riskVsStockPct,0) + '% of owning ' + fmtDollar(pd.price * 100) + ' of stock — inside Laura\'s "less than half" rule (MM60)' + (c8Ideal ? ' ✨ IDEAL' : '') + '.' + (riskReductionPct !== null && riskReductionPct > 0 ? ' <span style="color:var(--text-muted)">(≈' + fmt(riskReductionPct,0) + '% less risk than a synthetic long.)</span>' : ''));
+    if (c8 === true && riskVsStockPct !== null && !riskVsStockWarn) {
+      suggGood.push('✅ <strong>Risk vs the stock:</strong> max risk $' + fmt(mslMaxRisk,0) + ' is ' + fmt(riskVsStockPct,0) + '% of owning ' + fmtDollar(pd.price * 100) + ' of stock — at or under Laura\'s ~50% target' + (c8Ideal ? ' ✨ IDEAL' : '') + '.' + (riskReductionPct !== null && riskReductionPct > 0 ? ' <span style="color:var(--text-muted)">(≈' + fmt(riskReductionPct,0) + '% less risk than a synthetic long.)</span>' : ''));
     }
     // Breakeven vs the same-strike ATM synthetic long (Course 301). Within 10% is the guideline.
     if (beMSL !== null && beSL !== null && beDiffPct !== null) {
