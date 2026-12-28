@@ -957,6 +957,28 @@ export const EARNINGS_FALLBACK = {
 
 // Run an async fn over items with a bounded concurrency (keeps the dashboard
 // scan from firing every ticker's option-chain calls at once and rate-limiting).
+const SCORE_TICKER_TIMEOUT_MS = 45000;
+
+function scoreTickerTimeoutError(ticker) {
+  const err = new Error(`Scoring timed out for ${ticker}`);
+  err.code = 'score_timeout';
+  return err;
+}
+
+async function withScoreTimeout(promise, ticker) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(scoreTickerTimeoutError(ticker)), SCORE_TICKER_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function mapLimit(items, limit, fn) {
   const results = new Array(items.length);
   let idx = 0;
@@ -4779,9 +4801,9 @@ async function handleScores(req, env) {
   // upstream option-chain calls, so scoring all at once can trip the rate limit.
   const results = await mapLimit(allowedTickers, 3, async (t) => {
     try {
-      return await scoreTicker(t, env, mrMap[t] || null);
+      return await withScoreTimeout(scoreTicker(t, env, mrMap[t] || null), t);
     } catch (e) {
-      return { ticker: t, error: e.message };
+      return { ticker: t, error: e && e.message ? e.message : String(e) };
     }
   });
 
