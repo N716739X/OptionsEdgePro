@@ -237,6 +237,47 @@ header {
   margin: 4px 6px;
 }
 .alerts-menu { position: relative; }
+.alerts-panel-drop {
+  min-width: 280px;
+  max-width: min(340px, calc(100vw - 24px));
+}
+.sms-alerts-form { padding: 0 12px 10px; }
+.sms-alerts-label {
+  display: block;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 0 0 4px;
+}
+.sms-alerts-phone {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border2);
+  background: var(--surface2);
+  color: var(--text);
+}
+.sms-alerts-phone::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+.sms-alerts-phone:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(0, 255, 204, 0.22);
+}
+.sms-alerts-consent {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin: 0 0 10px;
+  line-height: 1.35;
+}
+.sms-alerts-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .alerts-panel-head {
   font-size: 10px;
   text-transform: uppercase;
@@ -2433,21 +2474,21 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   <div class="header-actions">
     <div class="alerts-menu" id="alerts-menu-wrap">
       <button class="hbtn" id="alert-btn" onclick="toggleAlertsPanel(event)" title="A-grade and holding alerts">🔕 ALERTS</button>
-      <div class="settings-drop" id="alerts-panel" role="menu" hidden>
+      <div class="settings-drop alerts-panel-drop" id="alerts-panel" role="dialog" aria-label="Alerts" hidden>
         <div class="alerts-panel-head">A-grade setups</div>
-        <button type="button" class="settings-item" role="menuitem" id="alerts-toggle-grade-btn" onclick="toggleAGradeAlerts()">A-grade alerts: Off</button>
+        <button type="button" class="settings-item" id="alerts-toggle-grade-btn" onclick="toggleAGradeAlerts()">A-grade alerts: Off</button>
         <p id="a-grade-alerts-hint" class="settings-hint" style="margin:0 12px 8px;font-size:11px;color:var(--text-muted);line-height:1.35"></p>
         <div class="settings-sep" role="separator"></div>
         <div class="alerts-panel-head">Text me A-grade alerts</div>
         <p id="sms-alerts-status" class="settings-hint" style="margin:0 12px 8px;font-size:11px;color:var(--text-muted);line-height:1.35">Texting not set up yet</p>
-        <div class="sms-alerts-form" id="sms-alerts-form" style="padding:0 12px 10px">
-          <label class="sms-alerts-label" style="display:block;font-size:11px;color:var(--text-muted);margin:0 0 4px">US mobile number</label>
-          <input type="tel" id="sms-alerts-phone" class="sms-alerts-phone" inputmode="tel" autocomplete="tel" placeholder="555 123 4567" style="width:100%;box-sizing:border-box;margin-bottom:8px;padding:6px 8px;font-size:12px;border-radius:6px;border:1px solid var(--border2);background:var(--bg)">
-          <label class="sms-alerts-consent" style="display:flex;gap:8px;align-items:flex-start;font-size:11px;color:var(--text-muted);margin:0 0 10px;line-height:1.35">
+        <div class="sms-alerts-form" id="sms-alerts-form">
+          <label class="sms-alerts-label" for="sms-alerts-phone">US mobile number</label>
+          <input type="tel" id="sms-alerts-phone" class="sms-alerts-phone" inputmode="tel" autocomplete="tel" placeholder="555 123 4567">
+          <label class="sms-alerts-consent">
             <input type="checkbox" id="sms-alerts-consent" style="margin-top:2px">
             <span>I agree to receive automated A-grade alert texts from OptionsEdge Pro at this number. Msg &amp; data rates may apply. Reply STOP to opt out, HELP for help. Up to ~10 msgs/day.</span>
           </label>
-          <div style="display:flex;flex-wrap:wrap;gap:6px">
+          <div class="sms-alerts-actions">
             <button type="button" class="settings-item" id="sms-alerts-save-btn" style="flex:1 1 auto" onclick="saveSmsAlertsSettings(true)">Save</button>
             <button type="button" class="settings-item" id="sms-alerts-off-btn" style="flex:1 1 auto" onclick="saveSmsAlertsSettings(false)">Turn off</button>
           </div>
@@ -2456,7 +2497,7 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
           <div class="settings-sep" role="separator"></div>
           <div class="alerts-panel-head">Holding alert inbox</div>
           <div class="holding-events-list" id="holding-alert-events"></div>
-          <button type="button" class="settings-item" role="menuitem" onclick="markHoldingAlertEventsRead(true)">Mark all read</button>
+          <button type="button" class="settings-item" onclick="markHoldingAlertEventsRead(true)">Mark all read</button>
         </div>
       </div>
     </div>
@@ -2905,7 +2946,14 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
   // Disable right-click context menu
   document.addEventListener('contextmenu', function(e) { e.preventDefault(); });
   // Disable common keyboard shortcuts for view-source / devtools
+  function isEditableField(el) {
+    if (!el || !el.tagName) return false;
+    var t = el.tagName;
+    if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return true;
+    return !!el.isContentEditable;
+  }
   document.addEventListener('keydown', function(e) {
+    if (isEditableField(e.target)) return;
     // F12
     if (e.key === 'F12') { e.preventDefault(); return false; }
     // Ctrl+Shift+I (DevTools), Ctrl+Shift+J (Console), Ctrl+Shift+C (Inspect)
@@ -3293,9 +3341,16 @@ document.addEventListener('keydown', function(e) {
   if (!openDrop) return;
   closeHoldingsMoreMenus();
 });
+function isEditableField(el) {
+  if (!el || !el.tagName) return false;
+  var t = el.tagName;
+  if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') return true;
+  return !!el.isContentEditable;
+}
 document.addEventListener('keydown', function(e) {
   var menu = document.getElementById('settings-menu');
   if (!menu || menu.hidden) return;
+  if (isEditableField(e.target)) return;
   var items = settingsMenuItems();
   if (e.key === 'Escape') {
     closeSettingsMenu();
@@ -12787,8 +12842,31 @@ document.addEventListener('click', function(e) {
   if (!wrap || !panel || panel.hidden) return;
   if (!wrap.contains(e.target)) panel.hidden = true;
 });
+function wireAlertsPanelInteraction() {
+  var panel = document.getElementById('alerts-panel');
+  if (!panel || panel._owpAlertsWired) return;
+  panel._owpAlertsWired = true;
+  ['click', 'mousedown', 'keydown'].forEach(function(type) {
+    panel.addEventListener(type, function(e) { e.stopPropagation(); });
+  });
+  document.addEventListener('keydown', function(e) {
+    if (panel.hidden) return;
+    if (e.key === 'Escape' && !isEditableField(e.target)) {
+      panel.hidden = true;
+      var btn = document.getElementById('alert-btn');
+      if (btn) btn.focus();
+    }
+  });
+  var phoneEl = document.getElementById('sms-alerts-phone');
+  if (phoneEl) {
+    phoneEl.addEventListener('input', function() { phoneEl.dataset.draft = '1'; });
+    phoneEl.addEventListener('focus', function() { phoneEl.dataset.draft = '1'; });
+  }
+}
+wireAlertsPanelInteraction();
 
 document.addEventListener('DOMContentLoaded', function() {
+  wireAlertsPanelInteraction();
   loadBrokerageFeatureFlag();
   setInterval(function() {
     if (_brokerageEnabled && _authToken) loadHoldingAlerts(false);
@@ -13009,11 +13087,24 @@ function updateSmsAlertsStatusUi() {
     if (_smsAlertsPhoneLast4) label += ' (···' + _smsAlertsPhoneLast4 + ')';
     st.textContent = label;
   }
-  if (form) form.style.opacity = _authToken ? '1' : '0.55';
+  if (form) {
+    form.style.opacity = '1';
+    form.style.pointerEvents = 'auto';
+  }
+}
+function smsPhoneInputDrafting() {
+  var phoneEl = document.getElementById('sms-alerts-phone');
+  if (!phoneEl) return false;
+  if (document.activeElement === phoneEl) return true;
+  return phoneEl.dataset.draft === '1' && String(phoneEl.value || '').length > 0;
 }
 async function loadSmsAlertsSettings() {
   if (!_authToken) {
     _smsAlertsStatus = 'not_configured';
+    updateSmsAlertsStatusUi();
+    return;
+  }
+  if (smsPhoneInputDrafting()) {
     updateSmsAlertsStatusUi();
     return;
   }
@@ -13024,7 +13115,11 @@ async function loadSmsAlertsSettings() {
     _smsAlertsStatus = d.status || 'not_configured';
     _smsAlertsPhoneLast4 = d.phoneLast4 || null;
     var consentEl = document.getElementById('sms-alerts-consent');
-    if (consentEl && d.consentAt) consentEl.checked = true;
+    var phoneEl = document.getElementById('sms-alerts-phone');
+    if (consentEl && d.consentAt && document.activeElement !== consentEl) consentEl.checked = true;
+    if (phoneEl && !phoneEl.dataset.draft && d.phoneLast4 && !phoneEl.value) {
+      phoneEl.placeholder = '···' + d.phoneLast4 + ' saved on server';
+    }
     updateSmsAlertsStatusUi();
   } catch (e) {}
 }
@@ -13051,6 +13146,7 @@ async function saveSmsAlertsSettings(turnOn) {
     if (!r.ok) throw new Error(d.error || 'Could not save');
     _smsAlertsStatus = d.status || (turnOn ? 'on' : 'off');
     _smsAlertsPhoneLast4 = d.phoneLast4 || _smsAlertsPhoneLast4;
+    if (phoneEl) delete phoneEl.dataset.draft;
     updateSmsAlertsStatusUi();
     showAppToast(turnOn ? 'Text alerts on' : 'Text alerts off');
   } catch (e) {
