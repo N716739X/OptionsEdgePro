@@ -6967,48 +6967,76 @@ function toggleMrConfirm(ticker, dir) {
   try { localStorage.setItem('owp-mr-confirm', JSON.stringify(m)); } catch (e) {}
   try { renderColumns(); } catch (e) {}                         // refresh dashboard badges
   var rows = document.querySelectorAll('[data-mrc="' + ticker + '|' + dir + '"]');
-  for (var i = 0; i < rows.length; i++) { rows[i].outerHTML = mrConfirmRow(ticker, dir); } // refresh any open analyzer row in place
-}
-// A scorecard row that is a manual toggle, not a scored criterion.
-function mrConfirmRow(ticker, dir) {
-  var trig = dir === 'top' ? '≥ +2 (Deeply Overbought)' : '≤ −2 (Deeply Oversold)';
-  var tk = (ticker || '').toUpperCase();
-  var manualOn = mrConfirmGet(tk, dir);
-  // Live ETH Mean-BT signal pushed from TradingView (via the dashboard's /api/scores). 'bottom' wants a
-  // buy (≤−2), 'top' wants a sell (≥+2). Fresh = within 5 days (signals fire on 4H/12H crossings).
-  var em = (cardData[tk] || {}).ethMr;
-  var want = dir === 'top' ? 'sell' : 'buy';
-  var FRESH_MS = 5 * 24 * 60 * 60 * 1000;
-  if (em && em.signal && em.updatedAt) {
-    var ageMs = Date.now() - em.updatedAt;
-    var fresh = ageMs <= FRESH_MS;
-    var matches = em.signal === want && fresh;
-    var ageStr = _mrAgo(em.updatedAt);
-    var valStr = (em.value != null) ? ' (' + fmt(em.value, 1) + ')' : '';
-    if (matches) {
-      return critInfoRowBadge(
-        '<strong>Timing — ETH Mean-BT:</strong> ' + (want === 'buy' ? 'BUY' : 'SELL') + ' signal' + valStr + ' from TradingView <span style="color:var(--text-muted)">· ' + ageStr + ' · not scored</span>',
-        critBadgeHtml(true),
-        '📡 ' + (want === 'buy' ? 'BUY' : 'SELL'),
-        ' style="border-left:3px solid var(--green)" title="Live ETH Mean-BT signal received from your TradingView alert. This replaces the manual chart check."'
-      );
-    }
-    // A signal exists but it's the opposite side or stale — show it as context, still let the user confirm manually.
-    var oppLabel = em.signal === 'buy' ? 'BUY' : em.signal === 'sell' ? 'SELL' : 'NEUTRAL';
-    return critInfoRowBadge(
-      '<strong>Timing — your call:</strong> MR · 4H ' + trig + '. <span style="color:var(--text-muted)">Last ETH signal: ' + oppLabel + valStr + ' ' + ageStr + (fresh ? '' : ' · stale') + ' — ' + (manualOn ? '<span style="color:var(--green)">confirmed</span>' : 'tap to confirm (not scored)') + '</span>',
-      '<div class="' + (manualOn ? 'badge-pass' : 'badge-na') + '">' + (manualOn ? '✓' : '☐') + '</div>',
-      (manualOn ? '✓ SET' : 'tap'),
-      ' data-mrc="' + tk + '|' + dir + '" onclick="toggleMrConfirm(\'' + tk + '\',\'' + dir + '\')" style="cursor:pointer;border-left:3px solid ' + (manualOn ? 'var(--green)' : 'var(--yellow)') + '" title="Latest ETH Mean-BT from TradingView shown for context. Tap to confirm your ' + trig + ' manually."'
-    );
+  for (var i = 0; i < rows.length; i++) {
+    var cm = rows[i].getAttribute('data-collar-mode');
+    if (cm) rows[i].outerHTML = collarMrTimingRow(ticker, cm);
   }
-  // No signal received yet — original manual confirm.
+  var collarPanel = document.getElementById('panel-collar');
+  var ct = document.getElementById('collar-ticker');
+  if (collarPanel && collarPanel.classList.contains('active') && ct && ct.value.trim()) {
+    try { runCollar(ct.value.trim()); } catch (eRe) {}
+  }
+}
+// Collar MR timing — SYNC: collar-mr-timing.mjs
+function evaluateCollarMrTimingFront(opts) {
+  opts = opts || {};
+  var mr = opts.mr;
+  var mrStale = !!opts.mrStale;
+  var manual = !!opts.manualConfirmed;
+  var threshold = opts.threshold != null ? opts.threshold : 2;
+  var hasMr = mr != null && isFinite(Number(mr));
+  if (!hasMr) return { autoMet: false, allowManual: true, badgePass: manual, tone: manual ? 'pass' : 'wait' };
+  if (mrStale) return { autoMet: false, allowManual: true, badgePass: manual, tone: manual ? 'pass' : 'stale' };
+  var met = Number(mr) >= threshold;
+  return { autoMet: met, allowManual: false, badgePass: met, tone: met ? 'pass' : 'not_met' };
+}
+function collarMrTimingLineTextFront(opts) {
+  opts = opts || {};
+  var tk = String(opts.ticker || '').toUpperCase();
+  var trigger = '+2 or higher';
+  var shown = (opts.mr != null && isFinite(Number(opts.mr))) ? ((Number(opts.mr) > 0 ? '+' : '') + Number(opts.mr).toFixed(2)) : null;
+  if (shown == null) return tk + ' — no MR reading yet — needs ' + trigger + ' (4h, extended hours)';
+  var text = tk + ' MR ' + shown + ' — needs ' + trigger + ' (4h, extended hours)';
+  if (opts.ageStr) text += ' · ' + opts.ageStr;
+  if (opts.mrStale) text += ' · stale — check chart';
+  return text;
+}
+function collarTimingStateForTicker(ticker, mode) {
+  void mode;
+  var tk = (ticker || '').toUpperCase();
+  var mr = realMeanRev(tk);
+  var em = (cardData[tk] || {}).ethMr;
+  var mrRec = em || (mr != null && !isNaN(mr) ? { value: mr } : null);
+  var mrStale = mr != null && !isNaN(mr) && mrRec && isMrStaleFront(mrRec, Date.now());
+  return evaluateCollarMrTimingFront({ mr: isNaN(mr) ? null : mr, mrStale: mrStale, manualConfirmed: mrConfirmGet(tk, 'top') });
+}
+function collarMrTimingRow(ticker, mode) {
+  var tk = (ticker || '').toUpperCase();
+  var manualOn = mrConfirmGet(tk, 'top');
+  var mr = realMeanRev(tk);
+  var em = (cardData[tk] || {}).ethMr;
+  var mrRec = em || (mr != null && !isNaN(mr) ? { value: mr } : null);
+  var mrStale = mr != null && !isNaN(mr) && mrRec && isMrStaleFront(mrRec, Date.now());
+  var ageStr = (em && em.updatedAt) ? _mrAgo(em.updatedAt) : '';
+  var state = evaluateCollarMrTimingFront({ mr: isNaN(mr) ? null : mr, mrStale: mrStale, manualConfirmed: manualOn });
+  var line = collarMrTimingLineTextFront({ ticker: tk, mr: isNaN(mr) ? null : mr, mrStale: mrStale, ageStr: ageStr, mode: mode });
+  var manualNote = '';
+  if (state.allowManual) {
+    manualNote = manualOn
+      ? ' <span style="color:var(--green)">— confirmed on chart</span>'
+      : ' <span style="color:var(--text-muted)">— tap to confirm on your chart</span>';
+  }
+  var badge = state.badgePass ? critBadgeHtml(true)
+    : (state.allowManual ? '<div class="' + (manualOn ? 'badge-pass' : 'badge-na') + '">' + (manualOn ? '✓' : '☐') + '</div>' : critBadgeHtml(false));
+  var border = state.badgePass ? 'var(--green)' : 'var(--yellow)';
+  var attrs = ' data-mrc="' + tk + '|top" data-collar-mode="' + (mode || 'hedge') + '"';
+  if (state.allowManual) attrs += ' onclick="toggleMrConfirm(\'' + tk + '\',\'top\')" style="cursor:pointer;border-left:3px solid ' + border + '"';
+  else attrs += ' style="border-left:3px solid ' + border + '"';
   return critInfoRowBadge(
-    '<strong>Timing — your call:</strong> MR · 4H ' + trig + ' confirmed on my <strong>ETH</strong> chart ' +
-      (manualOn ? '<span style="color:var(--green)">— confirmed</span>' : '<span style="color:var(--text-muted)">— tap to confirm (not scored)</span>'),
-    '<div class="' + (manualOn ? 'badge-pass' : 'badge-na') + '">' + (manualOn ? '✓' : '☐') + '</div>',
-    (manualOn ? '✓ SET' : 'tap'),
-    ' data-mrc="' + tk + '|' + dir + '" onclick="toggleMrConfirm(\'' + tk + '\',\'' + dir + '\')" style="cursor:pointer;border-left:3px solid ' + (manualOn ? 'var(--green)' : 'var(--yellow)') + '" title="Tick this when your TradingView ETH chart shows MR ' + trig + '. Set up a TradingView alert webhook (Collars/MR guide) to have this fill in automatically."'
+    '<strong>Timing — your call:</strong> ' + line + manualNote,
+    badge,
+    state.badgePass ? '✓' : (state.allowManual ? (manualOn ? '✓' : 'tap') : '—'),
+    attrs
   );
 }
 function _mrAgo(ts) {
@@ -13858,6 +13886,18 @@ function scoreSummaryHtml(score, total, grade) {
     '<span class="score-num">' + fmtPts(score) + '/' + fmtPts(total) + '</span>' +
   '</div>';
 }
+function collarScoreSummaryHtml(score, total, structureTimingMet) {
+  var pct = total ? score / total : 0;
+  var cls, word;
+  if (pct >= 0.70 && structureTimingMet) { cls = 'strong'; word = '✅ Strong setup'; }
+  else if (pct >= 0.70 && !structureTimingMet) { cls = 'moderate'; word = '⚠️ Good structure — wait for MR +2'; }
+  else if (pct >= 0.40) { cls = 'moderate'; word = '⚠️ Moderate setup'; }
+  else { cls = 'weak'; word = '❌ Weak setup'; }
+  return '<div class="score-summary ' + cls + '">' +
+    '<span class="score-label">' + word + '</span>' +
+    '<span class="score-num">' + fmtPts(score) + '/' + fmtPts(total) + '</span>' +
+  '</div>';
+}
 
 // Row index in a sorted chain row list for the YOUR TRADE ticket strike (exact, then nearest).
 function chainRowIdxByStrike(rows, strike) {
@@ -14706,14 +14746,15 @@ async function runCollar(forceTicker) {
 
     html += '<div style="margin:4px 0 12px"><button onclick="collarPosAddFromLast()" title="Save these legs so the app flags roll / BTC windows" style="padding:8px 16px;background:transparent;border:1px solid var(--accent);border-radius:6px;color:var(--accent);font-size:12px;font-weight:800;cursor:pointer">＋ Track this collar</button></div>';
 
+    var collarTimingMet = collarTimingStateForTicker(ticker, mode).badgePass;
     html += '<div class="scorecard"><h3>Collars — Score <span style="color:var(--text-muted);font-weight:400;font-size:11px">(Laura\'s stated rules)</span></h3><div class="criteria-list">';
-    html += mrConfirmRow(ticker, 'top'); // +2 MR spike — your ETH call, not scored
+    html += collarMrTimingRow(ticker, mode);
     html += critRow(1, 'Short call above the 200 MA (Laura: "perfection")', c_call200, pd.sma200 != null ? fmtDollar(cap) + ' vs SMA ' + fmtDollar(pd.sma200) : 'N/A');
     if (mode === 'tax') html += critRow(2, 'Expiration past the 1-year (366-day) mark', c_dte, expiryDisplay(expiry) + ' · ' + dte + ' DTE');
     else html += critRow(2, 'Short-call DTE ≤ 45 (30-45 window)', c_dte, dte + ' days');
     html += critRow(3, 'No earnings before the short-call expiry', c_earn, earningsRisk === true ? ('Earnings ' + nextEarnings + (earningsEst ? ' ≈ est.' : '')) : earningsRisk === null ? '⚠ Verify — no date' : 'Clear');
     html += '<div class="criterion" style="border-left:3px solid var(--border2)"><span class="rank-pip" style="background:transparent">ℹ️</span><div class="badge-na">i</div><span class="crit-label"><strong>Covered:</strong> own 100 shares (or a deep-ITM LEAP) per collar — never naked. <span style="color:var(--text-muted)">Not scored — the app can\'t see your shares.</span></span><span class="crit-val">1:100</span></div>';
-    html += '</div>' + scoreSummaryHtml(score, total) + '</div>';
+    html += '</div>' + collarScoreSummaryHtml(score, total, collarTimingMet) + '</div>';
 
     // At-expiry scenarios
     html += '<div class="btc-note" style="margin-top:10px;line-height:1.55"><strong>At expiry:</strong> ' +
