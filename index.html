@@ -7068,7 +7068,12 @@ function renderYourTradeBoxHtml(trade) {
   if (trade.tiles) {
     for (var ti = 0; ti < trade.tiles.length; ti++) h += renderYourTradeTileFront(trade.tiles[ti]);
   }
-  h += '</div><div class="yt-foot">';
+  h += '</div>';
+  if (trade.leapsCompareVisible) {
+    h += '<p class="yt-leaps-compare" style="font-size:11px;color:var(--text-muted);margin:8px 0 0;padding:0 2px;line-height:1.4">' +
+      yourTradeEscHtml(trade.leapsCompareVisible) + '</p>';
+  }
+  h += '<div class="yt-foot">';
   h += '<details class="yt-why"><summary>Why? ▸</summary><div class="yt-why-body">' + whyBody + '</div></details>';
   if (trade.substitutionFootnote) h += '<span class="yt-fnote yt-muted">' + trade.substitutionFootnote + '</span>';
   h += '<span class="yt-exit">' + (trade.exitShort || trade.exit) + '</span>';
@@ -7586,7 +7591,13 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
 
   var badgeCls, badgeTxt, badgeStale = false, badgeScore = true, badgeMr = true;
   var scoreLbl = fmtPts(score) + '/' + fmtPts(totalCriteria);
-  if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale && d.phase3Failed) {
+  var cardStillLoading = !!d.loading || d.phase == null || d.phase < 2;
+  if (!cardStillLoading && d.error) {
+    badgeCls = 'badge-notready';
+    badgeTxt = (String(d.error).length <= 32) ? String(d.error) : 'No data';
+    badgeScore = false;
+    badgeMr = false;
+  } else if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale && d.phase3Failed) {
     badgeCls = 'badge-notready'; badgeTxt = 'No chain data'; badgeScore = false; badgeMr = false;
   } else if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale) {
     badgeCls = 'badge-watch'; badgeTxt = 'Scoring…'; badgeScore = false; badgeMr = false;
@@ -7677,7 +7688,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
 
   // Footer score / label — status, MR, score, and stale are separate pills
   var scoreHtml;
-  if (d.phase < 2) {
+  if (cardStillLoading) {
     scoreHtml = '<span class="score-text">Loading <span class="loading-dot"></span></span>';
   } else {
     var structTip = badgeTxt === 'Ideal' ? GLOSSARY.IDEAL : '';
@@ -7705,7 +7716,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
     var gradeCombo = badgeScore ? ((grade || '—') + ' · ' + scoreLbl) : (grade || '—');
   var expiryCtrl = expiryCardControl(ticker, d, strategy);
   var compactPills;
-  if (d.phase < 2) {
+  if (cardStillLoading) {
     compactPills = '<span class="score-text">Loading <span class="loading-dot"></span></span>';
   } else {
     var structTipC = badgeTxt === 'Ideal' ? GLOSSARY.IDEAL : '';
@@ -13968,10 +13979,12 @@ async function runMslPhase3(ticker) {
     var leapsPick = await pickLeapsExpiryChains(ticker, pd.price, expirations, { strategy: 'msl', meanRev: fourHourMR, week52H: d.week52H });
     if (leapsPick && leapsPick.error) {
       console.warn('[MSLp3]', ticker, leapsPick.error);
+      markMslPhase3Failed(ticker, leapsPick.error);
       return;
     }
     if (!leapsPick || !leapsPick.callChain || !leapsPick.putChain) {
       console.warn('[MSLp3]', ticker, 'no LEAPS expiry >365 among', (expirations || []).length, 'expiries');
+      markMslPhase3Failed(ticker, 'No LEAPS chain data');
       return;
     }
     var bestExpiry = leapsPick.expiry;
@@ -13987,7 +14000,11 @@ async function runMslPhase3(ticker) {
     // Bull put spread — ATM-anchored (Course 301) via the shared mslPickPutSpread engine.
     var _sp = mslPickPutSpread(putChain, pd.price);
     var soldPutIdx = _sp.soldPutIdx, boughtPutIdx = _sp.boughtPutIdx;
-    if (soldPutIdx < 0 || boughtPutIdx < 0) { console.warn('[MSLp3]', ticker, 'no OTM put spread found'); return; }
+    if (soldPutIdx < 0 || boughtPutIdx < 0) {
+      console.warn('[MSLp3]', ticker, 'no OTM put spread found');
+      markMslPhase3Failed(ticker, 'No LEAPS chain data');
+      return;
+    }
     var soldPutStrike = putChain.strike[soldPutIdx];
     var soldPutMid = putChain.mid ? putChain.mid[soldPutIdx] : null;
     var boughtPutStrike = putChain.strike[boughtPutIdx];
@@ -14031,7 +14048,11 @@ async function runMslPhase3(ticker) {
         if (d2 < dBest2) { dBest2 = d2; bestCallIdx = cif; }
       }
     }
-    if (bestCallIdx < 0) { console.warn('[MSLp3]', ticker, 'no deep-ITM call with +extrinsic; price=', pd.price); return; }
+    if (bestCallIdx < 0) {
+      console.warn('[MSLp3]', ticker, 'no deep-ITM call with +extrinsic; price=', pd.price);
+      markMslPhase3Failed(ticker, 'No LEAPS chain data');
+      return;
+    }
     var callStrike = callChain.strike[bestCallIdx];
     var callMid = callChain.mid[bestCallIdx];
     var callIntrinsic = pd.price - callStrike;
@@ -14094,7 +14115,46 @@ async function runMslPhase3(ticker) {
     console.log('[MSLp3]', ticker, 'DONE weighted=', d.mslWeighted, 't1Pass=', d.mslT1Pass);
     renderColumns();
     scheduleMiniRankingsRefresh();
-  } catch(e) { console.warn('[MSLp3]', ticker, 'threw:', e && e.message); }
+  } catch(e) {
+    console.warn('[MSLp3]', ticker, 'threw:', e && e.message);
+    markMslPhase3Failed(ticker, (e && e.message) ? String(e.message).slice(0, 80) : 'MSL scoring failed');
+  }
+}
+
+function markMslPhase3Failed(ticker, message) {
+  var d = cardData[ticker];
+  if (!d) return;
+  d.loading = false;
+  if (d.phase == null || d.phase < 2) d.phase = 2;
+  d.phase3Failed = true;
+  if (message) d.error = String(message).slice(0, 80);
+  renderColumns();
+  scheduleMiniRankingsRefresh();
+}
+
+function markWatchlistCardUnresolved(ticker, message) {
+  var tk = String(ticker || '').toUpperCase();
+  if (!tk) return;
+  cardData[tk] = {
+    ticker: tk,
+    loading: false,
+    phase: 2,
+    error: message ? String(message).slice(0, 80) : 'No score data',
+    phase3Failed: true
+  };
+}
+
+function finalizeWatchlistAfterScores(scoresList) {
+  var seen = {};
+  (scoresList || []).forEach(function(s) {
+    if (s && s.ticker) seen[String(s.ticker).toUpperCase()] = true;
+  });
+  tickers.forEach(function(t) {
+    var tk = String(t).toUpperCase();
+    var d = cardData[tk] || cardData[t];
+    if (!d || !d.loading) return;
+    if (!seen[tk]) markWatchlistCardUnresolved(tk, 'Score not returned — tap Refresh');
+  });
 }
 
 var _phase3Triggered = false;
@@ -14317,6 +14377,8 @@ function autoSeedIvRank() {
   pump();
 }
 
+var SCORES_FETCH_TIMEOUT_MS = 120000;
+
 function refreshDashboard(forceRefresh) {
   if (forceRefresh) clearMDCache(); // manual refresh clears cache
   cardData = {};
@@ -14325,38 +14387,56 @@ function refreshDashboard(forceRefresh) {
   // Single server-side scoring request — all logic runs on the Worker
   var headers = { 'Content-Type': 'application/json' };
   if (_authToken) headers['Authorization'] = 'Bearer ' + _authToken;
+  var abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  var abortTimer = abortCtrl ? setTimeout(function() { try { abortCtrl.abort(); } catch (e) {} }, SCORES_FETCH_TIMEOUT_MS) : null;
+  function finishScoresFailure(message) {
+    tickers.forEach(function(t) { markWatchlistCardUnresolved(t, message); });
+    renderColumns();
+    scheduleMiniRankingsRefresh();
+  }
   fetch(CF_PROXY + 'api/scores', {
     method: 'POST',
     headers: headers,
-    body: JSON.stringify({ tickers: tickers })
+    body: JSON.stringify({ tickers: tickers }),
+    signal: abortCtrl ? abortCtrl.signal : undefined
   })
   .then(function(r) {
     if (checkSessionKicked(r)) throw new Error('session-kicked');
     return r.json();
   })
   .then(function(data) {
-    if (data.error) { console.error('Scores API:', data.error); return; }
+    if (data.error) {
+      console.error('Scores API:', data.error);
+      finishScoresFailure(String(data.error).slice(0, 80));
+      return;
+    }
     // Update tier from server response
     if (data.tier) { _userTier = data.tier; applyTierUI(); }
     (data.scores || []).forEach(function(s) {
       try {
         if (s.error) {
           console.warn(s.ticker + ':', s.error);
-          cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 0, error: String(s.error).substring(0, 80) };
+          cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, error: String(s.error).substring(0, 80), phase3Failed: true };
           return;
         }
         applyServerScores(s);
       } catch (applyErr) {
         console.error('applyServerScores failed for', s.ticker, applyErr);
-        cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, error: 'Could not render score card' };
+        cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, error: 'Could not render score card', phase3Failed: true };
       }
     });
+    finalizeWatchlistAfterScores(data.scores || []);
     renderColumns();
     // Trigger phase 3 for top LEAPS/Synth tickers
     triggerPhase3();
     scheduleMiniRankingsRefresh();
   })
-  .catch(function(err) { console.error('Scores fetch failed:', err); });
+  .catch(function(err) {
+    console.error('Scores fetch failed:', err);
+    var msg = (err && err.name === 'AbortError') ? 'Scores timed out — tap Refresh' : ((err && err.message) ? String(err.message) : 'Scores unavailable');
+    finishScoresFailure(msg);
+  })
+  .then(function() { if (abortTimer) clearTimeout(abortTimer); });
 }
 
 // Initial load — deferred until auth completes
@@ -16938,7 +17018,10 @@ async function runMsl(forceTicker, overrideExpiry) {
       { label: 'How it\'s built', text: 'Three-leg combo at the ticket strikes; put spread credit offsets part of the call cost.' },
       { label: '3× rule', text: target3x != null ? ('Profit target = strike + 3× net debit → ' + fmtDollar(target3x) + (move3xPct != null ? ' (+' + fmt(move3xPct, 0) + '% from here)' : '') + '.') : 'Laura’s 3× test uses strike + 3× net debit.' }
     ];
-    if (leapsCompareNote) mslTradeObj.whyExtra.unshift({ label: 'LEAPS pick', text: leapsCompareNote });
+    if (leapsCompareNote) {
+      mslTradeObj.leapsCompareVisible = leapsCompareNote;
+      mslTradeObj.whyExtra.unshift({ label: 'LEAPS pick', text: leapsCompareNote });
+    }
     if (leapsCompareWhy && leapsCompareWhy.length) {
       for (var mlwi = 0; mlwi < leapsCompareWhy.length; mlwi++) {
         mslTradeObj.whyExtra.push(leapsCompareWhy[mlwi]);
@@ -17754,12 +17837,13 @@ function resolveMiniActiveTicker(strategy, activeTicker) {
 
 function miniRankingReady(t) {
   var d = cardData[t];
-  return d && !d.loading && d.phase >= 1;
+  return d && !d.loading && d.phase != null && d.phase >= 2;
 }
 
 function miniRankingPending(t) {
   var d = cardData[t];
-  return !d || !!d.loading || (d.phase != null && d.phase < 1);
+  if (!d || d.loading) return true;
+  return d.phase == null || d.phase < 2;
 }
 
 function miniRankingAutoEligible(t, strategy) {
