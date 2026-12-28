@@ -4390,6 +4390,23 @@ async function handleMrUserSignals(req, env) {
   // Same merge the dashboard uses: a manual or personal webhook row wins, and the
   // global mr_signals feed fills any ticker this user has not overridden.
   const map = await loadMrMap(env, auth.user.id);
+  const url = new URL(req.url);
+  const oneTicker = url.searchParams.get('ticker');
+  if (oneTicker) {
+    const tk = _normTicker(oneTicker);
+    const r = map[tk];
+    if (!r) return json({ signal: null });
+    return json({
+      signal: {
+        ticker: tk,
+        signal: r.signal,
+        mr_value: r.value,
+        interval: r.interval,
+        source: r.source || 'webhook',
+        updated_at: r.updatedAt,
+      },
+    });
+  }
   const signals = Object.keys(map).sort().map((ticker) => {
     const r = map[ticker];
     return {
