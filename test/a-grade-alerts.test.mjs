@@ -95,6 +95,8 @@ test('HTML wires A-grade alerts module keys and toggle', () => {
   assert.match(html, /function checkGradeAlerts\(/);
   assert.match(html, /function checkHoldingAGradeAlerts\(/);
   assert.match(html, /id="a-grade-alerts-hint"/);
+  assert.match(html, /function agaMaybeSendSms\(/);
+  assert.match(html, /id="sms-alerts-status"/);
 });
 
 test('html md5 fingerprint', () => {
