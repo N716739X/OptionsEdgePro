@@ -7112,17 +7112,32 @@ function analyzerMrCtx(ticker, pd, strategy, opts) {
   else if (strategy === 'put' && opts.acq) pass = mr <= -1;
   else pass = mr <= -2;
   var pendingNote = stale ? ((mrRec && mrRec.pendingNote) || formatMrPendingCtFront(now)) : '';
-  var valStr = mr == null ? 'No reading' : fmt(mr, 2);
-  if (stale) {
+  var valStr;
+  if (mr == null) {
+    valStr = 'No reading';
+  } else if (stale) {
+    valStr = fmt(mr, 2);
     var candle = formatMrCandleTimeFront(mrRec);
     valStr += ' · from prior session';
     if (candle) valStr += ' (' + candle + ')';
     valStr += ' — ' + pendingNote.replace(/^MR pending — /, '');
   } else {
-    var candleFresh = formatMrCandleTimeFront(mrRec);
-    if (candleFresh) valStr += ' · ' + candleFresh;
+    valStr = formatAnalyzerMrValStr(mr, mrRec);
   }
   return { pass: pass, stale: stale, pendingNote: pendingNote, valStr: valStr, mr: mr, mrRec: mrRec, mrCaps: stale ? ['B'] : [] };
+}
+function formatAnalyzerMrValStr(mr, mrRec) {
+  var v = Number(mr);
+  if (mr == null || !isFinite(v)) return 'No reading';
+  var signed = (v > 0 ? '+' : '') + v.toFixed(2);
+  var iv = (mrRec && mrRec.interval) ? String(mrRec.interval).trim().toLowerCase() : '4h';
+  if (iv === '240' || iv === '240m') iv = '4h';
+  else if (iv === '60' || iv === '60m') iv = '1h';
+  var ts = mrRec && (mrRec.updatedAt != null ? mrRec.updatedAt : mrRec.updated_at);
+  var age = ts != null ? _mrAgo(ts) : '';
+  if (iv && age) return signed + ' (' + iv + ', ' + age + ')';
+  if (iv) return signed + ' (' + iv + ')';
+  return signed;
 }
 function mrStaleScorecardNoteHtml(ctx) {
   if (!ctx || !ctx.stale || !ctx.pendingNote) return '';
@@ -12066,12 +12081,31 @@ async function ensureAnalyzerMrForTicker(ticker) {
   if (!tk) return null;
   if (!cardData[tk]) cardData[tk] = { ticker: tk, loading: false, phase: 0 };
   await ensureUserMrSignals();
+  if (!_holdingsMrByTicker[tk] && _authToken) {
+    try {
+      var solo = await fetch(CF_PROXY + 'api/mr/user?ticker=' + encodeURIComponent(tk), {
+        headers: { Authorization: 'Bearer ' + _authToken },
+        cache: 'no-store',
+      });
+      var soloBody = await solo.json();
+      if (solo.ok && soloBody && soloBody.signal && soloBody.signal.ticker) {
+        _holdingsMrByTicker[hmMrNormTicker(soloBody.signal.ticker)] = soloBody.signal;
+      }
+    } catch (e) { /* best-effort */ }
+  }
   var patch = buildAnalyzerMrCardPatch(tk, {
     ethMr: (cardData[tk] || {}).ethMr,
     apiSignal: _holdingsMrByTicker[tk] || null,
   });
   applyAnalyzerMrPatchToCard(tk, patch);
   return patch;
+}
+async function prepareAnalyzerMr(ticker, pd) {
+  await ensureAnalyzerMrForTicker(ticker);
+  if (pd) {
+    pd.meanRev = realMeanRev(ticker);
+    pd.__mrTicker = ticker;
+  }
 }
 
 function refreshCompareIfActiveAfterMrChange() {
@@ -14583,6 +14617,7 @@ async function runPut(forceTicker, overrideExpiry) {
   try {
     setStatus('put-status', spinner() + 'Price & indicators…', 'loading');
     var pd = await fetchPriceData(ticker, '4h'); // CSP income trade uses the 4H IADSS chart (Laura OG rule)
+    await prepareAnalyzerMr(ticker, pd);
 
     setStatus('put-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
@@ -14827,6 +14862,7 @@ async function runCC(forceTicker, overrideExpiry) {
   try {
     setStatus('cc-status', spinner() + 'Price & indicators…', 'loading');
     var pd = await fetchPriceData(ticker, '4h'); // CC income trade uses the 4H IADSS chart (Laura OG rule)
+    await prepareAnalyzerMr(ticker, pd);
 
     setStatus('cc-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
@@ -15132,6 +15168,7 @@ async function runCollar(forceTicker) {
   try {
     setStatus('collar-status', spinner() + 'Price & indicators…', 'loading');
     var pd = await fetchPriceData(ticker, '4h'); // collar sold on the 4H IADSS chart (Laura OG)
+    await prepareAnalyzerMr(ticker, pd);
 
     setStatus('collar-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
@@ -15566,9 +15603,7 @@ async function runSynth(forceTicker, overrideExpiry) {
   try {
     setStatus('synth-status', spinner() + 'Price & indicators…', 'loading');
     var pd = await fetchPriceData(ticker);
-
-    pd.meanRev = realMeanRev(ticker);
-    pd.__mrTicker = ticker;
+    await prepareAnalyzerMr(ticker, pd);
 
     setStatus('synth-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
@@ -16563,9 +16598,7 @@ async function runMsl(forceTicker, overrideExpiry) {
   try {
     setStatus('msl-status', spinner() + 'Price & indicators…', 'loading');
     var pd = await fetchPriceData(ticker);
-
-    pd.meanRev = realMeanRev(ticker);
-    pd.__mrTicker = ticker;
+    await prepareAnalyzerMr(ticker, pd);
 
     setStatus('msl-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
@@ -19989,12 +20022,9 @@ async function runCompare(forceTicker) {
   try {
     setStatus('compare-status', spinner() + 'Price & MR…', 'loading');
     var pdP = fetchPriceData(ticker, '4h');
-    var mrP = ensureAnalyzerMrForTicker(ticker);
     var pd = await pdP;
-    await mrP;
+    await prepareAnalyzerMr(ticker, pd);
     if (runGen !== _compareRunGen) return;
-    pd.meanRev = realMeanRev(ticker);
-    pd.__mrTicker = ticker;
     setStatus('compare-status', spinner() + 'Expirations…', 'loading');
     var expirations = await fetchExpirations(ticker);
     loadCmpExpirations();
