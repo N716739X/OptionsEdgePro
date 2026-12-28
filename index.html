@@ -2435,7 +2435,8 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
       <button class="hbtn" id="alert-btn" onclick="toggleAlertsPanel(event)" title="A-grade and holding alerts">🔕 ALERTS</button>
       <div class="settings-drop" id="alerts-panel" role="menu" hidden>
         <div class="alerts-panel-head">A-grade setups</div>
-        <button type="button" class="settings-item" role="menuitem" id="alerts-toggle-grade-btn" onclick="toggleAlerts()">Enable desktop notifications</button>
+        <button type="button" class="settings-item" role="menuitem" id="alerts-toggle-grade-btn" onclick="toggleAGradeAlerts()">A-grade alerts: Off</button>
+        <p id="a-grade-alerts-hint" class="settings-hint" style="margin:0 12px 8px;font-size:11px;color:var(--text-muted);line-height:1.35"></p>
         <div id="holding-alerts-section" hidden>
           <div class="settings-sep" role="separator"></div>
           <div class="alerts-panel-head">Holding alert inbox</div>
@@ -6891,6 +6892,34 @@ function gradeSnapshot(d, strategy) {
     mrPass: mrPass, hasMr: mr != null, structureStrong: structureStrong,
     mrStale: mrStale, mrPendingNote: mrStale && mrRec ? (mrRec.pendingNote || formatMrPendingCtFront(Date.now())) : null,
     entryBlocked: entryBlocked
+  };
+  snapCore.action = mrActionLabelFront(snapCore);
+  return snapCore;
+}
+// CSP Accumulation letter grade (dashboard alert path) — mirrors runPut accumulation scoring.
+function gradeSnapshotPutAccumulation(d) {
+  var empty = { score: 0, total: 0, grade: '', structScore: 0, structTotal: 0, mrPass: null, hasMr: false, structureStrong: false, mrStale: false, entryBlocked: false, action: '' };
+  if (!d || d.phase < 2) return empty;
+  var mr = liveMrValue(d, 'put');
+  var mrRec = d.ethMr || (mr != null ? { value: mr } : null);
+  var mrStale = mr != null && mrRec && isMrStaleFront(mrRec, Date.now());
+  var mrPass = null;
+  if (mr == null) mrPass = null;
+  else if (mrStale) mrPass = false;
+  else mrPass = mr <= -1;
+  var caps = mrStale ? ['B'] : [];
+  var be = (d.put_c8 === true || d.put_c8 === false) ? d.put_c8 : cspBePass(d.bestStrike, d.bestPremium, d.sma200, d.support);
+  var c4 = cspPutEarningsPass(d.earningsRisk, true);
+  var c7 = accumulationDtePass(d.dte);
+  var g = letterFromParts([
+    flagPoint(mrPass, OG, true), flagPoint(be, OG), flagPoint(c4, OG), flagPoint(c7, OG)
+  ], mrPass, caps);
+  var structPct = g.structTotal > 0 ? g.structScore / g.structTotal : 0;
+  var snapCore = {
+    score: g.score, total: g.total, grade: g.grade,
+    structScore: g.structScore, structTotal: g.structTotal, structPct: structPct,
+    mrPass: mrPass, hasMr: mr != null, structureStrong: structPct >= 0.70,
+    mrStale: mrStale, entryBlocked: false, mr: mr
   };
   snapCore.action = mrActionLabelFront(snapCore);
   return snapCore;
@@ -12302,7 +12331,7 @@ function renderHoldingsGroupCard(g, health) {
     manageOnclick: payloadId ? 'manageHoldingGroup(\'' + payloadId + '\')' : null,
     menuEntries: menuEntries,
   });
-  var html = '<div class="holdings-group-card" data-health-level="' + h.level + '">' +
+  var html = '<div class="holdings-group-card" id="holdings-grp-' + holdingEsc(alertKey) + '" data-health-level="' + h.level + '">' +
     '<div class="holdings-group-head">' +
       '<span class="holdings-strategy-badge">' + badge + '</span>' +
       (g.manual ? '<span class="holdings-manual-badge">Manual</span>' : '') +
@@ -12436,12 +12465,13 @@ function renderHoldingsTable() {
   scheduleHoldingsMrRefresh();
   scheduleHoldingsSpotRefresh();
   scheduleProactiveRollEvaluate();
+  checkHoldingAGradeAlerts();
 }
 
 var _holdingAlertModalPlan = null;
 var _holdingsToastTimer = null;
 
-function showHoldingsToast(message) {
+function showAppToast(message) {
   var el = document.getElementById('holdings-toast');
   if (!el) return;
   el.textContent = message;
@@ -12449,6 +12479,7 @@ function showHoldingsToast(message) {
   clearTimeout(_holdingsToastTimer);
   _holdingsToastTimer = setTimeout(function() { el.classList.remove('show'); }, 3200);
 }
+function showHoldingsToast(message) { showAppToast(message); }
 
 function findHoldingGroupForPosition(positionId, symbol) {
   if (!_brokerageHoldings.length) return null;
@@ -12624,7 +12655,7 @@ async function loadHoldingAlerts(alsoRenderList) {
   var newEvents = events.filter(function(ev) { return !_lastHoldingEventIds[ev.id]; });
     events.forEach(function(ev) { _lastHoldingEventIds[ev.id] = true; });
     _holdingAlertEvents = events;
-    if (newEvents.length && _alertsOn && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    if (newEvents.length && _aGradeAlertsOn && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       try {
         new Notification('Holding alert', { body: newEvents[0].message, tag: 'oep-holding-alert' });
       } catch (e) {}
@@ -12719,66 +12750,235 @@ document.addEventListener('DOMContentLoaded', function() {
   }, 5 * 60 * 1000);
 });
 
-// ── A-grade alert: banner (always shown when an A exists) + opt-in browser notification on the
-//    transition into A (de-duped so it doesn't re-fire every refresh while it stays A). ──
-var _alertsOn = false;
-var _alertedA = {};
+// ── A-grade alerts (Web Notifications + in-app toast). SYNC: a-grade-alerts.mjs ──
+var A_GRADE_DEDUPE_STORAGE = 'oep-a-grade-alerted-v1';
+var A_GRADE_PREFS_KEY = 'owp-a-grade-alerts';
+var HOLDINGS_A_SCORE_MIN = 85;
+var _aGradeAlertsOn = false;
+var _aGradeSessionPrev = {};
+var _aGradePayloadByKey = {};
+function agaLocalDayKey() {
+  var d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function agaReadDayDedupe() {
+  var day = agaLocalDayKey();
+  try {
+    var raw = localStorage.getItem(A_GRADE_DEDUPE_STORAGE);
+    if (!raw) return { day: day, keys: {} };
+    var o = JSON.parse(raw);
+    if (!o || o.day !== day) return { day: day, keys: {} };
+    return { day: day, keys: o.keys && typeof o.keys === 'object' ? o.keys : {} };
+  } catch (e) { return { day: day, keys: {} }; }
+}
+function agaPersistDayDedupe(store) {
+  try { localStorage.setItem(A_GRADE_DEDUPE_STORAGE, JSON.stringify({ day: store.day, keys: store.keys || {} })); } catch (e) {}
+}
+function agaShouldFire(prevGrade, grade, alertKey, dayKeys) {
+  if (grade !== 'A') return false;
+  if (prevGrade === 'A') return false;
+  if (dayKeys && dayKeys[alertKey]) return false;
+  return true;
+}
+function agaHoldingsScoreToGrade(score) {
+  if (score == null || !isFinite(Number(score))) return '';
+  var n = Number(score);
+  if (n >= HOLDINGS_A_SCORE_MIN) return 'A';
+  if (n >= 70) return 'B';
+  if (n >= 55) return 'C';
+  if (n >= 40) return 'D';
+  return n >= 0 ? 'F' : '';
+}
+function agaStrategyTitle(strategyKey, holdingBadge) {
+  if (strategyKey.indexOf('holding|') === 0) return (holdingBadge || 'Holdings') + ' Holdings';
+  if (strategyKey === 'put|income') return 'CSP Income';
+  if (strategyKey === 'put|accumulation') return 'CSP Accumulation';
+  if (strategyKey === 'cc') return 'CC';
+  if (strategyKey === 'synth') return 'SL';
+  if (strategyKey === 'msl') return 'MSL';
+  return strategyKey;
+}
+function agaFormatMr(mr) {
+  if (mr == null || !isFinite(Number(mr))) return null;
+  var n = Math.round(Number(mr) * 10) / 10;
+  var s = String(n);
+  return n > 0 ? '+' + s : s;
+}
+function agaFormatBody(scorePct, mr, action) {
+  var parts = [];
+  if (scorePct != null && isFinite(Number(scorePct))) parts.push('Score ' + Math.round(Number(scorePct)));
+  var mrStr = agaFormatMr(mr);
+  if (mrStr != null) parts.push('MR ' + mrStr);
+  if (action) parts.push(String(action));
+  return parts.join(' · ');
+}
+function agaScorePctFromSnap(snap) {
+  if (!snap || !snap.total) return null;
+  return (snap.score / snap.total) * 100;
+}
+function agaLoadPref() {
+  try {
+    var v = localStorage.getItem(A_GRADE_PREFS_KEY);
+    if (v === null) v = localStorage.getItem('owp-alerts');
+    if (v === null) return (typeof Notification !== 'undefined') && Notification.permission === 'granted';
+    return v === '1';
+  } catch (e) { return false; }
+}
+function agaUpdateHint() {
+  var el = document.getElementById('a-grade-alerts-hint');
+  if (!el) return;
+  if (typeof Notification === 'undefined') {
+    el.textContent = 'Desktop alerts need a browser that supports notifications. Toasts still appear in the app.';
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    el.textContent = 'Notifications are blocked in browser settings. Toasts still appear in the app.';
+    return;
+  }
+  el.textContent = _aGradeAlertsOn ? 'You’ll get a desktop alert and toast when a setup newly hits A.' : 'A-grade toasts are off.';
+}
+function agaNavigate(payload) {
+  if (!payload) return;
+  if (payload.holdingKey) {
+    activateHoldingsTab();
+    setTimeout(function() {
+      var id = 'holdings-grp-' + payload.holdingKey;
+      var card = document.getElementById(id);
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 400);
+    return;
+  }
+  var sk = payload.strategyKey || '';
+  if (sk === 'put|accumulation') setCspIntent('accumulation');
+  else if (sk === 'put|income') setCspIntent('income');
+  var strat = sk.split('|')[0];
+  if (strat === 'put' || strat === 'cc' || strat === 'synth' || strat === 'msl') navigateToAnalyzer(payload.ticker, strat);
+}
+function agaFireNotification(payload) {
+  if (!payload || !_aGradeAlertsOn) return;
+  var title = String(payload.ticker || '').toUpperCase() + ' hit an A on ' + agaStrategyTitle(payload.strategyKey, payload.holdingBadge);
+  var body = agaFormatBody(payload.scorePct, payload.mr, payload.action);
+  showAppToast(title + ' — ' + body);
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  try {
+    var n = new Notification(title, { body: body, tag: 'oep-a-' + payload.alertKey });
+    n.onclick = function() {
+      try { window.focus(); n.close(); } catch (e) {}
+      agaNavigate(payload);
+    };
+  } catch (e) {}
+}
+function agaProcessGradeMap(gradesByKey) {
+  var dedupe = agaReadDayDedupe();
+  var fires = [];
+  var nextPrev = Object.assign({}, _aGradeSessionPrev);
+  Object.keys(gradesByKey || {}).forEach(function(key) {
+    var grade = gradesByKey[key];
+    if (agaShouldFire(nextPrev[key], grade, key, dedupe.keys)) fires.push(key);
+    nextPrev[key] = grade;
+  });
+  _aGradeSessionPrev = nextPrev;
+  if (!fires.length) return;
+  fires.forEach(function(key) {
+    dedupe.keys[key] = true;
+    agaFireNotification(_aGradePayloadByKey[key]);
+  });
+  agaPersistDayDedupe(dedupe);
+}
 function checkGradeAlerts() {
-  var strats = [
-    { key: 'put',   score: 'putScore',   label: 'Cash-Secured Puts' },
-    { key: 'cc',    score: 'ccScore',    label: 'Covered Calls' },
-    { key: 'synth', score: 'synthScore', label: 'Synthetic Long (SL)' },
-    { key: 'msl',   score: 'mslScore',   label: 'Modified Synthetic Long (MSL)' }
-  ];
-  var current = [];
+  _aGradePayloadByKey = {};
+  var grades = {};
   tickers.forEach(function(t) {
     var d = cardData[t];
     if (!d || d.loading || d.phase < 2) return;
-    strats.forEach(function(s) {
-      // Same letter the card shows, including the MR gate. An A requires a passing reading.
-      var g = gradeSnapshot(d, s.key).grade;
-      if (g === 'A') current.push({ t: t, label: s.label, key: t + '|' + s.key });
+    var dashStrats = ['cc', 'synth', 'msl'];
+    dashStrats.forEach(function(sk) {
+      var snap = gradeSnapshot(d, sk);
+      var key = t + '|' + sk;
+      grades[key] = snap.grade || '';
+      var mr = liveMrValue(d, sk);
+      _aGradePayloadByKey[key] = {
+        alertKey: key, ticker: t, strategyKey: sk, scorePct: agaScorePctFromSnap(snap), mr: mr, action: snap.action || ''
+      };
     });
+    var putIncome = gradeSnapshot(d, 'put');
+    var kIncome = t + '|put|income';
+    grades[kIncome] = putIncome.grade || '';
+    _aGradePayloadByKey[kIncome] = {
+      alertKey: kIncome, ticker: t, strategyKey: 'put|income',
+      scorePct: agaScorePctFromSnap(putIncome), mr: liveMrValue(d, 'put'), action: putIncome.action || ''
+    };
+    var putAcq = gradeSnapshotPutAccumulation(d);
+    var kAcq = t + '|put|accumulation';
+    grades[kAcq] = putAcq.grade || '';
+    _aGradePayloadByKey[kAcq] = {
+      alertKey: kAcq, ticker: t, strategyKey: 'put|accumulation',
+      scorePct: agaScorePctFromSnap(putAcq), mr: putAcq.mr, action: putAcq.action || ''
+    };
   });
-  // (On-screen top-structure banner removed.) The opt-in ALERTS bell still fires a browser
-  // notification when a setup newly crosses into an A grade — see below.
-  // Fire a browser notification only for setups that just crossed INTO A this cycle.
-  var newOnes = current.filter(function(c) { return !_alertedA[c.key]; });
-  var next = {}; current.forEach(function(c) { next[c.key] = true; });
-  _alertedA = next;
-  if (newOnes.length && _alertsOn && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-    try {
-      new Notification('🎯 ' + newOnes.length + ' A-grade setup' + (newOnes.length > 1 ? 's' : '') + ' — MR confirmed', {
-        body: newOnes.map(function(c) { return c.t + ' · ' + c.label; }).join('\n'),
-        tag: 'oep-a-grade'
-      });
-    } catch (e) {}
-  }
+  agaProcessGradeMap(grades);
+}
+function checkHoldingAGradeAlerts() {
+  if (!_brokerageEnabled || !_brokerageHoldings.length) return;
+  var grouped = applyHoldingGroupOverridesFront(_brokerageHoldings, _holdingGroupOverrides);
+  var grades = {};
+  grouped.groups.forEach(function(g) {
+    var h = hhScoreHealth(g, holdingHealthCtxForGroup(g));
+    if (h.ungraded) return;
+    var alertKey = haGroupKey(g);
+    var key = 'holding|' + alertKey;
+    grades[key] = agaHoldingsScoreToGrade(h.score);
+    var ctx = holdingHealthCtxForGroup(g);
+    var action = h.level === 'good' ? 'HEALTHY' : (h.lauraLine ? String(h.lauraLine).slice(0, 40) : '');
+    _aGradePayloadByKey[key] = {
+      alertKey: key, ticker: g.symbol, strategyKey: key, holdingKey: alertKey,
+      holdingBadge: g.strategy === 'Collar' ? 'Collar' : g.strategy,
+      scorePct: h.score, mr: ctx.mr, action: action
+    };
+  });
+  agaProcessGradeMap(grades);
 }
 function updateAlertBtn() {
   var b = document.getElementById('alert-btn');
   if (!b) return;
   var unread = (_holdingAlertEvents || []).some(function(ev) { return !ev.read_at; });
-  b.classList.toggle('on', !!_alertsOn || unread);
-  b.innerHTML = ((_alertsOn || unread) ? '🔔' : '🔕') + ' ALERTS';
+  b.classList.toggle('on', !!_aGradeAlertsOn || unread);
+  b.innerHTML = ((_aGradeAlertsOn || unread) ? '🔔' : '🔕') + ' ALERTS';
   var gt = document.getElementById('alerts-toggle-grade-btn');
-  if (gt) gt.textContent = _alertsOn ? 'Disable desktop notifications' : 'Enable desktop notifications';
+  if (gt) gt.textContent = 'A-grade alerts: ' + (_aGradeAlertsOn ? 'On' : 'Off');
+  agaUpdateHint();
 }
-function toggleAlerts() {
-  if (typeof Notification === 'undefined') { alert('This browser doesn\'t support desktop notifications.'); return; }
-  if (Notification.permission === 'granted') {
-    _alertsOn = !_alertsOn;
-    localStorage.setItem('owp-alerts', _alertsOn ? '1' : '0');
+function toggleAGradeAlerts() {
+  if (typeof Notification === 'undefined') {
+    _aGradeAlertsOn = !_aGradeAlertsOn;
+    try { localStorage.setItem(A_GRADE_PREFS_KEY, _aGradeAlertsOn ? '1' : '0'); } catch (e) {}
     updateAlertBtn();
-  } else if (Notification.permission !== 'denied') {
-    Notification.requestPermission().then(function(p) {
-      _alertsOn = (p === 'granted');
-      localStorage.setItem('owp-alerts', _alertsOn ? '1' : '0');
-      updateAlertBtn();
-    });
-  } else {
-    alert('Notifications are blocked for this site in your browser settings. The on-screen A-grade banner still works regardless.');
+    return;
   }
+  if (Notification.permission === 'granted') {
+    _aGradeAlertsOn = !_aGradeAlertsOn;
+    try {
+      localStorage.setItem(A_GRADE_PREFS_KEY, _aGradeAlertsOn ? '1' : '0');
+      localStorage.setItem('owp-alerts', _aGradeAlertsOn ? '1' : '0');
+    } catch (e) {}
+    updateAlertBtn();
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    _aGradeAlertsOn = !_aGradeAlertsOn;
+    try { localStorage.setItem(A_GRADE_PREFS_KEY, _aGradeAlertsOn ? '1' : '0'); } catch (e) {}
+    updateAlertBtn();
+    return;
+  }
+  Notification.requestPermission().then(function(p) {
+    _aGradeAlertsOn = (p === 'granted');
+    if (p === 'granted') _aGradeAlertsOn = true;
+    try {
+      localStorage.setItem(A_GRADE_PREFS_KEY, _aGradeAlertsOn ? '1' : '0');
+      localStorage.setItem('owp-alerts', _aGradeAlertsOn ? '1' : '0');
+    } catch (e) {}
+    updateAlertBtn();
+  });
 }
 
 // Standing MR caveat banner. MR is no longer scored (the app reads regular-hours data and can't
@@ -16750,9 +16950,7 @@ wireQsLegend();
   if (topBtn) topBtn.classList.toggle('active', _dashCompact);
 })();
 
-// Restore A-grade alert preference (only "on" if the user previously enabled it AND the browser
-// still has notification permission granted).
-_alertsOn = (localStorage.getItem('owp-alerts') === '1') && (typeof Notification !== 'undefined') && (Notification.permission === 'granted');
+_aGradeAlertsOn = agaLoadPref();
 updateAlertBtn();
 
 // ═══════════════════════════════════════════════════════
@@ -17992,7 +18190,7 @@ async function checkMslRollStatus(force) {
     var fresh = openNow.filter(function(p){ return !_mslRollAlerted[p.id]; });
     var next = {}; openNow.forEach(function(p){ next[p.id] = true; });
     _mslRollAlerted = next;
-    if (fresh.length && _alertsOn && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    if (fresh.length && _aGradeAlertsOn && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       try {
         new Notification('🟢 MSL roll window — OptionsEdge Pro', {
           body: fresh.map(function(p){ return p.ticker + ' — roll window open'; }).join('\n'),
