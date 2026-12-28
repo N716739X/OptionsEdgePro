@@ -3401,6 +3401,7 @@ export {
   MSL_LEAPS_MIN_DTE,
   SYNTH_LEAPS_MIN_DTE,
   topTwoExpiries,
+  pickLeapsFallbackExpiry,
 } from './leaps-expiry-compare.mjs';
 
 async function pickComparedLeapsExpiry({
@@ -3447,6 +3448,17 @@ async function pickComparedLeapsExpiry({
   }
   const { pick, compare } = pickLeapsByGradeCompare(candidates);
   if (!pick) {
+    const exp = exps[0];
+    if (exp) {
+      if (!chainCache.has(exp)) chainCache.set(exp, await loadLeapsChain(exp));
+      const { call, put } = chainCache.get(exp) || {};
+      return {
+        pick: { expiry: exp, dte: dteFromStr(exp, now), call, put, probe: null, oiPick: false },
+        compare: null,
+        compareLine: null,
+        whyLines: [],
+      };
+    }
     return { pick: null, compare: null, compareLine: null, whyLines: [] };
   }
   const expiryIso = (e) => (e && e.length >= 10 ? e.slice(0, 10) : e);

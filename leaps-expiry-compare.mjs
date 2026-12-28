@@ -36,6 +36,12 @@ export function pickLeapsByGradeCompare(candidates) {
   }
   const longer = cs[0];
   const shorter = cs[1];
+  if (!shorter) {
+    return {
+      pick: longer,
+      compare: { candidates: [longer], reason: 'only_leap', pick: longer },
+    };
+  }
   const scoreLong = Number(longer.score);
   const scoreShort = Number(shorter.score);
   const tie = Math.abs(scoreLong - scoreShort) <= LEAPS_SCORE_TIE_POINTS
@@ -84,6 +90,7 @@ export function formatLeapsCompareSummary(compare, expiryDisplay) {
   if (!compare || !compare.candidates || compare.candidates.length < 2 || !compare.pick) return null;
   const longer = compare.candidates[0];
   const shorter = compare.candidates[1];
+  if (!longer || !shorter) return null;
   const a = monthYearLabel(longer.expiry, expiryDisplay);
   const b = monthYearLabel(shorter.expiry, expiryDisplay);
   const pickLbl = monthYearLabel(compare.pick.expiry, expiryDisplay);
@@ -98,6 +105,24 @@ export function formatLeapsCompareSummary(compare, expiryDisplay) {
   }
   if (compare.reason === 'similar_grade_longer') return `${base} (similar grade, longer expiry)`;
   return base;
+}
+
+/** First expiry (farthest-first) with both call and put chains usable. */
+export function pickLeapsFallbackExpiry(triedExpiries, chainsByExpiry) {
+  const list = Array.isArray(triedExpiries) ? triedExpiries : [];
+  for (const exp of list) {
+    const row = chainsByExpiry && chainsByExpiry.get ? chainsByExpiry.get(exp) : null;
+    if (!row) continue;
+    const { callChain, putChain } = row;
+    if (
+      callChain && putChain
+      && Array.isArray(callChain.strike) && callChain.strike.length
+      && Array.isArray(putChain.strike) && putChain.strike.length
+    ) {
+      return { expiry: exp, callChain, putChain, fallback: true };
+    }
+  }
+  return null;
 }
 
 export function formatLeapsCompareWhyLines(compare, expiryDisplay) {
