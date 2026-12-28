@@ -1220,6 +1220,14 @@ import {
 } from './a-grade-sms.mjs';
 import { pickMslPutSpread } from './msl-app-pick.mjs';
 import { evaluateRiskVsStockPct, riskVsStockPctFromRiskPerShare } from './msl-risk-stock.mjs';
+import {
+  MSL_LEAPS_MIN_DTE,
+  SYNTH_LEAPS_MIN_DTE,
+  pickLeapsByGradeCompare,
+  formatLeapsCompareSummary,
+  formatLeapsCompareWhyLines,
+  topTwoExpiries,
+} from './leaps-expiry-compare.mjs';
 export {
   MR_4H_CLOSES_ET,
   MR_STALE_MS,
@@ -2628,6 +2636,7 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   const callRatio = (price - callStrike) / callMid;
   const callOI = callChain.openInterest ? callChain.openInterest[bestCallIdx] : null;
   const soldPutOI = putChain.openInterest ? putChain.openInterest[soldPutIdx] : null;
+  const boughtPutOI = putChain.openInterest ? putChain.openInterest[boughtPutIdx] : null;
   const netDebit = (callMid !== null && putSpreadCredit !== null) ? callMid - putSpreadCredit : null;
   const netDebitPct = (netDebit !== null && price) ? (netDebit / price * 100) : null;
   const mslRisk = (netDebit !== null && spreadWidth > 0) ? (netDebit + spreadWidth) : null;
@@ -2678,6 +2687,7 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   // Thesis gates are credit + risk + tradeable legs. MR caps the letter at B; it does not cap at D.
   out.t1Pass = (out.c2 === true && out.c8 === true && !oiHardReject);
   out.chainScored = true;
+  out.legOiSum = (Number(callOI) || 0) + (Number(soldPutOI) || 0) + (Number(boughtPutOI) || 0);
   return out;
 }
 export { scoreMslChains };
@@ -3361,6 +3371,7 @@ function scoreSynthChains(price, mr, expiry, dte, callChain, putChain) {
   out.total = graded.total;
   out.grade = graded.grade;
   out.chainScored = true;
+  out.legOiSum = (Number(slCall.oi) || 0) + (Number(slPut.oi) || 0);
   return out;
 }
 
@@ -3381,6 +3392,82 @@ export function chooseLeapsScan(scans) {
   const hit = scans.find(s => s && s.atmOi != null && Number(s.atmOi) >= LIQ_THIN_OI);
   const chosen = hit || scans[0];
   return Object.assign({}, chosen, { oiPick: !!hit });
+}
+
+export {
+  pickLeapsByGradeCompare,
+  formatLeapsCompareSummary,
+  formatLeapsCompareWhyLines,
+  MSL_LEAPS_MIN_DTE,
+  SYNTH_LEAPS_MIN_DTE,
+  topTwoExpiries,
+} from './leaps-expiry-compare.mjs';
+
+async function pickComparedLeapsExpiry({
+  rawExpirations,
+  minDte,
+  scoreFn,
+  scorePrefixArgs,
+  loadLeapsChain,
+  chainCache,
+  now,
+}) {
+  const exps = topTwoExpiries(rawExpirations, minDte, dteFromStr, now);
+  if (!exps.length) return { pick: null, compare: null, compareLine: null, whyLines: [] };
+  const candidates = [];
+  for (const exp of exps) {
+    if (!chainCache.has(exp)) chainCache.set(exp, await loadLeapsChain(exp));
+    const { call, put } = chainCache.get(exp) || {};
+    const dte = dteFromStr(exp, now);
+    const scored = scoreFn(...scorePrefixArgs, exp, dte, call, put);
+    if (!scored || scored.score == null || !Number.isFinite(Number(scored.score))) continue;
+    candidates.push({
+      expiry: exp,
+      dte,
+      score: scored.score,
+      grade: scored.grade,
+      legOiSum: scored.legOiSum != null ? scored.legOiSum : 0,
+      call,
+      put,
+      probe: scored,
+    });
+  }
+  if (!candidates.length) {
+    const exp = exps[0];
+    if (!chainCache.has(exp)) chainCache.set(exp, await loadLeapsChain(exp));
+    const { call, put } = chainCache.get(exp) || {};
+    const dte = dteFromStr(exp, now);
+    const scored = scoreFn(...scorePrefixArgs, exp, dte, call, put);
+    return {
+      pick: { expiry: exp, dte, call, put, probe: scored, oiPick: false },
+      compare: null,
+      compareLine: null,
+      whyLines: [],
+    };
+  }
+  const { pick, compare } = pickLeapsByGradeCompare(candidates);
+  if (!pick) {
+    return { pick: null, compare: null, compareLine: null, whyLines: [] };
+  }
+  const expiryIso = (e) => (e && e.length >= 10 ? e.slice(0, 10) : e);
+  const compareLine = candidates.length >= 2 && compare
+    ? formatLeapsCompareSummary(compare, expiryIso)
+    : null;
+  const whyLines = compare ? formatLeapsCompareWhyLines(compare, expiryIso) : [];
+  const chosen = candidates.find((c) => c.expiry === pick.expiry) || pick;
+  return {
+    pick: {
+      expiry: chosen.expiry,
+      dte: chosen.dte,
+      call: chosen.call,
+      put: chosen.put,
+      probe: chosen.probe,
+      oiPick: false,
+    },
+    compare,
+    compareLine,
+    whyLines,
+  };
 }
 
 // Barchart-seeded 52-week IV High/Low per ticker (user-provided, from barchart.com Options Overview).
@@ -3916,9 +4003,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
     entryBlocked: { upDayFail: ccUpDay === false, strikeTooClose: ccTooClose === true },
   });
 
-  // Synth picks the furthest LEAPS (>365 DTE) whose ATM strike has OI ≥ 100,
-  // scanning at most LEAPS_SCAN_CAP expirations, then falling back to the furthest.
-  // MSL uses that same chain; duration > 1 year is a filter inside scoreMslChains.
+  // Auto-pick: score the two furthest LEAPS per strategy (SL >365d, MSL >730d), pick higher grade.
   async function loadLeapsChain(exp) {
     const both = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + exp + '&token=' + env.MD_TOKEN).catch(() => null);
     const split = splitChainBySide(both);
@@ -3927,31 +4012,43 @@ export async function scoreTicker(ticker, env, mrRecord) {
     const lp = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + exp + '&side=put&token=' + env.MD_TOKEN).catch(() => null);
     return { call: neutralOi(lc), put: neutralOi(lp) };
   }
-  const leapsList = leapsExpirations(expirations).slice(0, LEAPS_SCAN_CAP);
-  const leapsScans = [];
-  for (const exp of leapsList) {
-    let call = null, put = null;
-    try {
-      const loaded = await loadLeapsChain(exp);
-      call = loaded.call;
-      put = loaded.put;
-    } catch (e) { /* try the next expiry */ }
-    const probe = scoreSynthChains(price, weeklyMeanRev, exp, dteFromStr(exp), call, put);
-    leapsScans.push({ expiry: exp, dte: dteFromStr(exp), atmOi: probe.atmOi, call, put, probe });
-    if (probe.atmOi != null && probe.atmOi >= LIQ_THIN_OI) break;
-  }
-  const leapsPick = chooseLeapsScan(leapsScans);
-  let leapsExpiry = null, leapsDte = null, leapsCall = null, leapsPut = null;
+  const leapsChainCache = new Map();
+  const leapsNow = new Date(scoreNow);
+  const synthLeaps = await pickComparedLeapsExpiry({
+    rawExpirations: expirations,
+    minDte: SYNTH_LEAPS_MIN_DTE,
+    scoreFn: scoreSynthChains,
+    scorePrefixArgs: [price, weeklyMeanRev],
+    loadLeapsChain,
+    chainCache: leapsChainCache,
+    now: leapsNow,
+  });
+  const mslLeaps = await pickComparedLeapsExpiry({
+    rawExpirations: expirations,
+    minDte: MSL_LEAPS_MIN_DTE,
+    scoreFn: (p, mrArg, exp, dte, call, put) => scoreMslChains(p, mrArg, exp, dte, call, put, week52H),
+    scorePrefixArgs: [price, meanRev],
+    loadLeapsChain,
+    chainCache: leapsChainCache,
+    now: leapsNow,
+  });
+  const synthPick = synthLeaps.pick;
+  const mslPick = mslLeaps.pick;
+  let synthExpiry = synthPick ? synthPick.expiry : null;
+  let synthDte = synthPick ? synthPick.dte : null;
+  let leapsCall = synthPick ? synthPick.call : null;
+  let leapsPut = synthPick ? synthPick.put : null;
+  let mslExpiry = mslPick ? mslPick.expiry : synthExpiry;
+  let leapsDte = mslPick ? mslPick.dte : synthDte;
+  let mslCall = mslPick ? mslPick.call : leapsCall;
+  let mslPut = mslPick ? mslPick.put : leapsPut;
   let synthCh = scoreSynthChains(price, weeklyMeanRev, null, null, null, null);
-  if (leapsPick) {
-    leapsExpiry = leapsPick.expiry;
-    leapsDte = leapsPick.dte;
-    leapsCall = leapsPick.call;
-    leapsPut = leapsPick.put;
-    synthCh = leapsPick.probe || synthCh;
-    synthCh.oiPick = leapsPick.oiPick;
+  if (synthPick) {
+    synthCh = synthPick.probe || synthCh;
+    synthCh.oiPick = synthPick.oiPick;
   }
-  const mslCh = scoreMslChains(price, meanRev, leapsExpiry, leapsDte, leapsCall, leapsPut, week52H);
+  let mslCh = scoreMslChains(price, meanRev, mslExpiry, leapsDte, mslCall, mslPut, week52H);
+  if (mslPick && mslPick.probe) mslCh = mslPick.probe;
   if (ivRank === null && synthCh.ivRank !== null) ivRank = synthCh.ivRank; // proxy until a seed/accum rank exists
   // Barchart IV_SEED (source 'seed') or a mature self-collected range (source 'accum').
   // 'proxy' only when this ticker has neither a seed nor accumulated samples.
@@ -4022,13 +4119,17 @@ export async function scoreTicker(ticker, env, mrRecord) {
     supportStrong, resistanceStrong, support2Strong, resistance2Strong,
     srSource,
     ivRank, ivRankSource, ivSamples, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
-    atrSeries, chainScored, mslExpiry: leapsExpiry, synthExpiry: leapsExpiry, expirations: rawExpirations, dataSources,
+    atrSeries, chainScored, mslExpiry, synthExpiry, expirations: rawExpirations, dataSources,
+    mslLeapsCompareLine: mslLeaps.compareLine || null,
+    synthLeapsCompareLine: synthLeaps.compareLine || null,
+    mslLeapsCompareWhy: mslLeaps.whyLines || [],
+    synthLeapsCompareWhy: synthLeaps.whyLines || [],
     ccChainOk: ccLive,
     ccExpiry, ccDte, ccStrike, ccPremium, ccPremPct, ccPerfection, ccDelta,
     put:   { score: putGraded.score, total: putGraded.total, grade: putGraded.grade, badge: putBadge, action: putFold.action, pills: 'og', support, supportKind, c1: put_c1, c2: put_c2, c3: put_c3, c4: put_c4, c5: put_c5, c6: put_c6, c7: put_c7, c8: put_c8 },
     cc:    { score: ccGraded.score, total: ccGraded.total, grade: ccGraded.grade, badge: ccBadge, action: ccFold.action, pills: 'og', resist: cc_c3, perfection: ccPerfection, resistance, resistanceKind, upDayPass: ccUpDay, strikeTooClose: ccTooClose, mrPendingNote: ccFold.mrPendingNote, c1: cc_c1, c2: cc_c2, c3: cc_c3, c4: cc_c4, c5: cc_c5, c6: cc_c6, c7: cc_c7 },
     synth: { score: synthGraded.score, total: synthGraded.total, grade: synthGraded.grade, badge: synthBadge, action: synthFold.action, pills: 'og', chainScored: synthLive, mr: synthCh.mr, netCostPct: synthCh.netCostPct, ivRank: ivRank, ivRankSource: ivRankSource,
-             expiry: leapsExpiry, leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liq: synthCh.liq, oiPick: synthCh.oiPick === true, strike: synthCh.strike, dte: synthCh.dte,
+             expiry: synthExpiry, leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liq: synthCh.liq, oiPick: synthCh.oiPick === true, strike: synthCh.strike, dte: synthDte,
              c1: synthCh.c1, c2: synthCh.c2, c3: synthCh.leaps, c4: null, c5: null, c6: null, c7: null },
     msl:   { score: mslGraded.score, total: mslGraded.total, grade: mslGraded.grade, badge: mslBadge, action: mslFold.action, pills: 'og', chainScored: mslLive, weighted: mslGraded.score, t1Pass: mslCh.t1Pass,
              mr: mslCh.mr, callRatio: mslCh.callRatio, netDebitPct: mslCh.netDebitPct, riskRatio: mslCh.riskRatio, riskVsStockPct: null, expiry: mslCh.expiry,
@@ -4052,11 +4153,13 @@ export async function scoreTicker(ticker, env, mrRecord) {
     if (synthLive) {
       partial.synth = result.synth;
       partial.synthValid = true;
-      partial.leapsExpiry = result.mslExpiry;
+      partial.synthExpiry = result.synthExpiry;
+      partial.leapsExpiry = result.synthExpiry;
     }
     if (mslLive) {
       partial.msl = result.msl;
       partial.mslValid = true;
+      partial.mslExpiry = result.mslExpiry;
       partial.leapsExpiry = result.mslExpiry;
     }
     if (result.ivRank != null) {

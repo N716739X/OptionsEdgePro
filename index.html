@@ -5171,29 +5171,213 @@ function chooseLeapsScan(scans) {
   var chosen = hit || scans[0];
   return Object.assign({}, chosen, { oiPick: !!hit });
 }
-async function pickLeapsExpiryChains(ticker, price, expirations) {
-  var synthExp = leapsExpirations(expirations);
-  if (!synthExp.length) return null;
-  var scanList = synthExp.slice(0, LEAPS_SCAN_CAP);
-  var leapsScans = [];
-  for (var si = 0; si < scanList.length; si++) {
-    var exp = scanList[si];
+var MSL_LEAPS_MIN_DTE = 730;
+var SYNTH_LEAPS_MIN_DTE = 366;
+var LEAPS_SCORE_TIE_POINTS = 1;
+var LEAPS_OI_CLEAR_RATIO = 1.5;
+function pickLeapsByGradeCompare(candidates) {
+  var cs = (candidates || []).filter(function(c) {
+    return c && c.expiry != null && isFinite(Number(c.score));
+  }).sort(function(a, b) { return (Number(b.dte) || 0) - (Number(a.dte) || 0); });
+  if (!cs.length) return { pick: null, compare: null };
+  if (cs.length === 1) return { pick: cs[0], compare: { candidates: cs, reason: 'only_leap', pick: cs[0] } };
+  var longer = cs[0], shorter = cs[1];
+  var scoreLong = Number(longer.score), scoreShort = Number(shorter.score);
+  var tie = Math.abs(scoreLong - scoreShort) <= LEAPS_SCORE_TIE_POINTS
+    || (longer.grade && shorter.grade && longer.grade === shorter.grade);
+  var pick, reason;
+  if (!tie) {
+    pick = scoreLong > scoreShort ? longer : shorter;
+    reason = 'higher_grade';
+  } else {
+    var oiL = Number(longer.legOiSum) || 0, oiS = Number(shorter.legOiSum) || 0;
+    if (oiL >= oiS * LEAPS_OI_CLEAR_RATIO && oiL > oiS) { pick = longer; reason = 'similar_grade_more_oi'; }
+    else if (oiS >= oiL * LEAPS_OI_CLEAR_RATIO && oiS > oiL) { pick = shorter; reason = 'similar_grade_more_oi'; }
+    else { pick = longer; reason = 'similar_grade_longer'; }
+  }
+  return { pick: pick, compare: { candidates: [longer, shorter], pick: pick, reason: reason, longer: longer, shorter: shorter } };
+}
+function leapsMonthYearLabel(expiry) {
+  if (!expiry) return '—';
+  var disp = expiryDisplay(expiry);
+  var dt = new Date(String(disp).slice(0, 10) + 'T12:00:00');
+  if (isNaN(dt.getTime())) return String(disp);
+  return dt.toLocaleString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+}
+function formatLeapsCompareSummary(compare) {
+  if (!compare || !compare.candidates || compare.candidates.length < 2 || !compare.pick) return null;
+  var longer = compare.candidates[0], shorter = compare.candidates[1];
+  var a = leapsMonthYearLabel(longer.expiry), b = leapsMonthYearLabel(shorter.expiry);
+  var pickLbl = leapsMonthYearLabel(compare.pick.expiry);
+  var base = 'Compared ' + a + ' vs ' + b + ': picked ' + pickLbl;
+  if (compare.reason === 'higher_grade') return base + ' (higher grade)';
+  if (compare.reason === 'similar_grade_more_oi') {
+    var win = compare.pick === longer ? longer : shorter;
+    var lose = compare.pick === longer ? shorter : longer;
+    var wOi = Math.round(Number(win.legOiSum) || 0);
+    var lOi = Math.round(Number(lose.legOiSum) || 0);
+    return base + ' (similar grade, more open interest: ' + wOi.toLocaleString('en-US') + ' vs ' + lOi.toLocaleString('en-US') + ')';
+  }
+  if (compare.reason === 'similar_grade_longer') return base + ' (similar grade, longer expiry)';
+  return base;
+}
+function formatLeapsCompareWhyLines(compare) {
+  if (!compare || !compare.candidates || !compare.candidates.length) return [];
+  return compare.candidates.map(function(c) {
+    var lbl = leapsMonthYearLabel(c.expiry);
+    var grade = c.grade != null ? String(c.grade) : '—';
+    var score = c.score != null ? String(c.score) : '—';
+    var oi = Math.round(Number(c.legOiSum) || 0).toLocaleString('en-US');
+    return { label: lbl, text: 'Grade ' + grade + ' (' + score + ' pts) · leg OI ' + oi };
+  });
+}
+function synthLeapsGradeMetrics(price, meanRev, callChain, putChain, dte) {
+  if (!(dte > 365) || !callChain || !callChain.strike || !putChain || !putChain.strike) return null;
+  var putMap = {};
+  for (var pi = 0; pi < putChain.strike.length; pi++) putMap[putChain.strike[pi]] = pi;
+  var bestDist = Infinity, bestCI = -1, bestPI = -1;
+  for (var i = 0; i < callChain.strike.length; i++) {
+    var sk = callChain.strike[i];
+    if (!(sk in putMap)) continue;
+    var dist = Math.abs(sk - price);
+    if (dist < bestDist) { bestDist = dist; bestCI = i; bestPI = putMap[sk]; }
+  }
+  if (bestCI < 0) return null;
+  var slCall = { oi: callChain.openInterest ? callChain.openInterest[bestCI] : null };
+  var slPut = { oi: putChain.openInterest ? putChain.openInterest[bestPI] : null };
+  var c1 = !isNaN(meanRev) ? meanRev <= -2 : null;
+  var c3 = dte > 365;
+  var cSame = callChain.strike[bestCI] === putChain.strike[bestPI];
+  var slCallL = { mid: callChain.mid ? callChain.mid[bestCI] : null, bid: callChain.bid ? callChain.bid[bestCI] : null, ask: callChain.ask ? callChain.ask[bestCI] : null, oi: slCall.oi };
+  var slPutL = { mid: putChain.mid ? putChain.mid[bestPI] : null, bid: putChain.bid ? putChain.bid[bestPI] : null, ask: putChain.ask ? putChain.ask[bestPI] : null, oi: slPut.oi };
+  var cLiq = legsLiquidPass(slCallL, slPutL);
+  var fold = letterFromParts([
+    flagPoint(c1, OG, true), flagPoint(c3, OG), flagPoint(cSame, OG), flagPoint(cLiq, OG)
+  ], c1, []);
+  return { score: fold.score, grade: fold.grade, legOiSum: (Number(slCall.oi) || 0) + (Number(slPut.oi) || 0) };
+}
+function mslLeapsGradeMetrics(price, meanRev, callChain, putChain, week52H, dte) {
+  if (!(dte > 365) || !callChain || !putChain) return null;
+  callChain = mslFilterRoundStrikes(callChain, price);
+  putChain = mslFilterRoundStrikes(putChain, price);
+  if (!callChain.strike || !putChain.strike || !callChain.strike.length) return null;
+  var _sp = mslPickPutSpread(putChain, price);
+  if (_sp.soldPutIdx < 0 || _sp.boughtPutIdx < 0) return null;
+  var soldPutIdx = _sp.soldPutIdx, boughtPutIdx = _sp.boughtPutIdx;
+  var soldPutStrike = putChain.strike[soldPutIdx];
+  var soldPutMid = putChain.mid ? putChain.mid[soldPutIdx] : null;
+  var boughtPutMid = putChain.mid ? putChain.mid[boughtPutIdx] : null;
+  var spreadWidth = soldPutStrike - putChain.strike[boughtPutIdx];
+  var putSpreadCredit = (soldPutMid !== null && boughtPutMid !== null) ? soldPutMid - boughtPutMid : null;
+  var putCreditPct = (putSpreadCredit !== null && spreadWidth > 0) ? (putSpreadCredit / spreadWidth * 100) : null;
+  var pickCall = function(lo, hi) {
+    var idx = -1, oiBest = -1, dBest = Infinity;
+    for (var ci = 0; ci < callChain.strike.length; ci++) {
+      if (callChain.strike[ci] >= price) continue;
+      var cMid = callChain.mid ? callChain.mid[ci] : null;
+      if (cMid === null || cMid <= 0) continue;
+      var intr = price - callChain.strike[ci];
+      var extr = cMid - intr;
+      if (extr <= 0) continue;
+      var r = intr / cMid;
+      if (r < lo || r > hi) continue;
+      var d = Math.abs(r - 0.50);
+      var oi = (callChain.openInterest && callChain.openInterest[ci] != null) ? callChain.openInterest[ci] : 0;
+      if (oi > oiBest || (oi === oiBest && d < dBest)) { oiBest = oi; dBest = d; idx = ci; }
+    }
+    return idx;
+  };
+  var bestCallIdx = pickCall(0.45, 0.55);
+  if (bestCallIdx < 0) bestCallIdx = pickCall(0.40, 0.60);
+  if (bestCallIdx < 0) {
+    var dBest2 = Infinity;
+    for (var cif = 0; cif < callChain.strike.length; cif++) {
+      if (callChain.strike[cif] >= price) continue;
+      var cMidF = callChain.mid ? callChain.mid[cif] : null;
+      if (cMidF === null || cMidF <= 0) continue;
+      var intrF = price - callChain.strike[cif];
+      var extrF = cMidF - intrF;
+      if (extrF <= 0) continue;
+      var d2 = Math.abs((intrF / cMidF) - 0.50);
+      if (d2 < dBest2) { dBest2 = d2; bestCallIdx = cif; }
+    }
+  }
+  if (bestCallIdx < 0) return null;
+  var callStrike = callChain.strike[bestCallIdx];
+  var callMid = callChain.mid[bestCallIdx];
+  var callRatio = (price - callStrike) / callMid;
+  var callOI = callChain.openInterest ? callChain.openInterest[bestCallIdx] : null;
+  var soldPutOI = putChain.openInterest ? putChain.openInterest[soldPutIdx] : null;
+  var boughtPutOI = putChain.openInterest ? putChain.openInterest[boughtPutIdx] : null;
+  var netDebit = (callMid !== null && putSpreadCredit !== null) ? callMid - putSpreadCredit : null;
+  var mslRiskPh3 = (netDebit !== null && spreadWidth > 0) ? (netDebit + spreadWidth) : null;
+  var _mslBePh3 = (callStrike != null && netDebit != null) ? callStrike + netDebit : null;
+  var _atmPh3 = sameStrikeAtmSynthetic(price, callChain, putChain);
+  var riskVsStockPh3 = (mslRiskPh3 != null && price) ? (mslRiskPh3 / price * 100) : null;
+  var riskStockPh3 = mslEvaluateRiskVsStockPct(riskVsStockPh3);
+  var beOkPh3 = breakevenWithin10(_mslBePh3, _atmPh3 ? _atmPh3.breakeven : null);
+  var creditOkPh3 = putCreditPct !== null ? putCreditPct >= 42 : null;
+  var c1 = !isNaN(meanRev) ? meanRev <= -2 : null;
+  var c2 = creditOkPh3;
+  var c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
+  var c8 = andPass(riskStockPh3.pass, beOkPh3);
+  var _t3x = mslTarget3x(callStrike, netDebit);
+  var msl3xFail = (_t3x !== null && week52H) ? (_t3x > week52H) : null;
+  var threeXPass = msl3xFail === true ? false : (msl3xFail === false ? true : null);
+  var mslGradeCaps = [];
+  if (threeXPass === false) mslGradeCaps.push('B');
+  var fold = letterFromParts([
+    flagPoint(c1, OG, true), flagPoint(c2, OG), flagPoint(c3, OG), flagPoint(c8, OG), flagPoint(threeXPass, OG)
+  ], c1, mslGradeCaps);
+  return { score: fold.score, grade: fold.grade, legOiSum: (Number(callOI) || 0) + (Number(soldPutOI) || 0) + (Number(boughtPutOI) || 0) };
+}
+async function pickLeapsExpiryChains(ticker, price, expirations, options) {
+  options = options || {};
+  var strategy = options.strategy || 'synth';
+  var minDte = strategy === 'msl' ? MSL_LEAPS_MIN_DTE : SYNTH_LEAPS_MIN_DTE;
+  var list = (expirations || []).filter(function(e) {
+    var d = dteFromStr(e);
+    return d != null && d >= minDte;
+  });
+  list.sort(function(a, b) { return dteFromStr(b) - dteFromStr(a); });
+  var top2 = list.slice(0, 2);
+  if (!top2.length) return null;
+  var candidates = [];
+  for (var si = 0; si < top2.length; si++) {
+    var exp = top2[si];
     var loaded = await Promise.all([
       fetchChain(ticker, exp, 'call').catch(function() { return null; }),
       fetchChain(ticker, exp, 'put').catch(function() { return null; })
     ]);
     var callChain = loaded[0], putChain = loaded[1];
-    var atmOi = null;
-    if (callChain && callChain.strike && putChain && putChain.strike) {
-      var atmTry = synthAtmIdx(callChain, putChain, price);
-      var cOi = (atmTry.callIdx >= 0 && callChain.openInterest) ? callChain.openInterest[atmTry.callIdx] : null;
-      var pOi = (atmTry.putIdx >= 0 && putChain.openInterest) ? putChain.openInterest[atmTry.putIdx] : null;
-      atmOi = (cOi != null && pOi != null) ? Math.min(Number(cOi), Number(pOi)) : null;
-    }
-    leapsScans.push({ expiry: exp, dte: dteFromStr(exp), atmOi: atmOi, callChain: callChain, putChain: putChain });
-    if (atmOi != null && atmOi >= 100) break;
+    var dte = dteFromStr(exp);
+    var metrics = strategy === 'msl'
+      ? mslLeapsGradeMetrics(price, options.meanRev, callChain, putChain, options.week52H, dte)
+      : synthLeapsGradeMetrics(price, options.meanRev, callChain, putChain, dte);
+    if (!metrics || metrics.score == null) continue;
+    candidates.push({
+      expiry: exp, dte: dte, callChain: callChain, putChain: putChain,
+      score: metrics.score, grade: metrics.grade, legOiSum: metrics.legOiSum
+    });
   }
-  return chooseLeapsScan(leapsScans);
+  if (!candidates.length) return null;
+  var cmp = pickLeapsByGradeCompare(candidates);
+  var pick = cmp.pick || candidates[0];
+  var chosen = candidates.find(function(c) { return c.expiry === pick.expiry; }) || candidates[0];
+  return {
+    expiry: chosen.expiry,
+    dte: chosen.dte,
+    callChain: chosen.callChain,
+    putChain: chosen.putChain,
+    oiPick: false,
+    compareLine: candidates.length >= 2 ? formatLeapsCompareSummary(cmp.compare) : null,
+    compareWhy: formatLeapsCompareWhyLines(cmp.compare)
+  };
+}
+function leapsCompareCardNote(d, strategy) {
+  var line = strategy === 'msl' ? d.mslLeapsCompareLine : (strategy === 'synth' ? d.synthLeapsCompareLine : null);
+  if (!line) return '';
+  return '<div class="leaps-compare-note" style="font-size:10px;color:var(--text-muted);line-height:1.35;margin-top:2px">' + line + '</div>';
 }
 
 function _recentTradingDay() {
@@ -7505,7 +7689,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
         '<span class="card-price ' + priceColor + '">' + priceDisp + '</span>' +
         '<span class="card-chg ' + chgColor + '">' + chgDisp + '</span>' +
       '</div>' +
-      '<div class="cc-expiry-wrap">' + expiryCtrl + '</div>' +
+      '<div class="cc-expiry-wrap">' + expiryCtrl + leapsCompareCardNote(d, strategy) + '</div>' +
     '</div>' +
     '<div class="range-row">' +
       '<div class="range-labels">' +
@@ -13593,8 +13777,10 @@ async function runSynthPhase3(ticker) {
 
     // Reuse cached expirations from phase 2 — no extra API call
     var expirations = d.expirations || await fetchExpirations(ticker);
-    var leapsPick = await pickLeapsExpiryChains(ticker, d.price, expirations);
+    var leapsPick = await pickLeapsExpiryChains(ticker, d.price, expirations, { strategy: 'synth', meanRev: weeklyMR });
     if (!leapsPick || !leapsPick.callChain || !leapsPick.putChain) return;
+    d.synthLeapsCompareLine = leapsPick.compareLine || null;
+    d.synthLeapsCompareWhy = leapsPick.compareWhy || [];
     var bestExpiry = leapsPick.expiry;
     var dte = leapsPick.dte;
     var callChain = leapsPick.callChain, putChain = leapsPick.putChain;
@@ -13698,7 +13884,7 @@ async function runMslPhase3(ticker) {
 
     var pd = { price: d.price, meanRev: fourHourMR, ivRank: d.ivRank };
     var expirations = d.expirations || await fetchExpirations(ticker);
-    var leapsPick = await pickLeapsExpiryChains(ticker, pd.price, expirations);
+    var leapsPick = await pickLeapsExpiryChains(ticker, pd.price, expirations, { strategy: 'msl', meanRev: fourHourMR, week52H: d.week52H });
     if (!leapsPick || !leapsPick.callChain || !leapsPick.putChain) {
       console.warn('[MSLp3]', ticker, 'no LEAPS expiry >365 among', (expirations || []).length, 'expiries');
       return;
@@ -13815,6 +14001,8 @@ async function runMslPhase3(ticker) {
     d.mslOiHardReject = (callOI !== null && callOI < 10) || (soldPutOI !== null && soldPutOI < 25);
     d.mslT1Pass = d.msl_c2 === true && d.msl_c8 === true && !d.mslOiHardReject;
     d.mslExpiry = bestExpiry;
+    d.mslLeapsCompareLine = leapsPick.compareLine || null;
+    d.mslLeapsCompareWhy = leapsPick.compareWhy || [];
     d.mslChainStale = false;
     d.phase = 3;
     snapshotMsl(d); // remember a good client MSL score for carry-forward
@@ -13958,6 +14146,10 @@ function applyServerScores(s) {
     mslMove3xPct: s.msl ? s.msl.move3xPct : null,
     mslExpiry: s.mslExpiry || (s.msl ? s.msl.expiry : null),
     synthExpiry: s.synthExpiry || (s.synth && s.synth.expiry) || s.mslExpiry || (s.msl ? s.msl.expiry : null),
+    mslLeapsCompareLine: s.mslLeapsCompareLine || null,
+    synthLeapsCompareLine: s.synthLeapsCompareLine || null,
+    mslLeapsCompareWhy: s.mslLeapsCompareWhy || [],
+    synthLeapsCompareWhy: s.synthLeapsCompareWhy || [],
     mslMR:     s.msl ? s.msl.mr : null,
     mslCallRatio:  s.msl ? s.msl.callRatio : null,
     mslNetDebitPct: s.msl ? s.msl.netDebitPct : null,
@@ -15384,22 +15576,24 @@ async function runSynth(forceTicker, overrideExpiry) {
     if (synthExp.length === 0) throw new Error('No expirations beyond 1 year.');
     synthExp.sort(function(a,b) { return dteFromStr(b) - dteFromStr(a); });
     var pickedSynth = resolvePickedExpiry(ticker, 'synth', overrideExpiry, expirations);
-    var bestExpiry = pickedSynth || synthExp[0];
-    var callChain = null, putChain = null;
+    var leapsCompareNote = null, leapsCompareWhy = [];
+    var bestExpiry, callChain = null, putChain = null;
     setStatus('synth-status', spinner() + 'Call & put chains…', 'loading');
-    var scan = pickedSynth ? [pickedSynth] : synthExp.slice(0, 3);
-    for (var sx = 0; sx < scan.length; sx++) {
-      bestExpiry = scan[sx];
-      var loaded = await Promise.all([
+    if (pickedSynth) {
+      bestExpiry = pickedSynth;
+      var loadedPick = await Promise.all([
         fetchChain(ticker, bestExpiry, 'call'),
         fetchChain(ticker, bestExpiry, 'put')
       ]);
-      callChain = loaded[0]; putChain = loaded[1];
-      var atmTry = synthAtmIdx(callChain, putChain, pd.price);
-      var cOi = (atmTry.callIdx >= 0 && callChain.openInterest) ? callChain.openInterest[atmTry.callIdx] : null;
-      var pOi = (atmTry.putIdx >= 0 && putChain.openInterest) ? putChain.openInterest[atmTry.putIdx] : null;
-      var atmOi = (cOi != null && pOi != null) ? Math.min(Number(cOi), Number(pOi)) : null;
-      if (pickedSynth || (atmOi != null && atmOi >= 100) || sx === scan.length - 1) break;
+      callChain = loadedPick[0]; putChain = loadedPick[1];
+    } else {
+      var leapsAutoSy = await pickLeapsExpiryChains(ticker, pd.price, expirations, { strategy: 'synth', meanRev: pd.meanRev });
+      if (!leapsAutoSy) throw new Error('No LEAPS expiry found for auto-pick.');
+      bestExpiry = leapsAutoSy.expiry;
+      callChain = leapsAutoSy.callChain;
+      putChain = leapsAutoSy.putChain;
+      leapsCompareNote = leapsAutoSy.compareLine;
+      leapsCompareWhy = leapsAutoSy.compareWhy || [];
     }
     var dte = dteFromStr(bestExpiry);
 
@@ -15508,6 +15702,12 @@ async function runSynth(forceTicker, overrideExpiry) {
       { label: 'How it\'s built', text: 'Same-strike synthetic combo. Initial margin ~' + (synthMargin ? '$' + fmt(synthMargin, 0) : '50% strike + debit') + '; margin-call risk if the stock drops.' },
       { label: 'Margin note', text: 'Worst case to $0: ' + (synthMaxLoss ? '$' + fmt(synthMaxLoss, 0) : 'strike + net debit') + '. Plan for maintenance margin before entry.' }
     ];
+    if (leapsCompareNote) slTradeObj.whyExtra.unshift({ label: 'LEAPS pick', text: leapsCompareNote });
+    if (leapsCompareWhy && leapsCompareWhy.length) {
+      for (var lwi = 0; lwi < leapsCompareWhy.length; lwi++) {
+        slTradeObj.whyExtra.push(leapsCompareWhy[lwi]);
+      }
+    }
     html += renderYourTradeBoxHtml(slTradeObj);
     var slNetDisp = netCost !== null ? (netCost >= 0 ? fmtDollar(netCost) + ' db' : fmtDollar(Math.abs(netCost)) + ' cr') : '—';
     html += renderCompactNumbersRow(
@@ -16375,16 +16575,39 @@ async function runMsl(forceTicker, overrideExpiry) {
     }
     if (mslExp.length === 0) throw new Error('No expirations beyond 1 year.');
     mslExp.sort(function(a,b) { return dteFromStr(b) - dteFromStr(a); });
-    var bestExpiry = resolvePickedExpiry(ticker, 'msl', overrideExpiry, expirations) || mslExp[0];
-    var dte = dteFromStr(bestExpiry);
-
+    var pickedMsl = resolvePickedExpiry(ticker, 'msl', overrideExpiry, expirations);
+    var leapsCompareNote = null, leapsCompareWhy = [];
+    var bestExpiry, callChain, putChain;
     setStatus('msl-status', spinner() + 'Call & put chains…', 'loading');
-    var results = await Promise.all([
-      fetchChain(ticker, bestExpiry, 'call'),
-      fetchChain(ticker, bestExpiry, 'put')
-    ]);
-    var callChain = mslFilterRoundStrikes(results[0], pd.price);
-    var putChain = mslFilterRoundStrikes(results[1], pd.price);
+    if (pickedMsl) {
+      bestExpiry = pickedMsl;
+      var results = await Promise.all([
+        fetchChain(ticker, bestExpiry, 'call'),
+        fetchChain(ticker, bestExpiry, 'put')
+      ]);
+      callChain = mslFilterRoundStrikes(results[0], pd.price);
+      putChain = mslFilterRoundStrikes(results[1], pd.price);
+    } else {
+      var leapsAutoMsl = await pickLeapsExpiryChains(ticker, pd.price, expirations, { strategy: 'msl', meanRev: pd.meanRev, week52H: pd.week52H });
+      if (!leapsAutoMsl && !mslExp.length) throw new Error('No expirations beyond 1 year.');
+      if (!leapsAutoMsl) bestExpiry = mslExp[0];
+      else {
+        bestExpiry = leapsAutoMsl.expiry;
+        callChain = mslFilterRoundStrikes(leapsAutoMsl.callChain, pd.price);
+        putChain = mslFilterRoundStrikes(leapsAutoMsl.putChain, pd.price);
+        leapsCompareNote = leapsAutoMsl.compareLine;
+        leapsCompareWhy = leapsAutoMsl.compareWhy || [];
+      }
+      if (!callChain) {
+        var results2 = await Promise.all([
+          fetchChain(ticker, bestExpiry, 'call'),
+          fetchChain(ticker, bestExpiry, 'put')
+        ]);
+        callChain = mslFilterRoundStrikes(results2[0], pd.price);
+        putChain = mslFilterRoundStrikes(results2[1], pd.price);
+      }
+    }
+    var dte = dteFromStr(bestExpiry);
     if (!callChain || !callChain.strike || !putChain || !putChain.strike)
       throw new Error('Could not load option chains.');
 
@@ -16624,6 +16847,12 @@ async function runMsl(forceTicker, overrideExpiry) {
       { label: 'How it\'s built', text: 'Three-leg combo at the ticket strikes; put spread credit offsets part of the call cost.' },
       { label: '3× rule', text: target3x != null ? ('Profit target = strike + 3× net debit → ' + fmtDollar(target3x) + (move3xPct != null ? ' (+' + fmt(move3xPct, 0) + '% from here)' : '') + '.') : 'Laura’s 3× test uses strike + 3× net debit.' }
     ];
+    if (leapsCompareNote) mslTradeObj.whyExtra.unshift({ label: 'LEAPS pick', text: leapsCompareNote });
+    if (leapsCompareWhy && leapsCompareWhy.length) {
+      for (var mlwi = 0; mlwi < leapsCompareWhy.length; mlwi++) {
+        mslTradeObj.whyExtra.push(leapsCompareWhy[mlwi]);
+      }
+    }
     html += renderYourTradeBoxHtml(mslTradeObj);
     html += renderCompactNumbersRow(
       compactNumCell('Net debit', netDebit100 != null ? '$' + fmt(netDebit100, 2) : '—', netDebitPct != null ? fmt(netDebitPct, 1) + '% of price' : '') +
