@@ -1212,6 +1212,12 @@ import {
   handleHoldingGroupsDelete,
   runHoldingAlertCron,
 } from './brokerage.mjs';
+import {
+  handleSmsAlertsGet,
+  handleSmsAlertsPut,
+  handleSmsAlertsSend,
+  handleSmsInbound,
+} from './a-grade-sms.mjs';
 export {
   MR_4H_CLOSES_ET,
   MR_STALE_MS,
@@ -4793,6 +4799,25 @@ export default {
         const authCheck = await requireAuth(request, env);
         if (authCheck.error) return authCheck.error;
         return await handleHoldingGroupsDelete(env, authCheck, responseCors);
+      }
+
+      if (url.pathname === '/api/alerts/sms/inbound' && request.method === 'POST') {
+        return await handleSmsInbound(request, env, responseCors);
+      }
+      if (url.pathname === '/api/alerts/sms' && request.method === 'GET') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleSmsAlertsGet(env, authCheck, responseCors);
+      }
+      if (url.pathname === '/api/alerts/sms' && request.method === 'PUT') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleSmsAlertsPut(request, env, authCheck, responseCors);
+      }
+      if (url.pathname === '/api/alerts/sms' && request.method === 'POST') {
+        const authCheck = await requireAuth(request, env);
+        if (authCheck.error) return authCheck.error;
+        return await handleSmsAlertsSend(request, env, authCheck, responseCors);
       }
 
       if (url.pathname === '/api/mr/token' && request.method === 'GET') return await handleMrToken(request, env);

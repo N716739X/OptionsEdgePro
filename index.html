@@ -2437,6 +2437,21 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
         <div class="alerts-panel-head">A-grade setups</div>
         <button type="button" class="settings-item" role="menuitem" id="alerts-toggle-grade-btn" onclick="toggleAGradeAlerts()">A-grade alerts: Off</button>
         <p id="a-grade-alerts-hint" class="settings-hint" style="margin:0 12px 8px;font-size:11px;color:var(--text-muted);line-height:1.35"></p>
+        <div class="settings-sep" role="separator"></div>
+        <div class="alerts-panel-head">Text me A-grade alerts</div>
+        <p id="sms-alerts-status" class="settings-hint" style="margin:0 12px 8px;font-size:11px;color:var(--text-muted);line-height:1.35">Texting not set up yet</p>
+        <div class="sms-alerts-form" id="sms-alerts-form" style="padding:0 12px 10px">
+          <label class="sms-alerts-label" style="display:block;font-size:11px;color:var(--text-muted);margin:0 0 4px">US mobile number</label>
+          <input type="tel" id="sms-alerts-phone" class="sms-alerts-phone" inputmode="tel" autocomplete="tel" placeholder="555 123 4567" style="width:100%;box-sizing:border-box;margin-bottom:8px;padding:6px 8px;font-size:12px;border-radius:6px;border:1px solid var(--border2);background:var(--bg)">
+          <label class="sms-alerts-consent" style="display:flex;gap:8px;align-items:flex-start;font-size:11px;color:var(--text-muted);margin:0 0 10px;line-height:1.35">
+            <input type="checkbox" id="sms-alerts-consent" style="margin-top:2px">
+            <span>I agree to receive automated A-grade alert texts from OptionsEdge Pro at this number. Msg &amp; data rates may apply. Reply STOP to opt out, HELP for help. Up to ~10 msgs/day.</span>
+          </label>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">
+            <button type="button" class="settings-item" id="sms-alerts-save-btn" style="flex:1 1 auto" onclick="saveSmsAlertsSettings(true)">Save</button>
+            <button type="button" class="settings-item" id="sms-alerts-off-btn" style="flex:1 1 auto" onclick="saveSmsAlertsSettings(false)">Turn off</button>
+          </div>
+        </div>
         <div id="holding-alerts-section" hidden>
           <div class="settings-sep" role="separator"></div>
           <div class="alerts-panel-head">Holding alert inbox</div>
@@ -3152,6 +3167,7 @@ function authSuccess(data) {
   if (billingBtn) billingBtn.style.display = data.hasBilling ? '' : 'none';
   refreshSettingsAvatar();
   loadBrokerageFeatureFlag();
+  loadSmsAlertsSettings();
   // Now that we have a valid token, load the dashboard data
   refreshDashboard();
   scheduleHoldingsMrRefresh();
@@ -12735,6 +12751,7 @@ function toggleAlertsPanel(ev) {
   closeSettingsMenu();
   panel.hidden = !opening;
   if (opening && _brokerageEnabled && _authToken) loadHoldingAlerts(false);
+  if (opening && _authToken) loadSmsAlertsSettings();
 }
 document.addEventListener('click', function(e) {
   var wrap = document.getElementById('alerts-menu-wrap');
@@ -12882,6 +12899,7 @@ function agaProcessGradeMap(gradesByKey) {
   fires.forEach(function(key) {
     dedupe.keys[key] = true;
     agaFireNotification(_aGradePayloadByKey[key]);
+    agaMaybeSendSms(_aGradePayloadByKey[key]);
   });
   agaPersistDayDedupe(dedupe);
 }
@@ -12947,6 +12965,86 @@ function updateAlertBtn() {
   var gt = document.getElementById('alerts-toggle-grade-btn');
   if (gt) gt.textContent = 'A-grade alerts: ' + (_aGradeAlertsOn ? 'On' : 'Off');
   agaUpdateHint();
+}
+var _smsAlertsStatus = 'not_configured';
+var _smsAlertsPhoneLast4 = null;
+function smsAlertsStatusLabel(status) {
+  if (status === 'on') return 'On';
+  if (status === 'off') return 'Off';
+  return 'Texting not set up yet';
+}
+function updateSmsAlertsStatusUi() {
+  var st = document.getElementById('sms-alerts-status');
+  var form = document.getElementById('sms-alerts-form');
+  if (st) {
+    var label = smsAlertsStatusLabel(_smsAlertsStatus);
+    if (_smsAlertsPhoneLast4) label += ' (···' + _smsAlertsPhoneLast4 + ')';
+    st.textContent = label;
+  }
+  if (form) form.style.opacity = _authToken ? '1' : '0.55';
+}
+async function loadSmsAlertsSettings() {
+  if (!_authToken) {
+    _smsAlertsStatus = 'not_configured';
+    updateSmsAlertsStatusUi();
+    return;
+  }
+  try {
+    var r = await fetch(CF_PROXY + 'api/alerts/sms', { headers: { Authorization: 'Bearer ' + _authToken }, cache: 'no-store' });
+    var d = await r.json();
+    if (!r.ok) return;
+    _smsAlertsStatus = d.status || 'not_configured';
+    _smsAlertsPhoneLast4 = d.phoneLast4 || null;
+    var consentEl = document.getElementById('sms-alerts-consent');
+    if (consentEl && d.consentAt) consentEl.checked = true;
+    updateSmsAlertsStatusUi();
+  } catch (e) {}
+}
+async function saveSmsAlertsSettings(turnOn) {
+  if (!_authToken) {
+    showAppToast('Log in to save text alert settings');
+    return;
+  }
+  var phoneEl = document.getElementById('sms-alerts-phone');
+  var consentEl = document.getElementById('sms-alerts-consent');
+  var phone = phoneEl ? phoneEl.value.trim() : '';
+  var consent = !!(consentEl && consentEl.checked);
+  if (turnOn && (!consent || !phone)) {
+    showAppToast('Enter your mobile number and check the consent box');
+    return;
+  }
+  try {
+    var r = await fetch(CF_PROXY + 'api/alerts/sms', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + _authToken },
+      body: JSON.stringify({ phone: phone || undefined, consent: consent, enabled: !!turnOn }),
+    });
+    var d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Could not save');
+    _smsAlertsStatus = d.status || (turnOn ? 'on' : 'off');
+    _smsAlertsPhoneLast4 = d.phoneLast4 || _smsAlertsPhoneLast4;
+    updateSmsAlertsStatusUi();
+    showAppToast(turnOn ? 'Text alerts on' : 'Text alerts off');
+  } catch (e) {
+    showAppToast(e.message || 'Could not save text alerts');
+  }
+}
+function agaMaybeSendSms(payload) {
+  if (!_authToken || _smsAlertsStatus !== 'on') return;
+  if (!payload || !payload.alertKey) return;
+  var day = agaLocalDayKey();
+  var body = {
+    alertKey: payload.alertKey + '|' + day,
+    ticker: payload.ticker,
+    strategyLabel: agaStrategyTitle(payload.strategyKey, payload.holdingBadge),
+    score: payload.scorePct != null && isFinite(Number(payload.scorePct)) ? Math.round(Number(payload.scorePct)) : null,
+    mr: payload.mr != null && isFinite(Number(payload.mr)) ? Number(payload.mr) : null,
+  };
+  fetch(CF_PROXY + 'api/alerts/sms', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + _authToken },
+    body: JSON.stringify(body),
+  }).catch(function() {});
 }
 function toggleAGradeAlerts() {
   if (typeof Notification === 'undefined') {
