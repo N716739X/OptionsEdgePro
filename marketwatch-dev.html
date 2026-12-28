@@ -5182,6 +5182,7 @@ function pickLeapsByGradeCompare(candidates) {
   if (!cs.length) return { pick: null, compare: null };
   if (cs.length === 1) return { pick: cs[0], compare: { candidates: cs, reason: 'only_leap', pick: cs[0] } };
   var longer = cs[0], shorter = cs[1];
+  if (!shorter) return { pick: longer, compare: { candidates: [longer], reason: 'only_leap', pick: longer } };
   var scoreLong = Number(longer.score), scoreShort = Number(shorter.score);
   var tie = Math.abs(scoreLong - scoreShort) <= LEAPS_SCORE_TIE_POINTS
     || (longer.grade && shorter.grade && longer.grade === shorter.grade);
@@ -5207,6 +5208,7 @@ function leapsMonthYearLabel(expiry) {
 function formatLeapsCompareSummary(compare) {
   if (!compare || !compare.candidates || compare.candidates.length < 2 || !compare.pick) return null;
   var longer = compare.candidates[0], shorter = compare.candidates[1];
+  if (!longer || !shorter) return null;
   var a = leapsMonthYearLabel(longer.expiry), b = leapsMonthYearLabel(shorter.expiry);
   var pickLbl = leapsMonthYearLabel(compare.pick.expiry);
   var base = 'Compared ' + a + ' vs ' + b + ': picked ' + pickLbl;
@@ -5343,6 +5345,7 @@ async function pickLeapsExpiryChains(ticker, price, expirations, options) {
   var top2 = list.slice(0, 2);
   if (!top2.length) return null;
   var candidates = [];
+  var chainsByExp = new Map();
   for (var si = 0; si < top2.length; si++) {
     var exp = top2[si];
     var loaded = await Promise.all([
@@ -5350,6 +5353,7 @@ async function pickLeapsExpiryChains(ticker, price, expirations, options) {
       fetchChain(ticker, exp, 'put').catch(function() { return null; })
     ]);
     var callChain = loaded[0], putChain = loaded[1];
+    chainsByExp.set(exp, { callChain: callChain, putChain: putChain });
     var dte = dteFromStr(exp);
     var metrics = strategy === 'msl'
       ? mslLeapsGradeMetrics(price, options.meanRev, callChain, putChain, options.week52H, dte)
@@ -5360,9 +5364,38 @@ async function pickLeapsExpiryChains(ticker, price, expirations, options) {
       score: metrics.score, grade: metrics.grade, legOiSum: metrics.legOiSum
     });
   }
-  if (!candidates.length) return null;
+  if (!candidates.length) {
+    var fallback = pickLeapsFallbackExpiry(top2, chainsByExp);
+    if (!fallback && strategy === 'msl') {
+      var wider = (expirations || []).filter(function(e) {
+        var dW = dteFromStr(e);
+        return dW != null && dW > 365 && top2.indexOf(e) < 0;
+      });
+      wider.sort(function(a, b) { return dteFromStr(b) - dteFromStr(a); });
+      if (wider.length) {
+        var expW = wider[0];
+        var loadedW = await Promise.all([
+          fetchChain(ticker, expW, 'call').catch(function() { return null; }),
+          fetchChain(ticker, expW, 'put').catch(function() { return null; })
+        ]);
+        fallback = pickLeapsFallbackExpiry([expW], new Map([[expW, { callChain: loadedW[0], putChain: loadedW[1] }]]));
+      }
+    }
+    if (!fallback) return { error: 'No LEAPS expiry had a scorable MSL/SL chain. Try another expiry from the dropdown.' };
+    return {
+      expiry: fallback.expiry,
+      dte: dteFromStr(fallback.expiry),
+      callChain: fallback.callChain,
+      putChain: fallback.putChain,
+      oiPick: false,
+      compareLine: null,
+      compareWhy: [],
+      fallback: true
+    };
+  }
   var cmp = pickLeapsByGradeCompare(candidates);
   var pick = cmp.pick || candidates[0];
+  if (!pick) return { error: 'Could not pick a LEAPS expiry — try choosing one manually.' };
   var chosen = candidates.find(function(c) { return c.expiry === pick.expiry; }) || candidates[0];
   return {
     expiry: chosen.expiry,
@@ -5370,9 +5403,23 @@ async function pickLeapsExpiryChains(ticker, price, expirations, options) {
     callChain: chosen.callChain,
     putChain: chosen.putChain,
     oiPick: false,
-    compareLine: candidates.length >= 2 ? formatLeapsCompareSummary(cmp.compare) : null,
+    compareLine: (candidates.length >= 2 && cmp.compare && cmp.compare.candidates && cmp.compare.candidates.length >= 2)
+      ? formatLeapsCompareSummary(cmp.compare) : null,
     compareWhy: formatLeapsCompareWhyLines(cmp.compare)
   };
+}
+function pickLeapsFallbackExpiry(triedExpiries, chainsByExpiry) {
+  var list = triedExpiries || [];
+  for (var i = 0; i < list.length; i++) {
+    var exp = list[i];
+    var row = chainsByExpiry && chainsByExpiry.get ? chainsByExpiry.get(exp) : null;
+    if (!row) continue;
+    var callChain = row.callChain, putChain = row.putChain;
+    if (callChain && putChain && callChain.strike && putChain.strike && callChain.strike.length && putChain.strike.length) {
+      return { expiry: exp, callChain: callChain, putChain: putChain, fallback: true };
+    }
+  }
+  return null;
 }
 function leapsCompareCardNote(d, strategy) {
   var line = strategy === 'msl' ? d.mslLeapsCompareLine : (strategy === 'synth' ? d.synthLeapsCompareLine : null);
@@ -13919,6 +13966,10 @@ async function runMslPhase3(ticker) {
     var pd = { price: d.price, meanRev: fourHourMR, ivRank: d.ivRank };
     var expirations = d.expirations || await fetchExpirations(ticker);
     var leapsPick = await pickLeapsExpiryChains(ticker, pd.price, expirations, { strategy: 'msl', meanRev: fourHourMR, week52H: d.week52H });
+    if (leapsPick && leapsPick.error) {
+      console.warn('[MSLp3]', ticker, leapsPick.error);
+      return;
+    }
     if (!leapsPick || !leapsPick.callChain || !leapsPick.putChain) {
       console.warn('[MSLp3]', ticker, 'no LEAPS expiry >365 among', (expirations || []).length, 'expiries');
       return;
@@ -14288,12 +14339,17 @@ function refreshDashboard(forceRefresh) {
     // Update tier from server response
     if (data.tier) { _userTier = data.tier; applyTierUI(); }
     (data.scores || []).forEach(function(s) {
-      if (s.error) {
-        console.warn(s.ticker + ':', s.error);
-        cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 0, error: String(s.error).substring(0, 80) };
-        return;
+      try {
+        if (s.error) {
+          console.warn(s.ticker + ':', s.error);
+          cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 0, error: String(s.error).substring(0, 80) };
+          return;
+        }
+        applyServerScores(s);
+      } catch (applyErr) {
+        console.error('applyServerScores failed for', s.ticker, applyErr);
+        cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, error: 'Could not render score card' };
       }
-      applyServerScores(s);
     });
     renderColumns();
     // Trigger phase 3 for top LEAPS/Synth tickers
@@ -15623,6 +15679,7 @@ async function runSynth(forceTicker, overrideExpiry) {
       callChain = loadedPick[0]; putChain = loadedPick[1];
     } else {
       var leapsAutoSy = await pickLeapsExpiryChains(ticker, pd.price, expirations, { strategy: 'synth', meanRev: pd.meanRev });
+      if (leapsAutoSy && leapsAutoSy.error) throw new Error(leapsAutoSy.error);
       if (!leapsAutoSy) throw new Error('No LEAPS expiry found for auto-pick.');
       bestExpiry = leapsAutoSy.expiry;
       callChain = leapsAutoSy.callChain;
@@ -16622,6 +16679,7 @@ async function runMsl(forceTicker, overrideExpiry) {
       putChain = mslFilterRoundStrikes(results[1], pd.price);
     } else {
       var leapsAutoMsl = await pickLeapsExpiryChains(ticker, pd.price, expirations, { strategy: 'msl', meanRev: pd.meanRev, week52H: pd.week52H });
+      if (leapsAutoMsl && leapsAutoMsl.error) throw new Error(leapsAutoMsl.error);
       if (!leapsAutoMsl && !mslExp.length) throw new Error('No expirations beyond 1 year.');
       if (!leapsAutoMsl) bestExpiry = mslExp[0];
       else {
@@ -16848,7 +16906,7 @@ async function runMsl(forceTicker, overrideExpiry) {
     // 10% rule compares the MSL breakeven to a true same-strike ATM synthetic long
     // (Course 301 — the same structure as the SL vs MSL tab), not a synthetic built on this deep-ITM call.
     var beMSL = breakeven;
-    var atmSl = sameStrikeAtmSynthetic(pd.price, results[0], results[1]);
+    var atmSl = sameStrikeAtmSynthetic(pd.price, callChain, putChain);
     var beSL = atmSl ? atmSl.breakeven : null;
     var beDiffPct = breakevenGapPct(beMSL, beSL);
     var beWithin10 = breakevenWithin10(beMSL, beSL);
