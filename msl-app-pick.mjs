@@ -1,9 +1,11 @@
 /**
- * App strike picks for MSL compare/analyzer (Course 301 L3–L5, MM82).
+ * App strike picks for MSL compare/analyzer (Course 301 L3–L5).
+ * SYNC: marketwatch-dev.html mslPickPutSpread, worker scoreMslChains import.
  */
 
 export const PUT_CREDIT_PASS = 50;
 export const PUT_CREDIT_FLOOR = 42;
+export const PUT_WIDTH_MAX_PCT = 0.20;
 
 function chainStrike(chain, i) {
   return chain.strike?.[i] ?? null;
@@ -16,64 +18,99 @@ function chainOi(chain, i) {
   return chain.openInterest?.[i] ?? 0;
 }
 
-/** Short put ATM; long put for credit ≥42% of width (prefer ~20% width). */
+/** Listed short puts at or below spot: ATM (highest ≤ spot) and one strike lower. */
+export function mslShortPutCandidateIndices(putChain, price) {
+  const strike = putChain.strike || [];
+  const mid = putChain.mid || [];
+  const atOrBelow = [];
+  for (let i = 0; i < strike.length; i++) {
+    if (strike[i] == null || mid[i] == null || mid[i] <= 0) continue;
+    if (Number(strike[i]) <= Number(price)) atOrBelow.push(i);
+  }
+  if (!atOrBelow.length) return [];
+  atOrBelow.sort((a, b) => strike[b] - strike[a]);
+  const out = [atOrBelow[0]];
+  if (atOrBelow.length > 1) out.push(atOrBelow[1]);
+  return out;
+}
+
+export function compareMslPutSpreadCandidates(a, b) {
+  const aOk = a.cr >= PUT_CREDIT_FLOOR;
+  const bOk = b.cr >= PUT_CREDIT_FLOOR;
+  if (aOk !== bOk) return aOk ? -1 : 1;
+  const a50 = a.cr >= PUT_CREDIT_PASS;
+  const b50 = b.cr >= PUT_CREDIT_PASS;
+  if (a50 !== b50) return a50 ? -1 : 1;
+  const aDist = a.cr >= PUT_CREDIT_PASS ? a.cr - PUT_CREDIT_PASS : PUT_CREDIT_PASS - a.cr;
+  const bDist = b.cr >= PUT_CREDIT_PASS ? b.cr - PUT_CREDIT_PASS : PUT_CREDIT_PASS - b.cr;
+  if (Math.abs(aDist - bDist) > 1e-9) return aDist < bDist ? -1 : 1;
+  if (a.w !== b.w) return a.w < b.w ? -1 : 1;
+  if (a.spreadRisk !== b.spreadRisk) return a.spreadRisk < b.spreadRisk ? -1 : 1;
+  if (a.oi !== b.oi) return a.oi > b.oi ? -1 : 1;
+  if (a.sIdx !== b.sIdx) return strikeRank(a.sIdx, b.sIdx);
+  return 0;
+}
+
+function strikeRank(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Short put at or one strike below spot; long put width ≤20% of price, credit ≥42% (prefer ~50%).
+ */
 export function pickMslPutSpread(putChain, price) {
   const strike = putChain.strike || [];
   const mid = putChain.mid || [];
   const oi = putChain.openInterest || [];
-  let sIdx = -1;
-  let sBest = Infinity;
-  for (let i = 0; i < strike.length; i++) {
-    if (strike[i] == null || mid[i] == null || mid[i] <= 0) continue;
-    const d = Math.abs(strike[i] - price);
-    if (d < sBest) {
-      sBest = d;
-      sIdx = i;
-    }
-  }
-  if (sIdx < 0) return { soldPutIdx: -1, boughtPutIdx: -1, putCreditPct: null };
-  const Sk = strike[sIdx];
-  const Sm = mid[sIdx];
-  const minW = price * 0.1;
-  const maxW = price * 0.3;
-  const targetW = price * 0.2;
+  const maxW = Number(price) * PUT_WIDTH_MAX_PCT;
   let best = null;
-  for (let li = 0; li < strike.length; li++) {
-    const Lk = strike[li];
-    const Lm = mid[li];
-    if (Lk == null || Lm == null || Lm <= 0 || Lk >= Sk) continue;
-    const w = Sk - Lk;
-    if (w < minW || w > maxW) continue;
-    const c = {
-      li,
-      cr: ((Sm - Lm) / w) * 100,
-      wdiff: Math.abs(w - targetW),
-      oi: oi[li] != null ? oi[li] : 0,
-    };
-    if (!best) {
-      best = c;
-      continue;
+  let bestShort = -1;
+
+  for (const sIdx of mslShortPutCandidateIndices(putChain, price)) {
+    const Sk = strike[sIdx];
+    const Sm = mid[sIdx];
+    for (let li = 0; li < strike.length; li++) {
+      const Lk = strike[li];
+      const Lm = mid[li];
+      if (Lk == null || Lm == null || Lm <= 0 || Lk >= Sk) continue;
+      const w = Sk - Lk;
+      if (w <= 0 || w > maxW) continue;
+      const credit = Sm - Lm;
+      const cr = (credit / w) * 100;
+      if (cr < PUT_CREDIT_FLOOR) continue;
+      const c = {
+        li,
+        sIdx,
+        cr,
+        w,
+        wPct: (w / price) * 100,
+        spreadRisk: w - credit,
+        oi: oi[li] != null ? oi[li] : 0,
+      };
+      if (!best) {
+        best = c;
+        bestShort = sIdx;
+        continue;
+      }
+      if (compareMslPutSpreadCandidates(c, best) < 0) {
+        best = c;
+        bestShort = sIdx;
+      }
     }
-    const aOk = c.cr >= PUT_CREDIT_FLOOR;
-    const bOk = best.cr >= PUT_CREDIT_FLOOR;
-    if (aOk !== bOk) {
-      if (aOk) best = c;
-      continue;
-    }
-    if (Math.abs(c.wdiff - best.wdiff) > 1e-9) {
-      if (c.wdiff < best.wdiff) best = c;
-      continue;
-    }
-    if (c.cr !== best.cr) {
-      if (c.cr > best.cr) best = c;
-      continue;
-    }
-    if (c.oi > best.oi) best = c;
   }
+
   const putCreditPct = best ? best.cr : null;
   return best
-    ? { soldPutIdx: sIdx, boughtPutIdx: best.li, putCreditPct }
-    : { soldPutIdx: sIdx, boughtPutIdx: -1, putCreditPct: null };
+    ? {
+      soldPutIdx: bestShort,
+      boughtPutIdx: best.li,
+      putCreditPct,
+      spreadWidth: best.w,
+      spreadWidthPct: best.wPct,
+      soldPutStrike: strike[bestShort],
+      boughtPutStrike: strike[best.li],
+    }
+    : { soldPutIdx: -1, boughtPutIdx: -1, putCreditPct: null };
 }
 
 /** Deep ITM call closest to ~50/50 intrinsic/extrinsic (OI-weighted). */
