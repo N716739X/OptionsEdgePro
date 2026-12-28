@@ -278,6 +278,42 @@ header {
   line-height: 1.35;
 }
 .sms-alerts-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.a-grade-strategy-pick { padding: 0 12px 10px; }
+.a-grade-strategy-pick-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+.a-grade-strategy-pick-links .linkish {
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font-size: 11px;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+.a-grade-strategy-pick-links .linkish:hover,
+.a-grade-strategy-pick-links .linkish:focus {
+  text-decoration: underline;
+  outline: none;
+}
+.a-grade-strategy-check {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+  font-size: 11px;
+  color: var(--text);
+  margin: 5px 0;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.a-grade-strategy-check input { margin-top: 2px; accent-color: var(--accent); }
 .alerts-panel-head {
   font-size: 10px;
   text-transform: uppercase;
@@ -2478,6 +2514,18 @@ input, textarea, select { -webkit-user-select: text; user-select: text; }
         <div class="alerts-panel-head">A-grade setups</div>
         <button type="button" class="settings-item" id="alerts-toggle-grade-btn" onclick="toggleAGradeAlerts()">A-grade alerts: Off</button>
         <p id="a-grade-alerts-hint" class="settings-hint" style="margin:0 12px 8px;font-size:11px;color:var(--text-muted);line-height:1.35"></p>
+        <div class="a-grade-strategy-pick" id="a-grade-strategy-pick">
+          <div class="a-grade-strategy-pick-head">
+            <span>Alert me for:</span>
+            <span class="a-grade-strategy-pick-links">
+              <button type="button" class="linkish" onclick="setAGradeStrategiesAll(true)">All</button>
+              ·
+              <button type="button" class="linkish" onclick="setAGradeStrategiesAll(false)">None</button>
+            </span>
+          </div>
+          <div id="a-grade-strategy-checkboxes"></div>
+          <p id="a-grade-strategy-hint" class="settings-hint" style="margin:6px 0 0;font-size:11px;color:var(--text-muted);line-height:1.35"></p>
+        </div>
         <div class="settings-sep" role="separator"></div>
         <div class="alerts-panel-head">Text me A-grade alerts</div>
         <p id="sms-alerts-status" class="settings-hint" style="margin:0 12px 8px;font-size:11px;color:var(--text-muted);line-height:1.35">Texting not set up yet</p>
@@ -12867,6 +12915,7 @@ wireAlertsPanelInteraction();
 
 document.addEventListener('DOMContentLoaded', function() {
   wireAlertsPanelInteraction();
+  initAGradeStrategyPick();
   loadBrokerageFeatureFlag();
   setInterval(function() {
     if (_brokerageEnabled && _authToken) loadHoldingAlerts(false);
@@ -12876,6 +12925,7 @@ document.addEventListener('DOMContentLoaded', function() {
 // ── A-grade alerts (Web Notifications + in-app toast). SYNC: a-grade-alerts.mjs ──
 var A_GRADE_DEDUPE_STORAGE = 'oep-a-grade-alerted-v1';
 var A_GRADE_PREFS_KEY = 'owp-a-grade-alerts';
+var A_GRADE_STRATEGIES_KEY = 'owp-a-grade-alert-strategies';
 var HOLDINGS_A_SCORE_MIN = 85;
 var _aGradeAlertsOn = false;
 var _aGradeSessionPrev = {};
@@ -12952,13 +13002,152 @@ function agaUpdateHint() {
   if (!el) return;
   if (typeof Notification === 'undefined') {
     el.textContent = 'Desktop alerts need a browser that supports notifications. Toasts still appear in the app.';
+    agaUpdateStrategyHint();
     return;
   }
   if (Notification.permission === 'denied') {
     el.textContent = 'Notifications are blocked in browser settings. Toasts still appear in the app.';
+    agaUpdateStrategyHint();
     return;
   }
   el.textContent = _aGradeAlertsOn ? 'You’ll get a desktop alert and toast when a setup newly hits A.' : 'A-grade toasts are off.';
+  agaUpdateStrategyHint();
+}
+var _aGradeAlertStrategies = null;
+var _agaStrategiesSaveTimer = null;
+var A_GRADE_STRATEGY_OPTIONS = [
+  { id: 'put|income', label: 'CSP Income' },
+  { id: 'put|accumulation', label: 'CSP Accumulation' },
+  { id: 'cc', label: 'Covered Calls' },
+  { id: 'synth', label: 'Synthetic Long (SL)' },
+  { id: 'msl', label: 'Modified Synthetic Long (MSL)' },
+  { id: 'holding|CSP', label: 'My Holdings — Cash-Secured Puts' },
+  { id: 'holding|CC', label: 'My Holdings — Covered Calls' },
+  { id: 'holding|SL', label: 'My Holdings — Synthetic Long (SL)' },
+  { id: 'holding|MSL', label: 'My Holdings — MSL' },
+  { id: 'holding|Collar', label: 'Collars' },
+];
+function agaLoadStrategiesLocal() {
+  try {
+    var raw = localStorage.getItem(A_GRADE_STRATEGIES_KEY);
+    if (raw == null) return null;
+    var a = JSON.parse(raw);
+    if (!Array.isArray(a)) return null;
+    return agaNormalizeStrategySelection(a);
+  } catch (e) { return null; }
+}
+function agaPersistStrategiesLocal(sel) {
+  try {
+    if (sel == null) localStorage.removeItem(A_GRADE_STRATEGIES_KEY);
+    else localStorage.setItem(A_GRADE_STRATEGIES_KEY, JSON.stringify(sel));
+  } catch (e) {}
+}
+function agaNormalizeStrategySelection(sel) {
+  if (sel == null) return null;
+  if (!Array.isArray(sel)) return null;
+  if (sel.length === 0) return [];
+  var valid = {};
+  A_GRADE_STRATEGY_OPTIONS.forEach(function(o) { valid[o.id] = true; });
+  var uniq = [];
+  sel.forEach(function(id) {
+    if (valid[id] && uniq.indexOf(id) < 0) uniq.push(id);
+  });
+  if (!uniq.length) return [];
+  if (uniq.length >= A_GRADE_STRATEGY_OPTIONS.length) return null;
+  return uniq;
+}
+function agaIsStrategyAlertEnabled(strategyId) {
+  if (_aGradeAlertStrategies == null) return true;
+  if (!Array.isArray(_aGradeAlertStrategies)) return true;
+  if (!_aGradeAlertStrategies.length) return false;
+  return _aGradeAlertStrategies.indexOf(strategyId) >= 0;
+}
+function agaResolveAlertStrategyId(payload) {
+  if (!payload) return '';
+  var sk = String(payload.strategyKey || '');
+  if (sk.indexOf('holding|') === 0) {
+    var badge = payload.holdingBadge;
+    return badge ? 'holding|' + badge : sk;
+  }
+  return sk;
+}
+function agaUpdateStrategyHint() {
+  var el = document.getElementById('a-grade-strategy-hint');
+  if (!el) return;
+  if (_aGradeAlertStrategies != null && Array.isArray(_aGradeAlertStrategies) && !_aGradeAlertStrategies.length) {
+    el.textContent = 'No strategies selected — you won\'t get A-grade alerts';
+    el.style.color = 'var(--warn, #e8a020)';
+  } else {
+    el.textContent = '';
+    el.style.color = 'var(--text-muted)';
+  }
+}
+function renderAGradeStrategyPick() {
+  var box = document.getElementById('a-grade-strategy-checkboxes');
+  if (!box) return;
+  box.innerHTML = '';
+  var selected = _aGradeAlertStrategies;
+  var allOn = selected == null;
+  A_GRADE_STRATEGY_OPTIONS.forEach(function(opt) {
+    var label = document.createElement('label');
+    label.className = 'a-grade-strategy-check';
+    var cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = opt.id;
+    cb.checked = allOn || (Array.isArray(selected) && selected.indexOf(opt.id) >= 0);
+    cb.addEventListener('change', onAGradeStrategyCheckboxChange);
+    label.appendChild(cb);
+    label.appendChild(document.createTextNode(opt.label));
+    box.appendChild(label);
+  });
+  agaUpdateStrategyHint();
+}
+function agaCurrentStrategySelectionFromUi() {
+  var box = document.getElementById('a-grade-strategy-checkboxes');
+  if (!box) return null;
+  var ids = [];
+  box.querySelectorAll('input[type=checkbox]').forEach(function(cb) {
+    if (cb.checked) ids.push(cb.value);
+  });
+  return ids;
+}
+function onAGradeStrategyCheckboxChange() {
+  _aGradeAlertStrategies = agaNormalizeStrategySelection(agaCurrentStrategySelectionFromUi());
+  agaPersistStrategiesLocal(_aGradeAlertStrategies);
+  agaUpdateStrategyHint();
+  agaScheduleStrategiesServerSave();
+}
+function agaScheduleStrategiesServerSave() {
+  if (!_authToken) return;
+  if (_agaStrategiesSaveTimer) clearTimeout(_agaStrategiesSaveTimer);
+  _agaStrategiesSaveTimer = setTimeout(agaSaveStrategiesServer, 400);
+}
+async function agaSaveStrategiesServer() {
+  if (!_authToken) return;
+  try {
+    await fetch(CF_PROXY + 'api/alerts/sms', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + _authToken },
+      body: JSON.stringify({ strategies: _aGradeAlertStrategies }),
+    });
+  } catch (e) {}
+}
+function setAGradeStrategiesAll(all) {
+  _aGradeAlertStrategies = all ? null : [];
+  agaPersistStrategiesLocal(_aGradeAlertStrategies);
+  renderAGradeStrategyPick();
+  agaScheduleStrategiesServerSave();
+}
+function agaApplyServerStrategies(strategies) {
+  if (strategies === undefined) return;
+  if (strategies == null) _aGradeAlertStrategies = null;
+  else if (Array.isArray(strategies)) _aGradeAlertStrategies = agaNormalizeStrategySelection(strategies);
+  agaPersistStrategiesLocal(_aGradeAlertStrategies);
+  renderAGradeStrategyPick();
+}
+function initAGradeStrategyPick() {
+  _aGradeAlertStrategies = agaLoadStrategiesLocal();
+  renderAGradeStrategyPick();
 }
 function agaNavigate(payload) {
   if (!payload) return;
@@ -13003,9 +13192,12 @@ function agaProcessGradeMap(gradesByKey) {
   _aGradeSessionPrev = nextPrev;
   if (!fires.length) return;
   fires.forEach(function(key) {
+    var payload = _aGradePayloadByKey[key];
+    var sid = agaResolveAlertStrategyId(payload);
+    if (!agaIsStrategyAlertEnabled(sid)) return;
     dedupe.keys[key] = true;
-    agaFireNotification(_aGradePayloadByKey[key]);
-    agaMaybeSendSms(_aGradePayloadByKey[key]);
+    agaFireNotification(payload);
+    agaMaybeSendSms(payload);
   });
   agaPersistDayDedupe(dedupe);
 }
@@ -13120,6 +13312,7 @@ async function loadSmsAlertsSettings() {
     if (phoneEl && !phoneEl.dataset.draft && d.phoneLast4 && !phoneEl.value) {
       phoneEl.placeholder = '···' + d.phoneLast4 + ' saved on server';
     }
+    if (d.strategies !== undefined) agaApplyServerStrategies(d.strategies);
     updateSmsAlertsStatusUi();
   } catch (e) {}
 }
@@ -13157,10 +13350,13 @@ function agaMaybeSendSms(payload) {
   if (!_authToken || _smsAlertsStatus !== 'on') return;
   if (!payload || !payload.alertKey) return;
   var day = agaLocalDayKey();
+  var sid = agaResolveAlertStrategyId(payload);
+  if (!agaIsStrategyAlertEnabled(sid)) return;
   var body = {
     alertKey: payload.alertKey + '|' + day,
     ticker: payload.ticker,
     strategyLabel: agaStrategyTitle(payload.strategyKey, payload.holdingBadge),
+    strategyId: sid,
     score: payload.scorePct != null && isFinite(Number(payload.scorePct)) ? Math.round(Number(payload.scorePct)) : null,
     mr: payload.mr != null && isFinite(Number(payload.mr)) ? Number(payload.mr) : null,
   };

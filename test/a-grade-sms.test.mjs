@@ -5,6 +5,7 @@ import {
   SMS_DAILY_CAP,
   buildSmsDedupeRowKey,
   evaluateSmsSendGate,
+  evaluateSmsStrategyAllowed,
   formatSmsAGradeMessage,
   normalizeUsPhoneE164,
   parseTwilioInboundForm,
@@ -13,6 +14,7 @@ import {
   validateSmsSendBody,
   validateSmsSettingsBody,
 } from '../a-grade-sms.mjs';
+import { parseStrategiesJson } from '../a-grade-strategy-filter.mjs';
 
 test('normalizeUsPhoneE164 accepts common US formats', () => {
   assert.equal(normalizeUsPhoneE164('5551234567'), '+15551234567');
@@ -37,11 +39,38 @@ test('validateSmsSendBody requires alert fields', () => {
     alertKey: 'NVDA|put|income|2026-12-28',
     ticker: 'nvda',
     strategyLabel: 'CSP Income',
+    strategyId: 'put|income',
     score: 87,
     mr: -2.1,
   });
   assert.equal(ok.ok, true);
   assert.equal(ok.ticker, 'NVDA');
+  assert.equal(ok.strategyId, 'put|income');
+});
+
+test('validateSmsSendBody requires strategyId', () => {
+  const missing = validateSmsSendBody({
+    alertKey: 'k',
+    ticker: 'AAPL',
+    strategyLabel: 'MSL',
+  });
+  assert.equal(missing.ok, false);
+});
+
+test('evaluateSmsStrategyAllowed respects stored strategies', () => {
+  const prefsAll = { strategies: null };
+  assert.deepEqual(evaluateSmsStrategyAllowed(prefsAll, 'msl'), { ok: true });
+  const prefsSub = { strategies: '["msl","holding|Collar"]' };
+  assert.deepEqual(evaluateSmsStrategyAllowed(prefsSub, 'msl'), { ok: true });
+  assert.deepEqual(evaluateSmsStrategyAllowed(prefsSub, 'cc'), { ok: false, reason: 'strategy_filtered' });
+  const prefsNone = { strategies: '[]' };
+  assert.deepEqual(evaluateSmsStrategyAllowed(prefsNone, 'msl'), { ok: false, reason: 'strategy_filtered' });
+});
+
+test('parseStrategiesJson for PUT body arrays', () => {
+  const p = parseStrategiesJson(['msl']);
+  assert.equal(p.ok, true);
+  assert.deepEqual(p.strategies, ['msl']);
 });
 
 test('evaluateSmsSendGate paths', () => {
@@ -126,4 +155,6 @@ test('HTML exposes SMS alerts UI and client send hook', () => {
   assert.match(html, /api\/alerts\/sms/);
   assert.match(html, /function saveSmsAlertsSettings\(/);
   assert.match(html, /sms-alerts-consent/);
+  assert.match(html, /a-grade-strategy-pick/);
+  assert.match(html, /strategyId/);
 });
