@@ -3437,9 +3437,11 @@ async function pickComparedLeapsExpiry({
 }) {
   const exps = topTwoExpiries(rawExpirations, minDte, dteFromStr, now);
   if (!exps.length) return { pick: null, compare: null, compareLine: null, whyLines: [] };
+  await Promise.all(exps.map(async (exp) => {
+    if (!chainCache.has(exp)) chainCache.set(exp, await loadLeapsChain(exp));
+  }));
   const candidates = [];
   for (const exp of exps) {
-    if (!chainCache.has(exp)) chainCache.set(exp, await loadLeapsChain(exp));
     const { call, put } = chainCache.get(exp) || {};
     const dte = dteFromStr(exp, now);
     const scored = scoreFn(...scorePrefixArgs, exp, dte, call, put);
@@ -4039,33 +4041,46 @@ export async function scoreTicker(ticker, env, mrRecord) {
 
   // Auto-pick: score the two furthest LEAPS per strategy (SL >365d, MSL >730d), pick higher grade.
   async function loadLeapsChain(exp) {
-    const both = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + exp + '&token=' + env.MD_TOKEN).catch(() => null);
+    const base = 'https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + exp + '&token=' + env.MD_TOKEN;
+    const both = await cachedFetch(base).catch(() => null);
     const split = splitChainBySide(both);
     if (split) return { call: neutralOi(split.call), put: neutralOi(split.put) };
-    const lc = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + exp + '&side=call&token=' + env.MD_TOKEN).catch(() => null);
-    const lp = await cachedFetch('https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + exp + '&side=put&token=' + env.MD_TOKEN).catch(() => null);
+    const sideBase = base + '&';
+    const [lc, lp] = await Promise.all([
+      cachedFetch(sideBase + 'side=call').catch(() => null),
+      cachedFetch(sideBase + 'side=put').catch(() => null),
+    ]);
     return { call: neutralOi(lc), put: neutralOi(lp) };
   }
   const leapsChainCache = new Map();
   const leapsNow = new Date(scoreNow);
-  const synthLeaps = await pickComparedLeapsExpiry({
-    rawExpirations: expirations,
-    minDte: SYNTH_LEAPS_MIN_DTE,
-    scoreFn: scoreSynthChains,
-    scorePrefixArgs: [price, weeklyMeanRev],
-    loadLeapsChain,
-    chainCache: leapsChainCache,
-    now: leapsNow,
-  });
-  const mslLeaps = await pickComparedLeapsExpiry({
-    rawExpirations: expirations,
-    minDte: MSL_LEAPS_MIN_DTE,
-    scoreFn: (p, mrArg, exp, dte, call, put) => scoreMslChains(p, mrArg, exp, dte, call, put, week52H),
-    scorePrefixArgs: [price, meanRev],
-    loadLeapsChain,
-    chainCache: leapsChainCache,
-    now: leapsNow,
-  });
+  const synthExpList = topTwoExpiries(expirations, SYNTH_LEAPS_MIN_DTE, dteFromStr, leapsNow);
+  const mslExpList = topTwoExpiries(expirations, MSL_LEAPS_MIN_DTE, dteFromStr, leapsNow);
+  const leapsExpUnion = [...new Set([...synthExpList, ...mslExpList])];
+  const seededIvPromise = computeIvRank(env, ticker, todayAtmIv);
+  await Promise.all(leapsExpUnion.map(async (exp) => {
+    if (!leapsChainCache.has(exp)) leapsChainCache.set(exp, await loadLeapsChain(exp));
+  }));
+  const [synthLeaps, mslLeaps] = await Promise.all([
+    pickComparedLeapsExpiry({
+      rawExpirations: expirations,
+      minDte: SYNTH_LEAPS_MIN_DTE,
+      scoreFn: scoreSynthChains,
+      scorePrefixArgs: [price, weeklyMeanRev],
+      loadLeapsChain,
+      chainCache: leapsChainCache,
+      now: leapsNow,
+    }),
+    pickComparedLeapsExpiry({
+      rawExpirations: expirations,
+      minDte: MSL_LEAPS_MIN_DTE,
+      scoreFn: (p, mrArg, exp, dte, call, put) => scoreMslChains(p, mrArg, exp, dte, call, put, week52H),
+      scorePrefixArgs: [price, meanRev],
+      loadLeapsChain,
+      chainCache: leapsChainCache,
+      now: leapsNow,
+    }),
+  ]);
   const synthPick = synthLeaps.pick;
   const mslPick = mslLeaps.pick;
   let synthExpiry = synthPick ? synthPick.expiry : null;
@@ -4088,7 +4103,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
   // 'proxy' only when this ticker has neither a seed nor accumulated samples.
   let ivRankSource = 'proxy';
   let ivSamples = 0;
-  const seededIv = await computeIvRank(env, ticker, todayAtmIv);
+  const seededIv = await seededIvPromise;
   if (seededIv && seededIv.rank != null && (seededIv.source === 'seed' || seededIv.source === 'accum')) {
     ivRank = seededIv.rank;
     ivRankSource = seededIv.source;

@@ -7577,6 +7577,60 @@ function strategyShortLabel(strategy) {
 }
 
 // Build a full rich card for a dashboard column (compact layout on strategy-tab watchlists)
+/* DASHBOARD_SCORE_BADGES_SYNC_START — scripts/sync-dashboard-score-badges-front.mjs */
+function dashScoreNormErr(raw) {
+  var s = String(raw || '').trim();
+  if (!s) return 'No data';
+  if (/scoring timed out/i.test(s)) return 'Scoring timed out';
+  if (/no option chain/i.test(s)) return 'No option chain data';
+  if (/no leaps chain/i.test(s)) return 'No LEAPS chain data';
+  if (/could not load option chains/i.test(s)) return 'No option chain data';
+  if (/msl scoring failed/i.test(s)) return 'MSL scoring failed';
+  if (s.length <= 36) return s;
+  return 'No data';
+}
+
+/** LEAPS-chain failure copy — SL / Synth / MSL only. */
+function dashScoreNormLeapsErr(raw) {
+  var s = String(raw || '').trim();
+  if (!s) return 'No LEAPS chain data';
+  if (/scoring timed out/i.test(s)) return 'Scoring timed out';
+  if (/no leaps|pickleaps|no chain data/i.test(s)) return 'No LEAPS chain data';
+  if (/no option chain|could not load option chains/i.test(s)) return 'No LEAPS chain data';
+  return dashScoreNormErr(s);
+}
+
+/**
+ * @param {object} d cardData row
+ * @param {'put'|'cc'|'synth'|'msl'} strategy
+ * @returns {string|null} badge override, or null to use normal structure badge
+ */
+function dashScoreStrategyBadge(d, strategy) {
+  if (!d || d.loading) return null;
+  var phase = d.phase != null ? d.phase : 0;
+  if (d.scoreError && phase < 2) return null;
+  if (d.scoreError) return dashScoreNormErr(d.scoreError);
+
+  if (strategy === 'put' || strategy === 'cc') {
+    if (phase < 2 && !d.price) return 'Scoring…';
+    return null;
+  }
+  if (strategy === 'synth') {
+    if (d.synthChainError) return dashScoreNormLeapsErr(d.synthChainError);
+    if (d.synthChainIncomplete && !d.synthChainStale) return 'No LEAPS chain data';
+    if (phase < 3 && !d.synthChainStale && d.phase3Failed) return 'No LEAPS chain data';
+    if (phase < 3 && !d.synthChainStale) return 'Scoring…';
+    return null;
+  }
+  if (strategy === 'msl') {
+    if (d.mslChainError) return dashScoreNormLeapsErr(d.mslChainError);
+    if (phase < 3 && !d.mslChainStale && d.phase3Failed) return 'No LEAPS chain data';
+    if (phase < 3 && !d.mslChainStale) return 'Scoring…';
+    return null;
+  }
+  return null;
+}
+/* DASHBOARD_SCORE_BADGES_SYNC_END */
 function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
   var isScored = (strategy === 'put');
   // Grade is recomputed from the flags (and the live MR), not from the stored score,
@@ -7603,17 +7657,18 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
   var badgeCls, badgeTxt, badgeStale = false, badgeScore = true, badgeMr = true;
   var scoreLbl = fmtPts(score) + '/' + fmtPts(totalCriteria);
   var cardStillLoading = !!d.loading || d.phase == null || d.phase < 2;
-  if (!cardStillLoading && d.error) {
+  var stratErrBadge = typeof dashScoreStrategyBadge === 'function' ? dashScoreStrategyBadge(d, strategy) : null;
+  if (!cardStillLoading && stratErrBadge) {
+    if (stratErrBadge === 'Scoring…') {
+      badgeCls = 'badge-watch'; badgeTxt = 'Scoring…'; badgeScore = false; badgeMr = false;
+    } else {
+      badgeCls = 'badge-notready'; badgeTxt = stratErrBadge; badgeScore = false; badgeMr = false;
+    }
+  } else if (!cardStillLoading && d.error && (strategy === 'put' || strategy === 'cc')) {
     badgeCls = 'badge-notready';
-    badgeTxt = (String(d.error).length <= 32) ? String(d.error) : 'No data';
+    badgeTxt = typeof dashScoreNormErr === 'function' ? dashScoreNormErr(d.error) : String(d.error).slice(0, 32);
     badgeScore = false;
     badgeMr = false;
-  } else if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale && d.phase3Failed) {
-    badgeCls = 'badge-notready'; badgeTxt = 'No chain data'; badgeScore = false; badgeMr = false;
-  } else if (strategy === 'msl' && d.phase < 3 && !d.mslChainStale) {
-    badgeCls = 'badge-watch'; badgeTxt = 'Scoring…'; badgeScore = false; badgeMr = false;
-  } else if (strategy === 'synth' && d.synthChainIncomplete && !d.synthChainStale) {
-    badgeCls = 'badge-notready'; badgeTxt = 'No chain data'; badgeScore = false; badgeMr = false;
   } else {
     var band = structureBadgeBandFront(snap, grade, mrTag);
     badgeCls = band.cls; badgeTxt = band.txt;
@@ -14528,13 +14583,24 @@ async function runMslPhase3(ticker) {
   }
 }
 
+function markSynthPhase3Failed(ticker, message) {
+  var d = cardData[ticker];
+  if (!d) return;
+  d.loading = false;
+  if (d.phase == null || d.phase < 2) d.phase = 2;
+  d.phase3Failed = true;
+  if (message) d.synthChainError = String(message).slice(0, 80);
+  renderColumns();
+  scheduleMiniRankingsRefresh();
+}
+
 function markMslPhase3Failed(ticker, message) {
   var d = cardData[ticker];
   if (!d) return;
   d.loading = false;
   if (d.phase == null || d.phase < 2) d.phase = 2;
   d.phase3Failed = true;
-  if (message) d.error = String(message).slice(0, 80);
+  if (message) d.mslChainError = String(message).slice(0, 80);
   renderColumns();
   scheduleMiniRankingsRefresh();
 }
@@ -14546,7 +14612,7 @@ function markWatchlistCardUnresolved(ticker, message) {
     ticker: tk,
     loading: false,
     phase: 2,
-    error: message ? String(message).slice(0, 80) : 'No score data',
+    scoreError: message ? String(message).slice(0, 80) : 'No score data',
     phase3Failed: true
   };
 }
@@ -14823,13 +14889,13 @@ function refreshDashboard(forceRefresh) {
       try {
         if (s.error) {
           console.warn(s.ticker + ':', s.error);
-          cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, error: String(s.error).substring(0, 80), phase3Failed: true };
+          cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, scoreError: String(s.error).substring(0, 80), phase3Failed: true };
           return;
         }
         applyServerScores(s);
       } catch (applyErr) {
         console.error('applyServerScores failed for', s.ticker, applyErr);
-        cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, error: 'Could not render score card', phase3Failed: true };
+        cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, scoreError: 'Could not render score card', phase3Failed: true };
       }
     });
     finalizeWatchlistAfterScores(data.scores || []);
