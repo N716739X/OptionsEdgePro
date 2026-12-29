@@ -98,3 +98,16 @@ test('unavailable label keeps legacy copy', () => {
   const row = shortCallCoverageCritLabel({ status: 'unavailable' });
   assert.match(row.labelHtml, /can't see your shares/);
 });
+
+test('collar and CC analyzers use brokerage holdings coverage row', () => {
+  const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
+  assert.match(dev, /resolveAnalyzerShortCallCoverage/);
+  assert.match(dev, /shortCallCoverageCritRowHtml\(resolveAnalyzerShortCallCoverage\(ticker, cap, expiry\), 'collar'\)/);
+  assert.match(dev, /shortCallCoverageCritRowHtml\(resolveAnalyzerShortCallCoverage\(ticker, ticketStrike, bestExpiry\), 'cc'\)/);
+});
+
+test('index.html stays byte-identical to marketwatch-dev.html', () => {
+  const live = readFileSync(new URL('../index.html', import.meta.url));
+  const devBuf = readFileSync(new URL('../marketwatch-dev.html', import.meta.url));
+  assert.equal(Buffer.compare(devBuf, live), 0);
+});
