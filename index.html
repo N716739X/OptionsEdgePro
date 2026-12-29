@@ -427,6 +427,7 @@ header {
 .holdings-health-summary { flex: 1 1 100%; font-size: 12px; color: var(--text-muted); display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
 .holdings-health-summary strong { color: var(--text); font-weight: 700; }
 .holdings-health-summary .hh-act { color: var(--red); }
+.holdings-health-summary .hh-at-risk { color: var(--yellow); }
 .holdings-health-summary .hh-watch { color: var(--yellow); }
 .holdings-health-summary .hh-good { color: var(--green); }
 .holdings-health-summary .hh-chip { font: inherit; color: inherit; background: none; border: none; padding: 0; cursor: pointer; text-align: left; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
@@ -435,6 +436,7 @@ header {
 .holdings-health-status-wrap { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; min-width: 0; margin-top: 4px; }
 .holdings-health-status-tag { font-size: 10px; font-weight: 800; letter-spacing: 0.04em; padding: 2px 8px; border-radius: 4px; white-space: nowrap; }
 .holdings-health-status-tag.is-act { color: var(--red); background: rgba(255, 80, 80, 0.12); border: 1px solid rgba(255, 80, 80, 0.35); }
+.holdings-health-status-tag.is-at-risk { color: var(--yellow); background: rgba(255, 180, 50, 0.12); border: 1px solid rgba(255, 180, 50, 0.4); }
 .holdings-health-status-tag.is-watch { color: var(--yellow); background: rgba(255, 200, 60, 0.1); border: 1px solid rgba(255, 200, 60, 0.35); }
 .holdings-health-status-reason { font-size: 11px; color: var(--text-muted); line-height: 1.35; flex: 1 1 160px; min-width: 0; }
 .holdings-group-card.hh-flash-highlight,
@@ -447,6 +449,7 @@ tr.hh-flash-highlight { box-shadow: 0 0 0 2px var(--accent); transition: box-sha
 .holdings-health-bar-fill { height: 100%; border-radius: 3px; transition: width 0.2s ease; }
 .holdings-health-bar-fill.is-good { background: var(--green); }
 .holdings-health-bar-fill.is-watch { background: var(--yellow); }
+.holdings-health-bar-fill.is-at-risk { background: var(--yellow); }
 .holdings-health-bar-fill.is-act { background: var(--red); }
 .holdings-health-score { font-size: 11px; font-weight: 800; min-width: 88px; white-space: nowrap; color: var(--text); }
 .holdings-health-reason { font-size: 11px; color: var(--text-muted); flex: 1 1 140px; min-width: 0; line-height: 1.35; }
@@ -11337,7 +11340,92 @@ const HH_RULES = {
   },
 };
 
-const HH_LEVEL_RANK = { act: 0, watch: 1, good: 2 };
+const HH_LEVEL_RANK = { act: 0, at_risk: 1, watch: 2, good: 3 };
+
+const ROLL_WAIT_STRATEGIES = new Set(['SL', 'MSL']);
+
+const HOLDING_ACTION_REASON_PATTERNS = [
+  /take profit|buy-to-close|buy to close/i,
+  /Only \d+ days left on this income/i,
+  /Price .+ is .+ below your .+ put/i,
+  /Through the cap/i,
+  /at\/above breakeven/i,
+  /LEAPS has \d+ days left/i,
+  /Bottom signal/i,
+];
+
+/** Same MR record shape as holdings roll UI / proactive roll alerts. */
+function hhMrRecFromCtx(ctx) {
+  if (ctx?.mrResolved && typeof ctx.mrResolved === 'object') {
+    const r = ctx.mrResolved;
+    if (r.value != null || r.barKey != null || r.updatedAt != null || r.signal != null) return r;
+  }
+  const api = ctx?.mrApiSignal;
+  if (api && typeof api === 'object') {
+    return {
+      value: api.mr_value ?? api.value ?? ctx.mr,
+      signal: api.signal,
+      barKey: api.bar_key ?? api.barKey,
+      updatedAt: api.updated_at ?? api.updatedAt,
+    };
+  }
+  if (ctx?.mr != null) return { value: ctx.mr };
+  return null;
+}
+
+/** Roll window open — uses rollWindowOpenFromMr (planner / proactive roll), not a duplicate threshold. */
+function hhLauraRollWindowOpen(ctx) {
+  const nowMs = ctx?.now instanceof Date ? ctx.now.getTime() : (ctx?.nowMs ?? Date.now());
+  const mrRec = hhMrRecFromCtx(ctx);
+  const buyDiv = !!(
+    ctx?.buyDivConfirmed
+    || hraBuyDivFromMr(mrRec)
+    || hraBuyDivFromMr(ctx?.mrApiSignal)
+  );
+  const st = hraRollWindowOpenFromMr(mrRec, buyDiv, nowMs);
+  return !st.stale && st.open;
+}
+
+const SL_MSL_ACTION_REASON_PATTERNS = [
+  /take profit|buy-to-close|buy to close/i,
+  /LEAPS has \d+ days left/i,
+];
+
+/** True when Laura / app rules say there is something to do now (not “wait for roll window”). */
+function hhNeedsActionNow(group, ctx, health) {
+  const strat = group?.strategy || 'Other';
+  if (ROLL_WAIT_STRATEGIES.has(strat)) {
+    if (hhLauraRollWindowOpen(ctx)) return true;
+    const reasons = health?.reasons || [];
+    for (const raw of reasons) {
+      const t = hhStripReason(raw);
+      for (const re of SL_MSL_ACTION_REASON_PATTERNS) {
+        if (re.test(t)) return true;
+      }
+    }
+    return false;
+  }
+  const reasons = health?.reasons || [];
+  for (const raw of reasons) {
+    const t = hhStripReason(raw);
+    for (const re of HOLDING_ACTION_REASON_PATTERNS) {
+      if (re.test(t)) return true;
+    }
+  }
+  return false;
+}
+
+function hhResolveHealthLevel(group, ctx, health) {
+  const strat = group?.strategy || 'Other';
+  if (health.level === 'good' && !hhNeedsActionNow(group, ctx, health)) return 'good';
+  if (hhNeedsActionNow(group, ctx, health)) return 'act';
+  if (ROLL_WAIT_STRATEGIES.has(strat) && health.level !== 'good') return 'at_risk';
+  return health.level;
+}
+
+function hhAtRiskRollWaitSuffix() {
+  return 'Laura waits for MR ≤ −2 or a buy divergence';
+}
 
 function hhPutStrike(group) {
   const strat = group && group.strategy;
@@ -11562,7 +11650,7 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
     }, 'Bottom signal — consider rolling the call down for ~30¢ on the dollar');
   }
 
-  if (strat === 'MSL' && stratRules.lauraBottomSignal && hmMslRollOpen(ctx)) {
+  if (strat === 'MSL' && stratRules.lauraBottomSignal && hhLauraRollWindowOpen(ctx)) {
     const r = stratRules.lauraBottomSignal;
     pushPenalty(bucket, scoreRef, {
       penalty: r.penalty,
@@ -11719,7 +11807,7 @@ function hhScoreHealth(group, ctx) {
   const score = Math.max(0, Math.min(100, scoreRef.score));
   bucket.sort((a, b) => b.w - a.w);
   const lines = hhHealthDisplay(group, ctx, bucket);
-  return {
+  const scored = {
     score,
     level: hhLevelFromScore(score),
     reasons: bucket.map((r) => r.text),
@@ -11727,6 +11815,8 @@ function hhScoreHealth(group, ctx) {
     safetyLine: lines.safetyLine,
     mrGauge: hhMrGaugeFromCtx(ctx),
   };
+  scored.level = hhResolveHealthLevel(group, ctx, scored);
+  return scored;
 }
 
 function hhStripReason(text) {
@@ -11742,6 +11832,13 @@ function hhCardStatus(health) {
   if (health.level === 'good') return null;
   const score = Math.round(health.score);
   const detail = hhStripReason((health.reasons && health.reasons[0]) || '');
+  if (health.level === 'at_risk') {
+    const wait = hhAtRiskRollWaitSuffix();
+    const reasonLine = detail
+      ? `Health ${score}/100 — ${detail}; ${wait}`
+      : `Health ${score}/100 — ${wait}`;
+    return { level: 'at_risk', label: 'AT RISK — wait for roll window', reasonLine };
+  }
   const label = health.level === 'act' ? 'NEEDS ACTION' : 'WATCH';
   const reasonLine = detail ? `Health ${score}/100 — ${detail}` : `Health ${score}/100`;
   return { level: health.level, label, reasonLine };
@@ -11749,7 +11846,7 @@ function hhCardStatus(health) {
 
 /** @param {Array<{ level: string, symbol: string, scrollId: string }>} entries */
 function hhCollectHealthSummary(entries) {
-  const buckets = { act: [], watch: [], good: [] };
+  const buckets = { act: [], at_risk: [], watch: [], good: [] };
   for (const e of entries || []) {
     const row = {
       symbol: String(e.symbol || '?').toUpperCase(),
@@ -11757,12 +11854,14 @@ function hhCollectHealthSummary(entries) {
       level: e.level,
     };
     if (e.level === 'act') buckets.act.push(row);
+    else if (e.level === 'at_risk') buckets.at_risk.push(row);
     else if (e.level === 'watch') buckets.watch.push(row);
     else buckets.good.push(row);
   }
   return {
     counts: {
       act: buckets.act.length,
+      at_risk: buckets.at_risk.length,
       watch: buckets.watch.length,
       good: buckets.good.length,
     },
@@ -12799,7 +12898,7 @@ function renderHoldingsHealthBarHtml(health) {
   var tip = (health.reasons && health.reasons.length) ? health.reasons.join('\n') : 'All checks look fine';
   var laura = health.lauraLine || ((health.reasons && health.reasons[0]) ? health.reasons[0] : 'Looks healthy');
   var safety = health.safetyLine || '';
-  var cls = health.level === 'act' ? 'is-act' : (health.level === 'watch' ? 'is-watch' : 'is-good');
+  var cls = health.level === 'act' ? 'is-act' : (health.level === 'at_risk' ? 'is-at-risk' : (health.level === 'watch' ? 'is-watch' : 'is-good'));
   var html = '<div class="holdings-health-row" title="' + holdingEsc(tip) + '">' +
     '<div class="holdings-health-bar-wrap" aria-hidden="true"><div class="holdings-health-bar-fill ' + cls + '" style="width:' + Math.round(health.score) + '%"></div></div>' +
     '<span class="holdings-health-score">Health ' + Math.round(health.score) + '/100</span>' +
@@ -12811,12 +12910,12 @@ function renderHoldingsHealthBarHtml(health) {
   return html + '</div>';
 }
 var _holdingsHealthSummary = null;
-var _holdingsHealthNavIndex = { act: 0, watch: 0, good: 0 };
+var _holdingsHealthNavIndex = { act: 0, at_risk: 0, watch: 0, good: 0 };
 
 function renderHoldingsHealthStatusTagHtml(health) {
   var st = hhCardStatus(health);
   if (!st) return '';
-  var cls = st.level === 'act' ? 'is-act' : 'is-watch';
+  var cls = st.level === 'act' ? 'is-act' : (st.level === 'at_risk' ? 'is-at-risk' : 'is-watch');
   return '<div class="holdings-health-status-wrap">' +
     '<span class="holdings-health-status-tag ' + cls + '">' + holdingEsc(st.label) + '</span>' +
     '<span class="holdings-health-status-reason">' + holdingEsc(st.reasonLine) + '</span></div>';
@@ -12854,10 +12953,11 @@ function renderHoldingsHealthSummaryChip(level, count, bucket, cssClass, label) 
 function renderHoldingsHealthSummaryHtml(summary) {
   var counts = summary.counts;
   var buckets = summary.buckets;
-  var total = counts.act + counts.watch + counts.good;
+  var total = counts.act + counts.at_risk + counts.watch + counts.good;
   if (total === 0) return '';
   var parts = [];
   parts.push(renderHoldingsHealthSummaryChip('act', counts.act, buckets.act, 'hh-act', 'need action'));
+  parts.push(renderHoldingsHealthSummaryChip('at_risk', counts.at_risk, buckets.at_risk, 'hh-at-risk', 'at risk'));
   parts.push(renderHoldingsHealthSummaryChip('watch', counts.watch, buckets.watch, 'hh-watch', 'to watch'));
   parts.push(renderHoldingsHealthSummaryChip('good', counts.good, buckets.good, 'hh-good', 'healthy'));
   var checked = _holdingsProblemsOnly ? ' checked' : '';

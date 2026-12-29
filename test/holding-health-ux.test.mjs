@@ -8,6 +8,8 @@ test('health summary chips list tickers and focus holdings', () => {
   assert.match(dev, /renderHoldingsHealthSummaryChip/);
   assert.match(dev, /focusHoldingsHealthLevel/);
   assert.match(dev, /need action/);
+  assert.match(dev, /at risk/);
+  assert.match(dev, /AT RISK — wait for roll window/);
   assert.match(dev, /hhCollectHealthSummary/);
 });
 
