@@ -7983,25 +7983,44 @@ async function disconnectBrokerage() {
   } catch (e) { alert(e.message || 'Disconnect failed'); }
 }
 
-function formatHoldingsRefreshed(ts) {
-  if (!ts) return '';
-  try { return 'Updated ' + new Date(Number(ts)).toLocaleString(); } catch (e) { return ''; }
+var _holdingsBrokerSyncPolls = 0;
+
+function formatHoldingsRefreshed(ts, brokerTs, syncPending) {
+  if (syncPending) return 'E*TRADE is still updating — checking again…';
+  var parts = [];
+  if (brokerTs) {
+    try { parts.push('Last synced from broker ' + new Date(Number(brokerTs)).toLocaleString()); } catch (e) {}
+  }
+  if (ts) {
+    try { parts.push('Loaded ' + new Date(Number(ts)).toLocaleString()); } catch (e) {}
+  }
+  return parts.join(' · ');
 }
 
 async function refreshBrokerageHoldings(manual) {
   if (!_authToken || !_brokerageEnabled) return;
   var wrap = document.getElementById('holdings-table-wrap');
   var stamp = document.getElementById('holdings-refreshed-at');
+  if (manual) _holdingsBrokerSyncPolls = 0;
   if (manual && wrap) wrap.innerHTML = '<p style="font-size:12px;color:var(--text-muted)">Refreshing…</p>';
   try {
     var url = CF_PROXY + 'api/brokerage/holdings' + (manual ? '?refresh=1' : '');
     var r = await fetch(url, { headers: { Authorization: 'Bearer ' + _authToken }, cache: 'no-store' });
     var d = await r.json();
     if (!r.ok) throw new Error(d.error || 'Could not load holdings');
-    if (d.refreshRateLimited && manual) alert('Manual refresh is rate-limited — try again in about an hour.');
+    if (d.refreshRateLimited && manual) alert('Manual refresh is rate-limited — try again in about five minutes.');
+    if (d.syncPending) {
+      if (stamp) stamp.textContent = formatHoldingsRefreshed(d.refreshed_at, d.broker_synced_at, true);
+      if (_holdingsBrokerSyncPolls < 2) {
+        _holdingsBrokerSyncPolls += 1;
+        setTimeout(function() { refreshBrokerageHoldings(false); }, 4000);
+      }
+    } else {
+      _holdingsBrokerSyncPolls = 0;
+    }
     _brokerageHoldings = d.holdings || [];
     _brokerageHoldingsRefreshedAt = d.refreshed_at != null ? Number(d.refreshed_at) : null;
-    if (stamp) stamp.textContent = formatHoldingsRefreshed(d.refreshed_at);
+    if (stamp && !d.syncPending) stamp.textContent = formatHoldingsRefreshed(d.refreshed_at, d.broker_synced_at, false);
     renderHoldingsTable();
     if (_authToken) await loadHoldingAlerts(true);
   } catch (e) {

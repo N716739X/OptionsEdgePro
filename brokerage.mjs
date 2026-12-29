@@ -19,9 +19,12 @@ import {
   validateManualGroupEntry,
 } from './holding-groups.mjs';
 import { fireProactiveRollEventsForUser } from './holding-roll-auto.mjs';
-
-const HOLDINGS_CACHE_MS = 24 * 60 * 60 * 1000;
-const MANUAL_REFRESH_COOLDOWN_MS = 60 * 60 * 1000;
+import {
+  accountsHoldingsSyncSnapshot,
+  holdingsCacheTtlMs,
+  MANUAL_REFRESH_COOLDOWN_MS,
+  waitForHoldingsSyncAfterRefresh,
+} from './brokerage-holdings-sync.mjs';
 
 export async function ensureBrokerageSchema(db) {
   await db.prepare(
@@ -37,9 +40,17 @@ export async function ensureBrokerageSchema(db) {
       user_id TEXT PRIMARY KEY,
       data TEXT NOT NULL,
       refreshed_at INTEGER NOT NULL,
-      last_manual_refresh_at INTEGER
+      last_manual_refresh_at INTEGER,
+      sync_pending INTEGER DEFAULT 0,
+      broker_synced_at INTEGER
     )`
   ).run();
+  try {
+    await db.prepare('ALTER TABLE brokerage_holdings_cache ADD COLUMN sync_pending INTEGER DEFAULT 0').run();
+  } catch { /* exists */ }
+  try {
+    await db.prepare('ALTER TABLE brokerage_holdings_cache ADD COLUMN broker_synced_at INTEGER').run();
+  } catch { /* exists */ }
   await db.prepare(
     `CREATE TABLE IF NOT EXISTS holding_alerts (
       id TEXT PRIMARY KEY,
@@ -176,6 +187,33 @@ async function fetchAllHoldingsFromSnapTrade(env, stUser, accounts) {
   return mergeNormalizedHoldings(accountPositionsList);
 }
 
+async function loadSnapTradeAccounts(env, stUser) {
+  const acctRes = await snapTradeRequest({
+    env,
+    method: 'GET',
+    path: '/accounts/all',
+    userId: stUser.st_user_id,
+    userSecret: stUser.st_user_secret,
+  });
+  if (!acctRes.ok) {
+    throw new Error((acctRes.data && acctRes.data.detail) || 'Could not load accounts');
+  }
+  return normalizeAccountsResponse(acctRes.data);
+}
+
+async function triggerSnapTradeHoldingsRefresh(env, stUser, accounts) {
+  for (const acct of accounts) {
+    if (!acct.brokerage_authorization) continue;
+    await snapTradeRequest({
+      env,
+      method: 'POST',
+      path: `/authorizations/${acct.brokerage_authorization}/refresh`,
+      userId: stUser.st_user_id,
+      userSecret: stUser.st_user_secret,
+    }).catch(() => null);
+  }
+}
+
 export async function handleBrokerageHoldings(req, env, auth, cors) {
   if (!snapTradeEnabled(env)) return jsonBrokerage({ error: 'Brokerage integration is not enabled' }, 404, cors);
   const url = new URL(req.url);
@@ -184,7 +222,7 @@ export async function handleBrokerageHoldings(req, env, auth, cors) {
   if (!stUser) return jsonBrokerage({ holdings: [], refreshed_at: null }, 200, cors);
 
   const cacheRow = await env.DB.prepare(
-    'SELECT data, refreshed_at, last_manual_refresh_at FROM brokerage_holdings_cache WHERE user_id = ?'
+    'SELECT data, refreshed_at, last_manual_refresh_at, sync_pending, broker_synced_at FROM brokerage_holdings_cache WHERE user_id = ?'
   ).bind(auth.user.id).first();
 
   const now = Date.now();
@@ -196,11 +234,19 @@ export async function handleBrokerageHoldings(req, env, auth, cors) {
     }
   }
 
-  const cacheFresh = cacheRow && (now - Number(cacheRow.refreshed_at) < HOLDINGS_CACHE_MS);
+  const syncPendingCached = !!(cacheRow && cacheRow.sync_pending);
+  const cacheTtl = holdingsCacheTtlMs(new Date(now), syncPendingCached);
+  const cacheFresh = cacheRow && (now - Number(cacheRow.refreshed_at) < cacheTtl);
   if (!forceRefresh && cacheFresh && cacheRow.data) {
     try {
       const holdings = JSON.parse(cacheRow.data);
-      return jsonBrokerage({ holdings, refreshed_at: cacheRow.refreshed_at, cached: true }, 200, cors);
+      return jsonBrokerage({
+        holdings,
+        refreshed_at: cacheRow.refreshed_at,
+        broker_synced_at: cacheRow.broker_synced_at || null,
+        cached: true,
+        syncPending: syncPendingCached,
+      }, 200, cors);
     } catch { /* refetch */ }
   }
 
@@ -210,6 +256,7 @@ export async function handleBrokerageHoldings(req, env, auth, cors) {
       return jsonBrokerage({
         holdings,
         refreshed_at: cacheRow.refreshed_at,
+        broker_synced_at: cacheRow.broker_synced_at || null,
         cached: true,
         refreshRateLimited: true,
         retryAfterMs: MANUAL_REFRESH_COOLDOWN_MS - (now - Number(cacheRow.last_manual_refresh_at)),
@@ -217,45 +264,48 @@ export async function handleBrokerageHoldings(req, env, auth, cors) {
     } catch { /* continue */ }
   }
 
-  const acctRes = await snapTradeRequest({
-    env,
-    method: 'GET',
-    path: '/accounts/all',
-    userId: stUser.st_user_id,
-    userSecret: stUser.st_user_secret,
-  });
-  if (!acctRes.ok) {
-    return jsonBrokerage({ error: (acctRes.data && acctRes.data.detail) || 'Could not refresh holdings' }, 502, cors);
+  let accounts;
+  try {
+    accounts = await loadSnapTradeAccounts(env, stUser);
+  } catch (e) {
+    return jsonBrokerage({ error: e.message || 'Could not refresh holdings' }, 502, cors);
   }
-  const accounts = normalizeAccountsResponse(acctRes.data);
 
+  let syncPending = false;
   if (forceRefresh && !manualBlocked) {
-    for (const acct of accounts) {
-      if (!acct.brokerage_authorization) continue;
-      await snapTradeRequest({
-        env,
-        method: 'POST',
-        path: `/authorizations/${acct.brokerage_authorization}/refresh`,
-        userId: stUser.st_user_id,
-        userSecret: stUser.st_user_secret,
-      }).catch(() => null);
-    }
+    const waitResult = await waitForHoldingsSyncAfterRefresh({
+      loadAccounts: () => loadSnapTradeAccounts(env, stUser),
+      triggerRefresh: (accts) => triggerSnapTradeHoldingsRefresh(env, stUser, accts),
+    });
+    accounts = waitResult.accounts;
+    if (!waitResult.completed) syncPending = true;
   }
 
   const holdings = await fetchAllHoldingsFromSnapTrade(env, stUser, accounts);
   const refreshedAt = now;
+  const syncSnap = accountsHoldingsSyncSnapshot(accounts);
+  const brokerSyncedAt = syncSnap.latestSyncMs;
   const dataText = JSON.stringify(holdings);
   const manualAt = (forceRefresh && !manualBlocked) ? now : (cacheRow && cacheRow.last_manual_refresh_at) || null;
+  const syncPendingFlag = syncPending ? 1 : 0;
   await env.DB.prepare(
-    `INSERT INTO brokerage_holdings_cache (user_id, data, refreshed_at, last_manual_refresh_at)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO brokerage_holdings_cache (user_id, data, refreshed_at, last_manual_refresh_at, sync_pending, broker_synced_at)
+     VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET
        data = excluded.data,
        refreshed_at = excluded.refreshed_at,
-       last_manual_refresh_at = COALESCE(excluded.last_manual_refresh_at, brokerage_holdings_cache.last_manual_refresh_at)`
-  ).bind(auth.user.id, dataText, refreshedAt, manualAt).run();
+       last_manual_refresh_at = COALESCE(excluded.last_manual_refresh_at, brokerage_holdings_cache.last_manual_refresh_at),
+       sync_pending = excluded.sync_pending,
+       broker_synced_at = excluded.broker_synced_at`
+  ).bind(auth.user.id, dataText, refreshedAt, manualAt, syncPendingFlag, brokerSyncedAt).run();
 
-  return jsonBrokerage({ holdings, refreshed_at: refreshedAt, cached: false }, 200, cors);
+  return jsonBrokerage({
+    holdings,
+    refreshed_at: refreshedAt,
+    broker_synced_at: brokerSyncedAt,
+    cached: false,
+    syncPending,
+  }, 200, cors);
 }
 
 export async function handleBrokerageDisconnect(env, auth, cors) {
