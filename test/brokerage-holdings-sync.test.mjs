@@ -33,13 +33,27 @@ test('holdingsSyncIsReady false while sync in progress', () => {
   assert.equal(holdingsSyncIsReady(before, after), false);
 });
 
+test('accountsHoldingsSyncSnapshot reads normalized E*TRADE-style positions sync', () => {
+  const snap = accountsHoldingsSyncSnapshot([{
+    sync: {
+      source: 'positions',
+      lastSuccessfulSyncMs: Date.parse('2026-12-29T14:23:00Z'),
+      syncInProgress: false,
+    },
+  }]);
+  assert.equal(snap.inProgress, false);
+  assert.equal(snap.latestSyncMs, Date.parse('2026-12-29T14:23:00Z'));
+});
+
 test('waitForHoldingsSyncAfterRefresh polls until SnapTrade sync timestamp moves', async () => {
   let calls = 0;
   const sleepLog = [];
+  const oldMs = Date.parse('2026-12-28T12:00:00Z');
+  const newMs = Date.parse('2026-12-29T14:15:00Z');
   const accountsSeq = [
-    [{ sync: { sync_in_progress: true, last_successful_sync: '2026-12-28T12:00:00Z' } }],
-    [{ sync: { sync_in_progress: true, last_successful_sync: '2026-12-28T12:00:00Z' } }],
-    [{ sync: { sync_in_progress: false, last_successful_sync: '2026-12-29T14:15:00Z' } }],
+    [{ sync: { lastSuccessfulSyncMs: oldMs, syncInProgress: true } }],
+    [{ sync: { lastSuccessfulSyncMs: oldMs, syncInProgress: true } }],
+    [{ sync: { lastSuccessfulSyncMs: newMs, syncInProgress: false } }],
   ];
   const result = await waitForHoldingsSyncAfterRefresh({
     pollIntervalMs: 1,
@@ -77,11 +91,13 @@ test('waitForHoldingsSyncAfterRefresh returns timedOut when sync never finishes'
   assert.ok(calls >= 2);
 });
 
-test('holdings UI shows broker sync pending message and auto re-poll', () => {
+test('holdings UI shows broker sync states and stops auto re-poll', () => {
   const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
   assert.match(dev, /E\*TRADE is still updating — checking again/);
   assert.match(dev, /Last synced from broker/);
-  assert.match(dev, /syncPending/);
+  assert.match(dev, /HOLDINGS_BROKER_SYNC_MAX_POLLS/);
+  assert.match(dev, /E\*TRADE last reported positions/);
+  assert.match(dev, /data may be stale/);
 });
 
 test('index.html stays byte-identical to marketwatch-dev.html', () => {

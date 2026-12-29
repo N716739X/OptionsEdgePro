@@ -536,11 +536,45 @@ export function scoreHoldingHealth(group, ctx) {
   };
 }
 
-function stripHealthReasonPrefix(text) {
+export function stripHealthReasonPrefix(text) {
   if (!text) return '';
   if (text.startsWith('Laura rule — ')) return text.slice('Laura rule — '.length);
   if (text.startsWith('Safety net (app) — ')) return text.slice('Safety net (app) — '.length);
   return text;
+}
+
+/** Header status tag for My Holdings cards (same `level` as summary counts). */
+export function holdingHealthCardStatus(health) {
+  if (!health || health.ungraded) return null;
+  if (health.level === 'good') return null;
+  const score = Math.round(health.score);
+  const detail = stripHealthReasonPrefix((health.reasons && health.reasons[0]) || '');
+  const label = health.level === 'act' ? 'NEEDS ACTION' : 'WATCH';
+  const reasonLine = detail ? `Health ${score}/100 — ${detail}` : `Health ${score}/100`;
+  return { level: health.level, label, reasonLine };
+}
+
+/** @param {Array<{ level: string, symbol: string, scrollId: string }>} entries */
+export function collectHoldingsHealthSummary(entries) {
+  const buckets = { act: [], watch: [], good: [] };
+  for (const e of entries || []) {
+    const row = {
+      symbol: String(e.symbol || '?').toUpperCase(),
+      scrollId: e.scrollId || '',
+      level: e.level,
+    };
+    if (e.level === 'act') buckets.act.push(row);
+    else if (e.level === 'watch') buckets.watch.push(row);
+    else buckets.good.push(row);
+  }
+  return {
+    counts: {
+      act: buckets.act.length,
+      watch: buckets.watch.length,
+      good: buckets.good.length,
+    },
+    buckets,
+  };
 }
 
 function gaugeFromCtx(ctx) {

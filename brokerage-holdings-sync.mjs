@@ -26,13 +26,27 @@ export function holdingsCacheTtlMs(now = new Date(), syncPending = false) {
 }
 
 export function parseHoldingsSyncBlock(block) {
-  if (!block || typeof block !== 'object') {
+  if (!block) {
     return { inProgress: false, lastSuccessfulSyncMs: null };
   }
-  const raw = block.last_successful_sync || block.lastSuccessfulSync || null;
+  if (typeof block === 'object' && block.lastSuccessfulSyncMs !== undefined) {
+    return {
+      inProgress: !!block.syncInProgress,
+      lastSuccessfulSyncMs: block.lastSuccessfulSyncMs ?? null,
+      initialSyncCompleted: block.initialSyncCompleted,
+    };
+  }
+  if (typeof block !== 'object') {
+    const t = Date.parse(String(block));
+    return {
+      inProgress: false,
+      lastSuccessfulSyncMs: Number.isFinite(t) ? t : null,
+    };
+  }
+  const raw = block.last_successful_sync || block.lastSuccessfulSync || block.positions || null;
   let lastSuccessfulSyncMs = null;
   if (raw != null) {
-    const t = Date.parse(String(raw));
+    const t = Date.parse(String(raw).replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T'));
     if (Number.isFinite(t)) lastSuccessfulSyncMs = t;
   }
   const inProgress = !!(block.sync_in_progress || block.syncInProgress);
@@ -60,11 +74,26 @@ export function accountsHoldingsSyncSnapshot(accounts) {
  * (or a prior in-progress cycle finished).
  */
 export function holdingsSyncIsReady(before, after) {
-  if (!after || after.inProgress) return false;
+  if (!after) return false;
+  if (after.inProgress) return false;
   if (before && before.inProgress) return true;
   const b = before && before.latestSyncMs != null ? before.latestSyncMs : 0;
   const a = after.latestSyncMs != null ? after.latestSyncMs : 0;
-  return a > b;
+  if (a > b) return true;
+  return false;
+}
+
+/** Human label for SnapTrade's last positions sync (broker-reported freshness). */
+export function formatBrokerPositionsSyncLabel(syncMs, opts = {}) {
+  if (syncMs == null || !Number.isFinite(Number(syncMs))) {
+    return opts.missing || 'E*TRADE sync time unknown';
+  }
+  try {
+    const when = new Date(Number(syncMs)).toLocaleString();
+    return opts.prefix ? `${opts.prefix} ${when}` : when;
+  } catch {
+    return opts.missing || 'E*TRADE sync time unknown';
+  }
 }
 
 /**

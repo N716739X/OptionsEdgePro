@@ -85,6 +85,10 @@ const replacers = [
   [/\bbuildMrGaugeModel\(/g, 'hmMrGaugeModel('],
   [/\bgaugeFromCtx\(/g, 'hhMrGaugeFromCtx('],
   [/^function gaugeFromCtx/gm, 'function hhMrGaugeFromCtx'],
+  [/^export function holdingHealthCardStatus/gm, 'function hhCardStatus'],
+  [/^export function collectHoldingsHealthSummary/gm, 'function hhCollectHealthSummary'],
+  [/\bholdingHealthCardStatus\(/g, 'hhCardStatus('],
+  [/\bcollectHoldingsHealthSummary\(/g, 'hhCollectHealthSummary('],
 ];
 
 for (const [re, to] of replacers) chunk = chunk.replace(re, () => to);

@@ -429,6 +429,17 @@ header {
 .holdings-health-summary .hh-act { color: var(--red); }
 .holdings-health-summary .hh-watch { color: var(--yellow); }
 .holdings-health-summary .hh-good { color: var(--green); }
+.holdings-health-summary .hh-chip { font: inherit; color: inherit; background: none; border: none; padding: 0; cursor: pointer; text-align: left; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
+.holdings-health-summary .hh-chip:hover { opacity: 0.9; }
+.holdings-health-summary .hh-chip strong { text-decoration: none; display: inline; }
+.holdings-health-status-wrap { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; min-width: 0; margin-top: 4px; }
+.holdings-health-status-tag { font-size: 10px; font-weight: 800; letter-spacing: 0.04em; padding: 2px 8px; border-radius: 4px; white-space: nowrap; }
+.holdings-health-status-tag.is-act { color: var(--red); background: rgba(255, 80, 80, 0.12); border: 1px solid rgba(255, 80, 80, 0.35); }
+.holdings-health-status-tag.is-watch { color: var(--yellow); background: rgba(255, 200, 60, 0.1); border: 1px solid rgba(255, 200, 60, 0.35); }
+.holdings-health-status-reason { font-size: 11px; color: var(--text-muted); line-height: 1.35; flex: 1 1 160px; min-width: 0; }
+.holdings-group-card.hh-flash-highlight,
+tr.hh-flash-highlight { box-shadow: 0 0 0 2px var(--accent); transition: box-shadow 0.2s ease; }
+.holdings-refreshed-at.is-sync-stale { color: var(--yellow); }
 .holdings-health-toggle { font-size: 11px; color: var(--accent); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; user-select: none; }
 .holdings-health-toggle input { accent-color: var(--accent); }
 .holdings-health-row { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 2px 0 6px; min-width: 0; }
@@ -7984,24 +7995,51 @@ async function disconnectBrokerage() {
 }
 
 var _holdingsBrokerSyncPolls = 0;
+var HOLDINGS_BROKER_SYNC_MAX_POLLS = 2;
+var _holdingsBrokerSyncPollTimer = null;
 
-function formatHoldingsRefreshed(ts, brokerTs, syncPending) {
-  if (syncPending) return 'E*TRADE is still updating — checking again…';
-  var parts = [];
-  if (brokerTs) {
-    try { parts.push('Last synced from broker ' + new Date(Number(brokerTs)).toLocaleString()); } catch (e) {}
+function formatBrokerSyncTime(brokerTs) {
+  if (brokerTs == null) return null;
+  try { return new Date(Number(brokerTs)).toLocaleString(); } catch (e) { return null; }
+}
+
+/** @param {'pending'|'stale'|'ok'} mode */
+function formatHoldingsRefreshed(ts, brokerTs, mode) {
+  if (mode === 'pending') return 'E*TRADE is still updating — checking again…';
+  var brokerWhen = formatBrokerSyncTime(brokerTs);
+  if (mode === 'stale') {
+    if (brokerWhen) {
+      return 'E*TRADE last reported positions ' + brokerWhen + ' — data may be stale; try Refresh again in a few minutes';
+    }
+    return 'E*TRADE hasn\'t updated yet — try Refresh again in a few minutes';
   }
+  var parts = [];
+  if (brokerWhen) parts.push('Last synced from broker ' + brokerWhen);
   if (ts) {
     try { parts.push('Loaded ' + new Date(Number(ts)).toLocaleString()); } catch (e) {}
   }
   return parts.join(' · ');
 }
 
+function applyHoldingsRefreshedStamp(stamp, ts, brokerTs, mode) {
+  if (!stamp) return;
+  stamp.textContent = formatHoldingsRefreshed(ts, brokerTs, mode);
+  stamp.classList.toggle('is-sync-stale', mode === 'stale');
+}
+
+function clearHoldingsBrokerSyncPoll() {
+  _holdingsBrokerSyncPolls = 0;
+  if (_holdingsBrokerSyncPollTimer) {
+    clearTimeout(_holdingsBrokerSyncPollTimer);
+    _holdingsBrokerSyncPollTimer = null;
+  }
+}
+
 async function refreshBrokerageHoldings(manual) {
   if (!_authToken || !_brokerageEnabled) return;
   var wrap = document.getElementById('holdings-table-wrap');
   var stamp = document.getElementById('holdings-refreshed-at');
-  if (manual) _holdingsBrokerSyncPolls = 0;
+  if (manual) clearHoldingsBrokerSyncPoll();
   if (manual && wrap) wrap.innerHTML = '<p style="font-size:12px;color:var(--text-muted)">Refreshing…</p>';
   try {
     var url = CF_PROXY + 'api/brokerage/holdings' + (manual ? '?refresh=1' : '');
@@ -8009,21 +8047,26 @@ async function refreshBrokerageHoldings(manual) {
     var d = await r.json();
     if (!r.ok) throw new Error(d.error || 'Could not load holdings');
     if (d.refreshRateLimited && manual) alert('Manual refresh is rate-limited — try again in about five minutes.');
+    var brokerTs = d.broker_synced_at != null ? Number(d.broker_synced_at) : null;
     if (d.syncPending) {
-      if (stamp) stamp.textContent = formatHoldingsRefreshed(d.refreshed_at, d.broker_synced_at, true);
-      if (_holdingsBrokerSyncPolls < 2) {
+      if (_holdingsBrokerSyncPolls < HOLDINGS_BROKER_SYNC_MAX_POLLS) {
+        applyHoldingsRefreshedStamp(stamp, d.refreshed_at, brokerTs, 'pending');
         _holdingsBrokerSyncPolls += 1;
-        setTimeout(function() { refreshBrokerageHoldings(false); }, 4000);
+        _holdingsBrokerSyncPollTimer = setTimeout(function() { refreshBrokerageHoldings(false); }, 4000);
+      } else {
+        clearHoldingsBrokerSyncPoll();
+        applyHoldingsRefreshedStamp(stamp, d.refreshed_at, brokerTs, 'stale');
       }
     } else {
-      _holdingsBrokerSyncPolls = 0;
+      clearHoldingsBrokerSyncPoll();
+      applyHoldingsRefreshedStamp(stamp, d.refreshed_at, brokerTs, 'ok');
     }
     _brokerageHoldings = d.holdings || [];
     _brokerageHoldingsRefreshedAt = d.refreshed_at != null ? Number(d.refreshed_at) : null;
-    if (stamp && !d.syncPending) stamp.textContent = formatHoldingsRefreshed(d.refreshed_at, d.broker_synced_at, false);
     renderHoldingsTable();
     if (_authToken) await loadHoldingAlerts(true);
   } catch (e) {
+    clearHoldingsBrokerSyncPoll();
     if (wrap) wrap.innerHTML = '<p style="color:var(--bad)">' + (e.message || 'Error') + '</p>';
   }
 }
@@ -11638,6 +11681,40 @@ function hhStripReason(text) {
   return text;
 }
 
+/** Header status tag for My Holdings cards (same `level` as summary counts). */
+function hhCardStatus(health) {
+  if (!health || health.ungraded) return null;
+  if (health.level === 'good') return null;
+  const score = Math.round(health.score);
+  const detail = hhStripReason((health.reasons && health.reasons[0]) || '');
+  const label = health.level === 'act' ? 'NEEDS ACTION' : 'WATCH';
+  const reasonLine = detail ? `Health ${score}/100 — ${detail}` : `Health ${score}/100`;
+  return { level: health.level, label, reasonLine };
+}
+
+/** @param {Array<{ level: string, symbol: string, scrollId: string }>} entries */
+function hhCollectHealthSummary(entries) {
+  const buckets = { act: [], watch: [], good: [] };
+  for (const e of entries || []) {
+    const row = {
+      symbol: String(e.symbol || '?').toUpperCase(),
+      scrollId: e.scrollId || '',
+      level: e.level,
+    };
+    if (e.level === 'act') buckets.act.push(row);
+    else if (e.level === 'watch') buckets.watch.push(row);
+    else buckets.good.push(row);
+  }
+  return {
+    counts: {
+      act: buckets.act.length,
+      watch: buckets.watch.length,
+      good: buckets.good.length,
+    },
+    buckets,
+  };
+}
+
 function hhMrGaugeFromCtx(ctx) {
   let resolved = (ctx && ctx.mrResolved) || null;
   if (!resolved && ctx && ctx.mr != null) {
@@ -12678,24 +12755,58 @@ function renderHoldingsHealthBarHtml(health) {
   if (safety) html += '<span class="holdings-health-safety">' + holdingEsc(safety) + '</span>';
   return html + '</div>';
 }
-function countHoldingsHealthLevels(entries) {
-  var act = 0, watch = 0, good = 0;
-  entries.forEach(function(e) {
-    if (e.level === 'act') act++;
-    else if (e.level === 'watch') watch++;
-    else good++;
-  });
-  return { act: act, watch: watch, good: good };
+var _holdingsHealthSummary = null;
+var _holdingsHealthNavIndex = { act: 0, watch: 0, good: 0 };
+
+function renderHoldingsHealthStatusTagHtml(health) {
+  var st = hhCardStatus(health);
+  if (!st) return '';
+  var cls = st.level === 'act' ? 'is-act' : 'is-watch';
+  return '<div class="holdings-health-status-wrap">' +
+    '<span class="holdings-health-status-tag ' + cls + '">' + holdingEsc(st.label) + '</span>' +
+    '<span class="holdings-health-status-reason">' + holdingEsc(st.reasonLine) + '</span></div>';
 }
-function renderHoldingsHealthSummaryHtml(counts) {
+
+function expandHoldingsSectionForElement(el) {
+  if (!el) return;
+  var details = el.closest ? el.closest('details.holdings-section') : null;
+  if (details) details.open = true;
+}
+
+function focusHoldingsHealthLevel(level) {
+  if (!_holdingsHealthSummary || !_holdingsHealthSummary.buckets) return;
+  var bucket = _holdingsHealthSummary.buckets[level];
+  if (!bucket || !bucket.length) return;
+  var idx = _holdingsHealthNavIndex[level] || 0;
+  if (idx >= bucket.length) idx = 0;
+  var target = bucket[idx];
+  _holdingsHealthNavIndex[level] = idx + 1;
+  var el = document.getElementById(target.scrollId);
+  expandHoldingsSectionForElement(el);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.add('hh-flash-highlight');
+  setTimeout(function() { el.classList.remove('hh-flash-highlight'); }, 2200);
+}
+
+function renderHoldingsHealthSummaryChip(level, count, bucket, cssClass, label) {
+  if (!count) return '';
+  var tickers = bucket.map(function(b) { return b.symbol; }).join(', ');
+  return '<button type="button" class="hh-chip ' + cssClass + '" onclick="focusHoldingsHealthLevel(\'' + level + '\')">' +
+    '<strong>' + count + '</strong> ' + label + ': ' + holdingEsc(tickers) + '</button>';
+}
+
+function renderHoldingsHealthSummaryHtml(summary) {
+  var counts = summary.counts;
+  var buckets = summary.buckets;
   var total = counts.act + counts.watch + counts.good;
   if (total === 0) return '';
   var parts = [];
-  if (counts.act) parts.push('<span class="hh-act"><strong>' + counts.act + '</strong> need action</span>');
-  if (counts.watch) parts.push('<span class="hh-watch"><strong>' + counts.watch + '</strong> to watch</span>');
-  if (counts.good) parts.push('<span class="hh-good"><strong>' + counts.good + '</strong> healthy</span>');
+  parts.push(renderHoldingsHealthSummaryChip('act', counts.act, buckets.act, 'hh-act', 'need action'));
+  parts.push(renderHoldingsHealthSummaryChip('watch', counts.watch, buckets.watch, 'hh-watch', 'to watch'));
+  parts.push(renderHoldingsHealthSummaryChip('good', counts.good, buckets.good, 'hh-good', 'healthy'));
   var checked = _holdingsProblemsOnly ? ' checked' : '';
-  return parts.join(' · ') +
+  return parts.filter(Boolean).join(' · ') +
     '<label class="holdings-health-toggle"><input type="checkbox"' + checked + ' onchange="setHoldingsProblemsOnly(this.checked)">Show problems only</label>';
 }
 
@@ -13061,6 +13172,7 @@ function renderHoldingsGroupCard(g, health) {
         renderHoldingsSymbolSpotHtml(g.symbol, g) +
         '<span class="holdings-group-meta">' + holdingEsc((g.expiry || '') + ' · ' + net) + '</span>' +
       '</div>' +
+      renderHoldingsHealthStatusTagHtml(h) +
       renderHoldingsAlertBadgeHtml(g) +
       actionsHtml +
     '</div>' +
@@ -13081,10 +13193,12 @@ function renderHoldingsUngroupedRows(items) {
   var rows = items.map(function(h) {
     var sym = h.symbol || '—';
     var id = h.id || '';
+    var rowId = id ? ('holdings-leg-' + id) : '';
     var chk = _holdingsGroupPickMode && id ? '<input type="checkbox" class="holdings-leg-check"' + (_holdingLegSelection[id] ? ' checked' : '') + ' onchange="toggleHoldingsLegSelect(\'' + holdingEsc(id) + '\', this.checked)">' : '';
     var hh = hhScorePosition(h, holdingHealthCtxForPosition(h));
     var rowAttr = hh.ungraded ? ' data-health-ungraded="1"' : (' data-health-level="' + hh.level + '"');
-  return '<tr' + rowAttr + '><td>' + chk + '</td><td>' + sym + holdingLegAlertBell(h) + '</td><td class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</td><td>' + holdingTypeLabel(h) + '</td><td>' + h.qty + '</td><td>' + (h.avgCost != null ? ('$' + Number(h.avgCost).toFixed(2)) : '—') + '</td><td class="holdings-health-cell">' + renderHoldingsHealthBarHtml(hh) + '</td><td><button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="openHoldingAlertModal(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\',null)">Add alert</button></td></tr>';
+    var symCell = holdingEsc(sym) + renderHoldingsHealthStatusTagHtml(hh) + holdingLegAlertBell(h);
+  return '<tr' + rowAttr + (rowId ? (' id="' + holdingEsc(rowId) + '"') : '') + '><td>' + chk + '</td><td>' + symCell + '</td><td class="' + holdingSideClass(h) + '">' + holdingSideLabel(h) + '</td><td>' + holdingTypeLabel(h) + '</td><td>' + h.qty + '</td><td>' + (h.avgCost != null ? ('$' + Number(h.avgCost).toFixed(2)) : '—') + '</td><td class="holdings-health-cell">' + renderHoldingsHealthBarHtml(hh) + '</td><td><button type="button" class="btn-cancel" style="padding:4px 8px;font-size:11px" onclick="openHoldingAlertModal(\'' + holdingEsc(id) + '\',\'' + holdingEsc(sym) + '\',null)">Add alert</button></td></tr>';
   }).join('');
   return note + '<table class="holdings-table"><thead><tr><th></th><th>Symbol</th><th>Side</th><th>Type</th><th>Qty</th><th>Avg cost</th><th>Health</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>';
 }
@@ -13121,7 +13235,12 @@ function renderHoldingsTable() {
     if (opts.plainStockShares) return list;
     var enriched = list.map(function(it, i) {
       var h = isGroup ? hhScoreHealth(it, holdingHealthCtxForGroup(it)) : hhScorePosition(it, holdingHealthCtxForPosition(it));
-      if (!h.excludeFromSummary) healthEntries.push(h);
+      if (!h.excludeFromSummary) {
+        var scrollId = isGroup
+          ? ('holdings-grp-' + haGroupKey(it))
+          : ('holdings-leg-' + (it.id || ('i' + i)));
+        healthEntries.push({ level: h.level, symbol: it.symbol, scrollId: scrollId });
+      }
       return { it: it, i: i, h: h };
     });
     enriched.sort(function(a, b) {
@@ -13176,8 +13295,9 @@ function renderHoldingsTable() {
   });
   wrap.innerHTML = html;
   if (summaryEl) {
-    var counts = countHoldingsHealthLevels(healthEntries);
-    summaryEl.innerHTML = renderHoldingsHealthSummaryHtml(counts);
+    _holdingsHealthSummary = hhCollectHealthSummary(healthEntries);
+    _holdingsHealthNavIndex = { act: 0, watch: 0, good: 0 };
+    summaryEl.innerHTML = renderHoldingsHealthSummaryHtml(_holdingsHealthSummary);
     summaryEl.hidden = !healthEntries.length;
   }
   renderHoldingsTrackedMslShell();
