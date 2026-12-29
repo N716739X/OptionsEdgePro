@@ -113,50 +113,59 @@ export function pickMslPutSpread(putChain, price) {
     : { soldPutIdx: -1, boughtPutIdx: -1, putCreditPct: null };
 }
 
-/** Deep ITM call closest to ~50/50 intrinsic/extrinsic (OI-weighted). */
+/** Laura guideline: intrinsic share of deep-ITM call mid within 40–60% to pass; pick nearest 50/50. */
+export const MSL_CALL_IE_PASS_LO = 0.40;
+export const MSL_CALL_IE_PASS_HI = 0.60;
+export const MSL_CALL_IE_IDEAL_LO = 0.45;
+export const MSL_CALL_IE_IDEAL_HI = 0.55;
+/** Tie-break only when two candidates’ intrinsic shares are within ~2–3 points of each other. */
+export const MSL_CALL_IE_TIE_GAP = 0.03;
+
+function deepItmCallCandidates(callChain, price, lo, hi) {
+  const strike = callChain.strike || [];
+  const cands = [];
+  for (let i = 0; i < strike.length; i++) {
+    const k = chainStrike(callChain, i);
+    if (k == null || k >= price) continue;
+    const mid = chainMid(callChain, i);
+    if (mid == null) continue;
+    const intr = price - k;
+    const extr = mid - intr;
+    if (extr <= 0) continue;
+    const r = intr / mid;
+    if (lo != null && hi != null && (r < lo || r > hi)) continue;
+    cands.push({
+      idx: i,
+      r,
+      dist: Math.abs(r - 0.5),
+      oi: chainOi(callChain, i),
+      callMid: mid,
+    });
+  }
+  return cands;
+}
+
+function pickClosest5050Among(cands, tieGap = MSL_CALL_IE_TIE_GAP) {
+  if (!cands.length) return -1;
+  cands.sort((a, b) => a.dist - b.dist || a.idx - b.idx);
+  const anchor = cands[0];
+  const tied = cands.filter((c) => Math.abs(c.r - anchor.r) < tieGap);
+  if (tied.length <= 1) return anchor.idx;
+  tied.sort((a, b) => {
+    if (b.oi !== a.oi) return b.oi - a.oi;
+    return a.callMid - b.callMid;
+  });
+  return tied[0].idx;
+}
+
+/** Deep ITM call closest to ~50/50 intrinsic/extrinsic; OI then lower call debit only on near-ties. */
 export function pickDeepItmCall5050(callChain, price) {
-  function pick(lo, hi) {
-    let idx = -1;
-    let oiBest = -1;
-    let dBest = Infinity;
-    for (let i = 0; i < callChain.strike.length; i++) {
-      const k = chainStrike(callChain, i);
-      if (k == null || k >= price) continue;
-      const mid = chainMid(callChain, i);
-      if (mid == null) continue;
-      const intr = price - k;
-      const extr = mid - intr;
-      if (extr <= 0) continue;
-      const r = intr / mid;
-      if (r < lo || r > hi) continue;
-      const d = Math.abs(r - 0.5);
-      const o = chainOi(callChain, i);
-      if (o > oiBest || (o === oiBest && d < dBest)) {
-        oiBest = o;
-        dBest = d;
-        idx = i;
-      }
-    }
-    return idx;
+  if (!callChain?.strike?.length || price == null) return -1;
+  let cands = deepItmCallCandidates(callChain, price, MSL_CALL_IE_IDEAL_LO, MSL_CALL_IE_IDEAL_HI);
+  if (!cands.length) {
+    cands = deepItmCallCandidates(callChain, price, MSL_CALL_IE_PASS_LO, MSL_CALL_IE_PASS_HI);
   }
-  let idx = pick(0.45, 0.55);
-  if (idx < 0) idx = pick(0.4, 0.6);
-  if (idx < 0) {
-    let dB = Infinity;
-    for (let i = 0; i < callChain.strike.length; i++) {
-      const k = chainStrike(callChain, i);
-      if (k == null || k >= price) continue;
-      const mid = chainMid(callChain, i);
-      if (mid == null) continue;
-      const intr = price - k;
-      const extr = mid - intr;
-      if (extr <= 0) continue;
-      const diff = Math.abs(intr / mid - 0.5);
-      if (diff < dB) {
-        dB = diff;
-        idx = i;
-      }
-    }
-  }
-  return idx;
+  if (cands.length) return pickClosest5050Among(cands);
+  cands = deepItmCallCandidates(callChain, price, null, null);
+  return pickClosest5050Among(cands);
 }
