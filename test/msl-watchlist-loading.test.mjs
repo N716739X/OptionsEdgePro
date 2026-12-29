@@ -6,7 +6,7 @@ const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'u
 
 test('per-ticker score errors use phase 2 so cards never stay on Loading', () => {
   const refresh = dev.slice(dev.indexOf('function refreshDashboard'), dev.indexOf('// Initial load'));
-  assert.match(refresh, /phase:\s*2,\s*error: String\(s\.error\)/);
+  assert.match(refresh, /phase:\s*2,\s*scoreError: String\(s\.error\)/);
   assert.doesNotMatch(refresh, /phase:\s*0,\s*error: String\(s\.error\)/);
 });
 
