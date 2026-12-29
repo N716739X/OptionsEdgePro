@@ -9,8 +9,8 @@ import {
   shortPutStrikeForGroup,
   shortCallStrikeForGroup,
   summarizeGroupPnl,
-  mslRollWindowOpen,
 } from './holding-manage.mjs';
+import { rollWindowOpenFromMr, buyDivConfirmedFromMrRecord } from './holding-roll-auto.mjs';
 import { daysToExpiry } from './snaptrade-holdings.mjs';
 import { countActiveAlertsForGroup, countActiveAlertsForPosition } from './holding-alert-display.mjs';
 import { formatHealthPrice, formatHealthStrike, normalizeUnderlyingPrice } from './holding-quote.mjs';
@@ -144,7 +144,92 @@ export const HEALTH_RULES = {
   },
 };
 
-export const HEALTH_LEVEL_RANK = { act: 0, watch: 1, good: 2 };
+export const HEALTH_LEVEL_RANK = { act: 0, at_risk: 1, watch: 2, good: 3 };
+
+const ROLL_WAIT_STRATEGIES = new Set(['SL', 'MSL']);
+
+const HOLDING_ACTION_REASON_PATTERNS = [
+  /take profit|buy-to-close|buy to close/i,
+  /Only \d+ days left on this income/i,
+  /Price .+ is .+ below your .+ put/i,
+  /Through the cap/i,
+  /at\/above breakeven/i,
+  /LEAPS has \d+ days left/i,
+  /Bottom signal/i,
+];
+
+/** Same MR record shape as holdings roll UI / proactive roll alerts. */
+export function mrRecordFromHealthCtx(ctx) {
+  if (ctx?.mrResolved && typeof ctx.mrResolved === 'object') {
+    const r = ctx.mrResolved;
+    if (r.value != null || r.barKey != null || r.updatedAt != null || r.signal != null) return r;
+  }
+  const api = ctx?.mrApiSignal;
+  if (api && typeof api === 'object') {
+    return {
+      value: api.mr_value ?? api.value ?? ctx.mr,
+      signal: api.signal,
+      barKey: api.bar_key ?? api.barKey,
+      updatedAt: api.updated_at ?? api.updatedAt,
+    };
+  }
+  if (ctx?.mr != null) return { value: ctx.mr };
+  return null;
+}
+
+/** Roll window open — uses rollWindowOpenFromMr (planner / proactive roll), not a duplicate threshold. */
+export function lauraRollWindowOpenForHoldings(ctx) {
+  const nowMs = ctx?.now instanceof Date ? ctx.now.getTime() : (ctx?.nowMs ?? Date.now());
+  const mrRec = mrRecordFromHealthCtx(ctx);
+  const buyDiv = !!(
+    ctx?.buyDivConfirmed
+    || buyDivConfirmedFromMrRecord(mrRec)
+    || buyDivConfirmedFromMrRecord(ctx?.mrApiSignal)
+  );
+  const st = rollWindowOpenFromMr(mrRec, buyDiv, nowMs);
+  return !st.stale && st.open;
+}
+
+const SL_MSL_ACTION_REASON_PATTERNS = [
+  /take profit|buy-to-close|buy to close/i,
+  /LEAPS has \d+ days left/i,
+];
+
+/** True when Laura / app rules say there is something to do now (not “wait for roll window”). */
+export function holdingNeedsActionNow(group, ctx, health) {
+  const strat = group?.strategy || 'Other';
+  if (ROLL_WAIT_STRATEGIES.has(strat)) {
+    if (lauraRollWindowOpenForHoldings(ctx)) return true;
+    const reasons = health?.reasons || [];
+    for (const raw of reasons) {
+      const t = stripHealthReasonPrefix(raw);
+      for (const re of SL_MSL_ACTION_REASON_PATTERNS) {
+        if (re.test(t)) return true;
+      }
+    }
+    return false;
+  }
+  const reasons = health?.reasons || [];
+  for (const raw of reasons) {
+    const t = stripHealthReasonPrefix(raw);
+    for (const re of HOLDING_ACTION_REASON_PATTERNS) {
+      if (re.test(t)) return true;
+    }
+  }
+  return false;
+}
+
+export function resolveHoldingHealthLevel(group, ctx, health) {
+  const strat = group?.strategy || 'Other';
+  if (health.level === 'good' && !holdingNeedsActionNow(group, ctx, health)) return 'good';
+  if (holdingNeedsActionNow(group, ctx, health)) return 'act';
+  if (ROLL_WAIT_STRATEGIES.has(strat) && health.level !== 'good') return 'at_risk';
+  return health.level;
+}
+
+export function holdingAtRiskRollWaitSuffix() {
+  return 'Laura waits for MR ≤ −2 or a buy divergence';
+}
 
 export function putCushionStrikeForGroup(group) {
   const strat = group && group.strategy;
@@ -369,7 +454,7 @@ function applyLauraRules(group, strat, ctx, stratRules, spot, bucket, scoreRef) 
     }, 'Bottom signal — consider rolling the call down for ~30¢ on the dollar');
   }
 
-  if (strat === 'MSL' && stratRules.lauraBottomSignal && mslRollWindowOpen(ctx)) {
+  if (strat === 'MSL' && stratRules.lauraBottomSignal && lauraRollWindowOpenForHoldings(ctx)) {
     const r = stratRules.lauraBottomSignal;
     pushPenalty(bucket, scoreRef, {
       penalty: r.penalty,
@@ -526,7 +611,7 @@ export function scoreHoldingHealth(group, ctx) {
   const score = Math.max(0, Math.min(100, scoreRef.score));
   bucket.sort((a, b) => b.w - a.w);
   const lines = buildHealthDisplayLines(group, ctx, bucket);
-  return {
+  const scored = {
     score,
     level: levelFromHealthScore(score),
     reasons: bucket.map((r) => r.text),
@@ -534,6 +619,8 @@ export function scoreHoldingHealth(group, ctx) {
     safetyLine: lines.safetyLine,
     mrGauge: gaugeFromCtx(ctx),
   };
+  scored.level = resolveHoldingHealthLevel(group, ctx, scored);
+  return scored;
 }
 
 export function stripHealthReasonPrefix(text) {
@@ -549,6 +636,13 @@ export function holdingHealthCardStatus(health) {
   if (health.level === 'good') return null;
   const score = Math.round(health.score);
   const detail = stripHealthReasonPrefix((health.reasons && health.reasons[0]) || '');
+  if (health.level === 'at_risk') {
+    const wait = holdingAtRiskRollWaitSuffix();
+    const reasonLine = detail
+      ? `Health ${score}/100 — ${detail}; ${wait}`
+      : `Health ${score}/100 — ${wait}`;
+    return { level: 'at_risk', label: 'AT RISK — wait for roll window', reasonLine };
+  }
   const label = health.level === 'act' ? 'NEEDS ACTION' : 'WATCH';
   const reasonLine = detail ? `Health ${score}/100 — ${detail}` : `Health ${score}/100`;
   return { level: health.level, label, reasonLine };
@@ -556,7 +650,7 @@ export function holdingHealthCardStatus(health) {
 
 /** @param {Array<{ level: string, symbol: string, scrollId: string }>} entries */
 export function collectHoldingsHealthSummary(entries) {
-  const buckets = { act: [], watch: [], good: [] };
+  const buckets = { act: [], at_risk: [], watch: [], good: [] };
   for (const e of entries || []) {
     const row = {
       symbol: String(e.symbol || '?').toUpperCase(),
@@ -564,12 +658,14 @@ export function collectHoldingsHealthSummary(entries) {
       level: e.level,
     };
     if (e.level === 'act') buckets.act.push(row);
+    else if (e.level === 'at_risk') buckets.at_risk.push(row);
     else if (e.level === 'watch') buckets.watch.push(row);
     else buckets.good.push(row);
   }
   return {
     counts: {
       act: buckets.act.length,
+      at_risk: buckets.at_risk.length,
       watch: buckets.watch.length,
       good: buckets.good.length,
     },
