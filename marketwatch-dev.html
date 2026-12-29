@@ -5307,38 +5307,7 @@ function mslLeapsGradeMetrics(price, meanRev, callChain, putChain, week52H, dte)
   var spreadWidth = soldPutStrike - putChain.strike[boughtPutIdx];
   var putSpreadCredit = (soldPutMid !== null && boughtPutMid !== null) ? soldPutMid - boughtPutMid : null;
   var putCreditPct = (putSpreadCredit !== null && spreadWidth > 0) ? (putSpreadCredit / spreadWidth * 100) : null;
-  var pickCall = function(lo, hi) {
-    var idx = -1, oiBest = -1, dBest = Infinity;
-    for (var ci = 0; ci < callChain.strike.length; ci++) {
-      if (callChain.strike[ci] >= price) continue;
-      var cMid = callChain.mid ? callChain.mid[ci] : null;
-      if (cMid === null || cMid <= 0) continue;
-      var intr = price - callChain.strike[ci];
-      var extr = cMid - intr;
-      if (extr <= 0) continue;
-      var r = intr / cMid;
-      if (r < lo || r > hi) continue;
-      var d = Math.abs(r - 0.50);
-      var oi = (callChain.openInterest && callChain.openInterest[ci] != null) ? callChain.openInterest[ci] : 0;
-      if (oi > oiBest || (oi === oiBest && d < dBest)) { oiBest = oi; dBest = d; idx = ci; }
-    }
-    return idx;
-  };
-  var bestCallIdx = pickCall(0.45, 0.55);
-  if (bestCallIdx < 0) bestCallIdx = pickCall(0.40, 0.60);
-  if (bestCallIdx < 0) {
-    var dBest2 = Infinity;
-    for (var cif = 0; cif < callChain.strike.length; cif++) {
-      if (callChain.strike[cif] >= price) continue;
-      var cMidF = callChain.mid ? callChain.mid[cif] : null;
-      if (cMidF === null || cMidF <= 0) continue;
-      var intrF = price - callChain.strike[cif];
-      var extrF = cMidF - intrF;
-      if (extrF <= 0) continue;
-      var d2 = Math.abs((intrF / cMidF) - 0.50);
-      if (d2 < dBest2) { dBest2 = d2; bestCallIdx = cif; }
-    }
-  }
+  var bestCallIdx = mslPickDeepItmCall5050(callChain, price);
   if (bestCallIdx < 0) return null;
   var callStrike = callChain.strike[bestCallIdx];
   var callMid = callChain.mid[bestCallIdx];
@@ -5356,7 +5325,7 @@ function mslLeapsGradeMetrics(price, meanRev, callChain, putChain, week52H, dte)
   var creditOkPh3 = putCreditPct !== null ? putCreditPct >= 42 : null;
   var c1 = !isNaN(meanRev) ? meanRev <= -2 : null;
   var c2 = creditOkPh3;
-  var c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
+  var c3 = mslEvaluateCallIntrinsicExtrinsic(callRatio).pass;
   var c8 = andPass(riskStockPh3.pass, beOkPh3);
   var _t3x = mslTarget3x(callStrike, netDebit);
   var msl3xFail = (_t3x !== null && week52H) ? (_t3x > week52H) : null;
@@ -7151,6 +7120,28 @@ function mslRiskVsStockAmberMsg(pct) {
   if (pct == null || !isFinite(Number(pct))) return null;
   return 'Risk ' + Math.round(Number(pct)) + '% of stock, slightly over Laura\'s ~50% target';
 }
+// SYNC msl-call-ie.mjs
+var MSL_CALL_IE_CRITERION_LABEL = 'Call near 50/50 intrinsic/extrinsic (Laura)';
+function mslEvaluateCallIntrinsicExtrinsic(ratio) {
+  if (ratio == null || !isFinite(Number(ratio))) return { pass: null, amber: false };
+  var r = Number(ratio);
+  if (r < 0.40 || r > 0.60) return { pass: false, amber: false };
+  if (r >= 0.45 && r <= 0.55) return { pass: true, amber: false };
+  return { pass: true, amber: true };
+}
+function mslCallIeAmberMsg() {
+  return "off Laura's 50/50 target";
+}
+function mslCallIeCritValStr(ratio) {
+  if (ratio == null || !isFinite(Number(ratio))) return 'N/A';
+  var s = fmt(ratio * 100, 0) + '/' + fmt((1 - ratio) * 100, 0);
+  if (mslEvaluateCallIntrinsicExtrinsic(ratio).amber) s += ' · ⚠ ' + mslCallIeAmberMsg();
+  return s;
+}
+function critRowMslCallIe(rank, ratio) {
+  var ev = mslEvaluateCallIntrinsicExtrinsic(ratio);
+  return critRow(rank, MSL_CALL_IE_CRITERION_LABEL + ' ' + wtPill('og'), ev.pass, mslCallIeCritValStr(ratio), { amber: ev.amber });
+}
 function fmtPts(n) {
   if (n == null || !isFinite(n)) return '—';
   var r = Math.round(n * 10) / 10;
@@ -7537,7 +7528,7 @@ var GLOSSARY = {
   'ATM':   'Laura OG rule (2 points): buy the call and sell the put at the same at-the-money strike.',
   'LIQ':   'Laura OG rule (2 points): open interest at least 100 and a bid-ask no wider than 15% of mid on both legs. There is no debit-percent cutoff.',
   'P-CR':  'Laura OG rule (2 points): put-spread credit at least 42% of the width. Spread width ≤20% of price is a separate WATCH note, not scored here.',
-  'I/E':   'Laura OG rule (2 points): intrinsic vs extrinsic of the deep-ITM call — pass 40–60%, ideal ~50/50.',
+  'I/E':   'Laura OG rule (2 points): deep-ITM call near 50/50 intrinsic/extrinsic — pass 45–55%, amber pass 40–45% or 55–60% (off Laura\'s 50/50 target), fail outside 40–60%.',
   'RISK':  'Laura OG rule (2 points): max risk at most about 50% of the same-strike synthetic long AND the breakeven within 10% of that synthetic.',
   '3X':    'Laura OG rule (2 points): the stock must be able to reach the call strike + 3 × net debit (example: a 240 call with a $75 debit needs 465). Above the 52-week high fails the pill and caps the letter at B.',
   'IVR':   'IV Rank — where today\'s implied volatility sits in its own 52-week high/low (Barchart seed, or the app\'s own history once that is long enough). Low IV is the better time to buy LEAPS. "est" means this ticker has no seed yet. Not a scored pill.',
@@ -7763,11 +7754,18 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
   } else {
     var mPend = d.phase < 3 && !d.phase3Failed && !d.mslChainStale;
     var mslBox = function(v) { return mPend ? '…' : ((v === null || v === undefined) ? '—' : (v ? '✓' : '✗')); };
+    var mslIeBox = function() {
+      if (mPend) return '…';
+      if (d.msl_c3 === true) return d.mslCallIeWarn ? '~' : '✓';
+      if (d.msl_c3 === false) return '✗';
+      return '—';
+    };
     var msl3 = (d.msl3xPass === true || d.msl3xPass === false) ? d.msl3xPass : (d.msl3xFail === true ? false : (d.msl3xFail === false ? true : null));
     var crTip = 'Laura OG rule (2 points): put credit ' + (d.mslPutCreditPct != null ? fmt(d.mslPutCreditPct, 0) + '% of width' : '≥42% of width') + '.';
+    var ieTip = GLOSSARY['I/E'];
     criteriaHtml =
       mb('P-CR', d.msl_c2, mslBox(d.msl_c2), crTip) +
-      mb('I/E', d.msl_c3, mslBox(d.msl_c3)) +
+      mb('I/E', d.msl_c3, mslIeBox(), ieTip) +
       mb('RISK', d.msl_c8, mslBox(d.msl_c8)) +
       mb('3X', msl3, mslBox(msl3));
   }
@@ -14596,41 +14594,7 @@ async function runMslPhase3(ticker) {
     var putSpreadCredit = (soldPutMid !== null && boughtPutMid !== null) ? soldPutMid - boughtPutMid : null;
     var putCreditPct = (putSpreadCredit !== null && spreadWidth > 0) ? (putSpreadCredit / spreadWidth * 100) : null;
 
-    // Leg 3: Buy deep ITM call — prefer higher OI, but only WITHIN the ideal 45–55% I/E band
-    // first, so a marginally-more-liquid strike can't drag the pick off 50/50. Widen to the
-    // 40–60% pass band only if the ideal band is empty; final fallback = pure closest-to-50/50.
-    var pickCall = function(lo, hi) {
-      var idx = -1, oiBest = -1, dBest = Infinity;
-      for (var ci = 0; ci < callChain.strike.length; ci++) {
-        if (callChain.strike[ci] >= pd.price) continue;
-        var cMid = callChain.mid ? callChain.mid[ci] : null;
-        if (cMid === null || cMid <= 0) continue;
-        var intr = pd.price - callChain.strike[ci];
-        var extr = cMid - intr;
-        if (extr <= 0) continue;
-        var r = intr / cMid;
-        if (r < lo || r > hi) continue;
-        var d = Math.abs(r - 0.50);
-        var oi = (callChain.openInterest && callChain.openInterest[ci] != null) ? callChain.openInterest[ci] : 0;
-        if (oi > oiBest || (oi === oiBest && d < dBest)) { oiBest = oi; dBest = d; idx = ci; }
-      }
-      return idx;
-    };
-    var bestCallIdx = pickCall(0.45, 0.55);                     // ideal band, OI-weighted
-    if (bestCallIdx < 0) bestCallIdx = pickCall(0.40, 0.60);    // widen to pass band, OI-weighted
-    if (bestCallIdx < 0) {                                      // final fallback: pure closest-to-50/50
-      var dBest2 = Infinity;
-      for (var cif = 0; cif < callChain.strike.length; cif++) {
-        if (callChain.strike[cif] >= pd.price) continue;
-        var cMidF = callChain.mid ? callChain.mid[cif] : null;
-        if (cMidF === null || cMidF <= 0) continue;
-        var intrF = pd.price - callChain.strike[cif];
-        var extrF = cMidF - intrF;
-        if (extrF <= 0) continue;
-        var d2 = Math.abs((intrF / cMidF) - 0.50);
-        if (d2 < dBest2) { dBest2 = d2; bestCallIdx = cif; }
-      }
-    }
+    var bestCallIdx = mslPickDeepItmCall5050(callChain, pd.price);
     if (bestCallIdx < 0) {
       console.warn('[MSLp3]', ticker, 'no deep-ITM call with +extrinsic; price=', pd.price);
       markMslPhase3Failed(ticker, 'No LEAPS chain data');
@@ -14662,7 +14626,9 @@ async function runMslPhase3(ticker) {
     d.msl_c1 = !isNaN(pd.meanRev) ? pd.meanRev <= -2 : null;
     d.mslMR  = fourHourMR;
     d.msl_c2 = creditOkPh3;
-    d.msl_c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
+    var callIePh3 = mslEvaluateCallIntrinsicExtrinsic(callRatio);
+    d.msl_c3 = callIePh3.pass;
+    d.mslCallIeWarn = callIePh3.amber;
     d.mslCallRatio = callRatio;
     d.msl_c4 = null;
     d.msl_c5 = null;
@@ -14894,6 +14860,7 @@ function applyServerScores(s) {
     mslNetDebitPct: s.msl ? s.msl.netDebitPct : null,
     mslRiskRatio:  s.msl ? s.msl.riskRatio : null,
     mslRiskVsStock: s.msl ? s.msl.riskVsStockPct : null, // % of owning the stock — for the near-miss grade band
+    mslCallIeWarn: s.msl ? (s.msl.callIeWarn || s.msl.c3Amber) : null,
     msl_c1: s.msl ? s.msl.c1 : null, msl_c2: s.msl ? s.msl.c2 : null, msl_c3: s.msl ? s.msl.c3 : null,
     msl_c4: s.msl ? s.msl.c4 : null, msl_c5: s.msl ? s.msl.c5 : null, msl_c6: s.msl ? s.msl.c6 : null, msl_c7: s.msl ? s.msl.c7 : null, msl_c8: s.msl ? s.msl.c8 : null, msl_c9: s.msl ? s.msl.c9 : null,
     msl_c10: s.msl ? s.msl.c10 : null, msl_c11: s.msl ? s.msl.c11 : null,
@@ -15074,6 +15041,7 @@ function critBadgeHtml(pass, opts) {
   opts = opts || {};
   if (opts.emptyCircle) return '<div class="badge-na badge-empty"></div>';
   if (opts.infoLetter) return '<div class="badge-na">i</div>';
+  if (pass === true && opts.amber) return '<div class="badge-pass" style="background:var(--yellow);color:#000">✓</div>';
   if (pass === true) return '<div class="badge-pass">✓</div>';
   if (pass === false) return '<div class="badge-fail">✗</div>';
   return '<div class="badge-na">—</div>';
@@ -15087,10 +15055,11 @@ function critRankSlot(rank) {
 function critIconSlot(badgeHtml) {
   return '<span class="crit-icon">' + badgeHtml + '</span>';
 }
-function critRow(rank, label, pass, valStr) {
+function critRow(rank, label, pass, valStr, rowOpts) {
+  rowOpts = rowOpts || {};
   return '<div class="criterion">' +
     critRankSlot(rank) +
-    critIconSlot(critBadgeHtml(pass)) +
+    critIconSlot(critBadgeHtml(pass, rowOpts.amber ? { amber: true } : {})) +
     '<span class="crit-label">' + label + '</span>' +
     '<span class="crit-val">' + (valStr || '') + '</span>' +
   '</div>';
@@ -16620,28 +16589,44 @@ function mslFilterRoundStrikes(chain, price) {
 // ═══════════════════════════════════════════════════════
 // GRADE MY MSL — score a user-entered structure vs Laura's rules
 // ═══════════════════════════════════════════════════════
-// Leg-selection mirrors runMsl / MM56 (call = 50/50-first; put spread = furthest-OTM at ~50%).
-// Kept in sync with runMsl's inline logic; used here to show the "app's recommended" comparison.
-function mslPickCall(callChain, price) {
-  function band(lo, hi) {
-    var idx = -1, oiBest = -1, dBest = Infinity;
-    for (var ci = 0; ci < callChain.strike.length; ci++) {
-      if (callChain.strike[ci] >= price) continue;
-      var cMid = callChain.mid ? callChain.mid[ci] : null;
-      if (cMid == null || cMid <= 0) continue;
-      var intr = price - callChain.strike[ci], extr = cMid - intr;
+// Leg-selection mirrors runMsl / worker pickDeepItmCall5050 (SYNC msl-app-pick.mjs).
+var MSL_CALL_IE_TIE_GAP = 0.03;
+function mslPickDeepItmCall5050(callChain, price) {
+  if (!callChain || !callChain.strike || !callChain.strike.length || price == null) return -1;
+  function collect(lo, hi) {
+    var cands = [];
+    for (var i = 0; i < callChain.strike.length; i++) {
+      var k = callChain.strike[i];
+      if (k == null || k >= price) continue;
+      var mid = callChain.mid ? callChain.mid[i] : null;
+      if (mid == null || mid <= 0) continue;
+      var intr = price - k, extr = mid - intr;
       if (extr <= 0) continue;
-      var r = intr / cMid; if (r < lo || r > hi) continue;
-      var d = Math.abs(r - 0.5);
-      var oi = (callChain.openInterest && callChain.openInterest[ci] != null) ? callChain.openInterest[ci] : 0;
-      if (oi > oiBest || (oi === oiBest && d < dBest)) { oiBest = oi; dBest = d; idx = ci; }
+      var r = intr / mid;
+      if (lo != null && hi != null && (r < lo || r > hi)) continue;
+      cands.push({ idx: i, r: r, dist: Math.abs(r - 0.5), oi: (callChain.openInterest && callChain.openInterest[i] != null) ? callChain.openInterest[i] : 0, callMid: mid });
     }
-    return idx;
+    return cands;
   }
-  var idx = band(0.45, 0.55);
-  if (idx < 0) idx = band(0.40, 0.60);
-  if (idx < 0) { var dB = Infinity; for (var c = 0; c < callChain.strike.length; c++) { if (callChain.strike[c] >= price) continue; var m = callChain.mid ? callChain.mid[c] : null; if (m == null || m <= 0) continue; var it = price - callChain.strike[c], ex = m - it; if (ex <= 0) continue; var dd = Math.abs((it / m) - 0.5); if (dd < dB) { dB = dd; idx = c; } } }
-  return idx;
+  function pickAmong(cands) {
+    if (!cands.length) return -1;
+    cands.sort(function(a, b) { return a.dist - b.dist || a.idx - b.idx; });
+    var anchor = cands[0];
+    var tied = cands.filter(function(c) { return Math.abs(c.r - anchor.r) < MSL_CALL_IE_TIE_GAP; });
+    if (tied.length <= 1) return anchor.idx;
+    tied.sort(function(a, b) {
+      if (b.oi !== a.oi) return b.oi - a.oi;
+      return a.callMid - b.callMid;
+    });
+    return tied[0].idx;
+  }
+  var cands = collect(0.45, 0.55);
+  if (!cands.length) cands = collect(0.40, 0.60);
+  if (cands.length) return pickAmong(cands);
+  return pickAmong(collect(null, null));
+}
+function mslPickCall(callChain, price) {
+  return mslPickDeepItmCall5050(callChain, price);
 }
 // Course 301 MSL put credit spread — SYNC msl-app-pick.mjs + worker pickMslPutSpread:
 //   • SELL the at-the-money put or one listed strike BELOW spot (never above spot).
@@ -16798,7 +16783,9 @@ function mslComputeGrade(pd, callChain, putChain, cIdx, sIdx, bIdx, dte) {
   m.spreadWidthPct = (spreadWidth > 0 && price) ? (spreadWidth / price * 100) : null;
   m.c10 = mslWidthOk(spreadWidth, price);
   m.c2 = creditOkM;
-  m.c3 = (callRatio != null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
+  var callIeGM = mslEvaluateCallIntrinsicExtrinsic(callRatio);
+  m.c3 = callIeGM.pass;
+  m.callIeWarn = callIeGM.amber;
   m.c4 = null;
   m.c5 = null;
   var atmSl = sameStrikeAtmSynthetic(price, callChain, putChain);
@@ -17261,7 +17248,7 @@ async function gradeMsl() {
     html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), um.c1, mrCtxGradeMsl.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxGradeMsl);
     html += critRow(2, 'Put credit ≥ 42% of width ' + wtPill('og'), um.c2, (um.putCreditPct != null ? fmt(um.putCreditPct, 1) + '% credit' : '—') + (um.spreadWidthPct != null ? ' · ' + fmt(um.spreadWidthPct, 0) + '% wide (watch ≤20%)' : ''));
-    html += critRow(3, 'Call intrinsic/extrinsic 40–60% ' + wtPill('og'), um.c3, um.callRatio != null ? fmt(um.callRatio * 100, 0) + '/' + fmt((1 - um.callRatio) * 100, 0) : 'N/A');
+    html += critRowMslCallIe(3, um.callRatio);
     html += critRow(4, 'Risk ≤ 55% of stock (ideal ≤50%) and breakeven within 10% ' + wtPill('og'), um.c8, (um.riskVsStockPct != null ? fmt(um.riskVsStockPct, 0) + '% of stock' : '—') + (um.riskRatio != null ? ' · ' + fmt(um.riskRatio, 0) + '% of SL (info)' : ''));
     html += critRow(5, '3× test (strike + 3 × net debit) ' + wtPill('og'), um.threeXPass, um.target3x != null ? fmtDollar(um.target3x) : 'N/A');
     html += '</div>' + scoreSummaryHtml(um.score, um.total, um.grade) + '</div>';
@@ -17305,7 +17292,8 @@ async function gradeMsl() {
     if (um.c10 === false && um.spreadWidthPct != null) sw.push('⚠️ <strong>Spread width ' + fmt(um.spreadWidthPct, 0) + '% of price (&gt; 20%):</strong> Laura\'s guideline is to keep the put spread at or below 20% of the stock — watch only, not scored in the credit row.');
     if (um.c8 === true && um.riskVsStockWarn && um.riskVsStockPct != null) sw.push('⚠️ <strong>' + mslRiskVsStockAmberMsg(um.riskVsStockPct) + '.</strong> Still passes — Laura aims for about half the stock; a tighter spread or lower entry usually brings it under 50%.');
     if (um.c8 !== true && um.riskVsStockPct != null && um.riskVsStockPct > 55) sw.push('⚠️ <strong>Risk ' + fmt(um.riskVsStockPct, 0) + '% of owning the stock (> 55%):</strong> over Laura\'s target (~50%). A narrower spread or a deeper call lowers max risk; she often waits for a lower entry / lower IV.');
-    if (um.c3 !== true && um.callRatio != null) sw.push('💡 <strong>Call I/E off 50/50 (' + fmt(um.callRatio * 100, 0) + '/' + fmt((1 - um.callRatio) * 100, 0) + '):</strong> ' + (um.callRatio > 0.60 ? 'too deep — try a higher strike' : 'not deep enough — try a lower strike') + ' (app picks ' + (rm ? fmtDollar(rm.callStrike) : '—') + ').');
+    if (um.c3 === true && um.callIeWarn && um.callRatio != null) sw.push('⚠️ <strong>Call near 50/50 (' + mslCallIeCritValStr(um.callRatio) + '):</strong> still passes — ' + mslCallIeAmberMsg() + ' (app picks ' + (rm ? fmtDollar(rm.callStrike) : '—') + ').');
+    if (um.c3 !== true && um.callRatio != null) sw.push('💡 <strong>Call not near 50/50 (' + fmt(um.callRatio * 100, 0) + '/' + fmt((1 - um.callRatio) * 100, 0) + '):</strong> ' + (um.callRatio > 0.60 ? 'too deep — try a higher strike' : 'not deep enough — try a lower strike') + ' (app picks ' + (rm ? fmtDollar(rm.callStrike) : '—') + ').');
     if (um.c5 !== true && um.netDebitPct != null) sw.push('💡 <strong>Net debit ' + fmt(um.netDebitPct, 1) + '% (> 45%):</strong> the put-spread credit isn\'t offsetting enough of the call cost (sanity cap is ≤45% of price; course MSLs run 24-42%).');
     if (um.c9 !== true && um.premOfPricePct != null) sw.push('💡 <strong>Thin premium credit ' + fmt(um.premOfPricePct, 1) + '% of price (< 6%):</strong> the put spread isn\'t collecting enough income relative to the stock — Laura targets ≥6%.');
     if (um.c4 !== true) sw.push('💡 <strong>Under 365 DTE:</strong> Laura anchors MSLs in LEAPS — prefer ≥540 days.');
@@ -17400,43 +17388,7 @@ async function runMsl(forceTicker, overrideExpiry) {
     var putCreditPct = (putSpreadCredit !== null && spreadWidth > 0) ? (putSpreadCredit / spreadWidth * 100) : null;
     var soldPutOtmPct = (soldPutStrike && pd.price) ? (pd.price - soldPutStrike) / pd.price * 100 : null; // buffer
 
-    // === Leg 3: Buy Deep ITM Call (~50/50 intrinsic/extrinsic) ===
-    // Prefer the higher-OI (round/even) strike — Laura's roll-ability rule — but only WITHIN the
-    // ideal 45–55% I/E band first, so a marginally-more-liquid strike can't drag the pick off
-    // 50/50. Widen to the 40–60% pass band only if the ideal band is empty; final fallback =
-    // pure closest-to-50/50.
-    var pickCall = function(lo, hi) {
-      var idx = -1, oiBest = -1, dBest = Infinity;
-      for (var ci = 0; ci < callChain.strike.length; ci++) {
-        if (callChain.strike[ci] >= pd.price) continue;
-        var cMid = callChain.mid ? callChain.mid[ci] : null;
-        if (cMid === null || cMid <= 0) continue;
-        var intr = pd.price - callChain.strike[ci];
-        var extr = cMid - intr;
-        if (extr <= 0) continue;
-        var r = intr / cMid;
-        if (r < lo || r > hi) continue;
-        var d = Math.abs(r - 0.50);
-        var oi = (callChain.openInterest && callChain.openInterest[ci] != null) ? callChain.openInterest[ci] : 0;
-        if (oi > oiBest || (oi === oiBest && d < dBest)) { oiBest = oi; dBest = d; idx = ci; }
-      }
-      return idx;
-    };
-    var bestCallIdx = pickCall(0.45, 0.55);                     // ideal band, OI-weighted
-    if (bestCallIdx < 0) bestCallIdx = pickCall(0.40, 0.60);    // widen to pass band, OI-weighted
-    if (bestCallIdx < 0) {                                      // final fallback: pure closest-to-50/50
-      var dBest2 = Infinity;
-      for (var cif = 0; cif < callChain.strike.length; cif++) {
-        if (callChain.strike[cif] >= pd.price) continue;
-        var cMidF = callChain.mid ? callChain.mid[cif] : null;
-        if (cMidF === null || cMidF <= 0) continue;
-        var intrF = pd.price - callChain.strike[cif];
-        var extrF = cMidF - intrF;
-        if (extrF <= 0) continue;
-        var d2 = Math.abs((intrF / cMidF) - 0.50);
-        if (d2 < dBest2) { dBest2 = d2; bestCallIdx = cif; }
-      }
-    }
+    var bestCallIdx = mslPickDeepItmCall5050(callChain, pd.price);
     if (bestCallIdx < 0) throw new Error('No suitable deep ITM call found with ~50/50 intrinsic/extrinsic.');
     var callStrike = callChain.strike[bestCallIdx];
     var callMid = callChain.mid[bestCallIdx];
@@ -17463,8 +17415,10 @@ async function runMsl(forceTicker, overrideExpiry) {
     var c1 = mrCtxMsl.pass;
     var c2 = putCreditPct !== null ? putCreditPct >= 42 : null;  // scored OG pill; width ≤20% is watch only (c10)
     var c2Ideal = putCreditPct !== null && putCreditPct >= 50;
-    var c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null; // 50/50 I/E (40-60 pass, 45-55 ideal)
-    var c3Ideal = (callRatio !== null && !isNaN(callRatio)) && (callRatio >= 0.45 && callRatio <= 0.55);
+    var callIeRun = mslEvaluateCallIntrinsicExtrinsic(callRatio);
+    var c3 = callIeRun.pass;
+    var c3Ideal = callRatio !== null && !isNaN(callRatio) && callRatio >= 0.45 && callRatio <= 0.55;
+    var callIeWarn = callIeRun.amber;
     var c4 = dte >= 365;  // Laura's LEAPS "line in the sand" — ≥540 = ideal (3yr preferred)
     var c4Ideal = dte >= 540;
     var c5 = netDebitPct !== null ? netDebitPct <= 45 : null;  // net debit sanity cap (course MSLs run 24-42%); ≤33% = ideal
@@ -17612,6 +17566,7 @@ async function runMsl(forceTicker, overrideExpiry) {
     });
     mslTradeObj.whyExtra = [
       { label: 'Strategy', text: 'Deep ITM call + short ATM put + long lower put — MSL lowers risk versus a plain synthetic for a long-term thesis.' },
+      { label: 'Call', text: 'call closest to 50/50 intrinsic/extrinsic (Laura)' },
       { label: 'How it\'s built', text: 'Three-leg combo at the ticket strikes; put spread credit offsets part of the call cost.' },
       { label: '3× rule', text: target3x != null ? ('Profit target = strike + 3× net debit → ' + fmtDollar(target3x) + (move3xPct != null ? ' (+' + fmt(move3xPct, 0) + '% from here)' : '') + '.') : 'Laura’s 3× test uses strike + 3× net debit.' }
     ];
@@ -17752,7 +17707,7 @@ async function runMsl(forceTicker, overrideExpiry) {
     html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), c1, mrCtxMsl.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxMsl);
     html += critRow(2, 'Put credit ≥ 42% of width ' + wtPill('og'), c2, (putCreditPct !== null ? fmt(putCreditPct,1) + '% credit' : '—') + (spreadWidthPct !== null ? ' · ' + fmt(spreadWidthPct, 0) + '% wide' : ''));
-    html += critRow(3, 'Call intrinsic/extrinsic 40–60% ' + wtPill('og'), c3, (callRatio !== null && !isNaN(callRatio)) ? fmt(callRatio*100,0) + '/' + fmt((1-callRatio)*100,0) : 'N/A');
+    html += critRowMslCallIe(3, callRatio);
     html += critRow(4, 'Risk ≤ 55% of stock (ideal ≤50%) and breakeven within 10% ' + wtPill('og'), c8, (riskVsStockPct != null ? fmt(riskVsStockPct,0) + '% of stock' : '—') + (beDiffPct != null ? ' · BE gap ' + fmt(beDiffPct, 1) + '%' : '') + (riskVsSlPct != null ? ' · ' + fmt(riskVsSlPct,0) + '% of SL (info)' : ''));
     html += critRow(5, '3× test (strike + 3 × net debit) ' + wtPill('og'), threeXPass, target3x != null ? fmtDollar(target3x) : 'N/A');
     var mslExtras = '';
@@ -17845,6 +17800,9 @@ async function runMsl(forceTicker, overrideExpiry) {
     }
     if (!c2 && putCreditPct !== null) {
       suggWarn.push('💡 <strong>Low put credit:</strong> ' + fmt(putCreditPct,1) + '% of spread width — below Laura’s 42% floor. She targets ~50%+ so the spread "pays for itself."');
+    }
+    if (c3 === true && callIeWarn && callRatio !== null && !isNaN(callRatio)) {
+      suggWarn.push('⚠️ <strong>Call near 50/50 (' + mslCallIeCritValStr(callRatio) + '):</strong> still passes — ' + mslCallIeAmberMsg() + '.');
     }
     if (!c3 && callRatio !== null && !isNaN(callRatio)) {
       var ieDisp = fmt(callRatio*100,0) + '/' + fmt((1-callRatio)*100,0);
@@ -20660,24 +20618,8 @@ function _cmpIdxNear(chain, target) {
   }
   return idx;
 }
-// Deep-ITM ~50/50 I/E call (mirrors the MSL analyzer/worker): 0.45–0.55 band, then 0.40–0.60, OI-weighted.
 function _mslPickCall(callChain, price) {
-  function pick(lo, hi) {
-    var idx = -1, oiBest = -1, dBest = Infinity;
-    for (var i = 0; i < callChain.strike.length; i++) {
-      var k = callChain.strike[i]; if (k == null || k >= price) continue;
-      var mid = callChain.mid ? callChain.mid[i] : null; if (mid == null || mid <= 0) continue;
-      var intr = price - k, extr = mid - intr; if (extr <= 0) continue;
-      var r = intr / mid; if (r < lo || r > hi) continue;
-      var d = Math.abs(r - 0.5);
-      var oi = (callChain.openInterest && callChain.openInterest[i] != null) ? callChain.openInterest[i] : 0;
-      if (oi > oiBest || (oi === oiBest && d < dBest)) { oiBest = oi; dBest = d; idx = i; }
-    }
-    return idx;
-  }
-  var idx = pick(0.45, 0.55); if (idx < 0) idx = pick(0.40, 0.60);
-  if (idx < 0) { var dB = Infinity; for (var i = 0; i < callChain.strike.length; i++) { var k = callChain.strike[i]; if (k == null || k >= price) continue; var mid = callChain.mid ? callChain.mid[i] : null; if (mid == null || mid <= 0) continue; var intr = price - k, extr = mid - intr; if (extr <= 0) continue; var diff = Math.abs((intr / mid) - 0.5); if (diff < dB) { dB = diff; idx = i; } } }
-  return idx;
+  return mslPickDeepItmCall5050(callChain, price);
 }
 var COMPARE_LAST_TICKER_KEY = 'oep-sl-vs-msl-last-ticker';
 function pickSlMslHoldingsTicker() {

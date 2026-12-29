@@ -1226,7 +1226,8 @@ import {
   handleSmsAlertsSend,
   handleSmsInbound,
 } from './a-grade-sms.mjs';
-import { pickMslPutSpread } from './msl-app-pick.mjs';
+import { pickDeepItmCall5050, pickMslPutSpread } from './msl-app-pick.mjs';
+import { evaluateCallIntrinsicExtrinsic } from './msl-call-ie.mjs';
 import { evaluateRiskVsStockPct, riskVsStockPctFromRiskPerShare } from './msl-risk-stock.mjs';
 import {
   MSL_LEAPS_MIN_DTE,
@@ -2597,39 +2598,7 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   const spreadWidth = soldPutStrike - boughtPutStrike;
   const putSpreadCredit = (soldPutMid !== null && boughtPutMid !== null) ? soldPutMid - boughtPutMid : null;
   const putCreditPct = (putSpreadCredit !== null && spreadWidth > 0) ? (putSpreadCredit / spreadWidth * 100) : null;
-  // Leg 3: deep ITM call \u2014 prefer higher OI, but only WITHIN the ideal 45\u201355% I/E band first, so
-  // a marginally-more-liquid strike can't drag the pick off 50/50. Widen to the 40\u201360% pass band
-  // only if the ideal band is empty; final fallback = pure closest-to-50/50.
-  const pickCall = (lo, hi) => {
-    let idx = -1, oiBest = -1, dBest = Infinity;
-    for (let ci = 0; ci < callChain.strike.length; ci++) {
-      if (callChain.strike[ci] >= price) continue;
-      const cMid = callChain.mid ? callChain.mid[ci] : null;
-      if (cMid === null || cMid <= 0) continue;
-      const intr = price - callChain.strike[ci];
-      const extr = cMid - intr; if (extr <= 0) continue;
-      const r = intr / cMid;
-      if (r < lo || r > hi) continue;
-      const d = Math.abs(r - 0.50);
-      const oi = (callChain.openInterest && callChain.openInterest[ci] != null) ? callChain.openInterest[ci] : 0;
-      if (oi > oiBest || (oi === oiBest && d < dBest)) { oiBest = oi; dBest = d; idx = ci; }
-    }
-    return idx;
-  };
-  let bestCallIdx = pickCall(0.45, 0.55);                    // ideal band, OI-weighted
-  if (bestCallIdx < 0) bestCallIdx = pickCall(0.40, 0.60);   // widen to pass band, OI-weighted
-  if (bestCallIdx < 0) {                                     // final fallback: pure closest-to-50/50
-    let dBest2 = Infinity;
-    for (let cif = 0; cif < callChain.strike.length; cif++) {
-      if (callChain.strike[cif] >= price) continue;
-      const cMidF = callChain.mid ? callChain.mid[cif] : null;
-      if (cMidF === null || cMidF <= 0) continue;
-      const intrF = price - callChain.strike[cif];
-      const extrF = cMidF - intrF; if (extrF <= 0) continue;
-      const diffF = Math.abs((intrF / cMidF) - 0.50);
-      if (diffF < dBest2) { dBest2 = diffF; bestCallIdx = cif; }
-    }
-  }
+  const bestCallIdx = pickDeepItmCall5050(callChain, price);
   if (bestCallIdx < 0) return out;
   const callStrike = callChain.strike[bestCallIdx];
   const callMid = callChain.mid[bestCallIdx];
@@ -2645,7 +2614,9 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
   out.spreadWidthPct = spreadWidthPct;
   out.c10 = mslWidthPass(spreadWidth, price); // watch/extra: Laura width guideline (not scored in c2)
   out.c2 = creditOk; // scored: put credit ≥42% of width only
-  out.c3 = (callRatio !== null && !isNaN(callRatio)) ? (callRatio >= 0.40 && callRatio <= 0.60) : null;
+  const callIeEval = evaluateCallIntrinsicExtrinsic(callRatio);
+  out.c3 = callIeEval.pass;
+  out.c3Amber = callIeEval.amber;
   out.c5 = null; // net-debit cap is not a Laura rule
   out.c6 = callOI !== null ? callOI >= 500 : null;
   out.c7 = soldPutOI !== null ? soldPutOI >= 500 : null;
@@ -4186,6 +4157,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
              mr: mslCh.mr, callRatio: mslCh.callRatio, netDebitPct: mslCh.netDebitPct, riskRatio: mslCh.riskRatio, riskVsStockPct: null, expiry: mslCh.expiry,
              threeXFail: mslCh.threeXFail, threeXPass: mslCh.threeXPass, target3x: mslCh.target3x, move3xPct: mslCh.move3xPct,
              spreadWidthPct: mslCh.spreadWidthPct, mslBreakeven: mslCh.mslBreakeven, slBreakeven: mslCh.slBreakeven, putCreditPct: mslCh.putCreditPct,
+             c3Amber: mslCh.c3Amber, callIeWarn: mslCh.c3Amber,
              c1: mslCh.c1, c2: mslCh.c2, c3: mslCh.c3, c4: null, c5: null, c6: mslCh.c6, c7: mslCh.c7, c8: mslCh.c8, c9: null, c10: mslCh.c10, c11: mslCh.c11 },
   };
 
