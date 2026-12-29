@@ -4959,11 +4959,30 @@ function indicatorsFromCandles(raw) {
   var ema100 = c.length >= 100 ? emaFromCloses(c, 100) : NaN;
   return {
     sma200: sma200, atrSeries: atrSeries, ema50: ema50, ema100: ema100, closes: c.slice(),
+    dailyBarCount: c.length,
     support: swings.support, resistance: swings.resistance,
     supportKind: swings.supportKind, resistanceKind: swings.resistanceKind,
     highs: (h.length === c.length && l.length === c.length) ? h : [],
     lows: (h.length === c.length && l.length === c.length) ? l : []
   };
+}
+/* daily-sma-analyzer.mjs — SYNC: edit that file + test; keep in sync */
+var SMA200_MIN_BARS = 200;
+function needsExternalSma200Fallback(ind) {
+  if (!ind) return true;
+  return !isFinite(ind.sma200);
+}
+function analyzerSma200Stat(sma200, dailyBarCount) {
+  if (sma200 != null && isFinite(Number(sma200))) return { type: 'value', sma200: Number(sma200), text: '' };
+  if (dailyBarCount != null && Number(dailyBarCount) < SMA200_MIN_BARS) {
+    return { type: 'short_history', text: 'n/a (<200 days of history)' };
+  }
+  return { type: 'missing', text: '—' };
+}
+function sma200StatValueHtml(pd) {
+  var st = analyzerSma200Stat(pd && pd.sma200, pd && pd.dailyBarCount);
+  if (st.type === 'value') return fmtDollar(st.sma200);
+  return st.text;
 }
 async function fetchMarketQuote(ticker) {
   try {
@@ -4998,6 +5017,7 @@ async function fetchPriceData(ticker, tf) {
   var week52H  = parseFloat(quoteData.fifty_two_week && quoteData.fifty_two_week.high  ? quoteData.fifty_two_week.high  : quoteData.high);
   var week52L  = parseFloat(quoteData.fifty_two_week && quoteData.fifty_two_week.low   ? quoteData.fifty_two_week.low   : quoteData.low);
   var sma200   = (ind && isFinite(ind.sma200)) ? ind.sma200 : NaN;
+  var dailyBarCount = (ind && ind.dailyBarCount != null) ? ind.dailyBarCount : (ind && ind.closes ? ind.closes.length : null);
   var support = null, resistance = null, supportKind = null, resistanceKind = null;
   var support2 = null, resistance2 = null, support2Kind = null, resistance2Kind = null;
   var supportStrong = false, resistanceStrong = false, support2Strong = false, resistance2Strong = false;
@@ -5020,7 +5040,7 @@ async function fetchPriceData(ticker, tf) {
     supportStrong = !!lvl.supportStrong; resistanceStrong = !!lvl.resistanceStrong;
     support2Strong = !!lvl.support2Strong; resistance2Strong = !!lvl.resistance2Strong;
   }
-  if (!ind) {
+  if (needsExternalSma200Fallback(ind)) {
     try {
       var smaData = await fetchTD('sma', { symbol: ticker, interval: '1day', time_period: 200, outputsize: 1 });
       var smaVals = smaData.values || [];
@@ -5029,6 +5049,7 @@ async function fetchPriceData(ticker, tf) {
   }
   return {
     price: price, change: change, changePct: changePct, week52H: week52H, week52L: week52L, meanRev: meanRev, sma200: sma200,
+    dailyBarCount: dailyBarCount,
     support: support, resistance: resistance, supportKind: supportKind, resistanceKind: resistanceKind,
     support2: support2, resistance2: resistance2, support2Kind: support2Kind, resistance2Kind: resistance2Kind,
     supportStrong: supportStrong, resistanceStrong: resistanceStrong, support2Strong: support2Strong, resistance2Strong: resistance2Strong
@@ -15041,7 +15062,7 @@ function priceBarHtml(ticker, pd, tfLabel) {
     '</span>' +
     mrStatHtml(ticker, pd.meanRev) +
     '<div class="stat-group"><span class="stat-label">200 SMA</span>' +
-      '<span class="stat-value">' + fmtDollar(pd.sma200) + '</span></div>' +
+      '<span class="stat-value">' + sma200StatValueHtml(pd) + '</span></div>' +
     '<div class="stat-group"><span class="stat-label">Support</span>' +
       '<span class="stat-value">' + srLevelValueHtml(pd.support, pd.supportKind, pd.supportStrong, pd.support2, pd.support2Kind, pd.support2Strong) + '</span></div>' +
     '<div class="stat-group"><span class="stat-label">Resistance</span>' +
