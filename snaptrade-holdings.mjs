@@ -84,6 +84,49 @@ export function normalizeSnapTradePosition(pos, accountMeta) {
   return null;
 }
 
+/** @param {unknown} raw — SnapTrade ISO or "YYYY-MM-DD HH:MM:SS.ffffff+00:00" */
+export function parseSnapTradeSyncTimestamp(raw) {
+  if (raw == null || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  const s = String(raw).trim();
+  let t = Date.parse(s);
+  if (Number.isFinite(t)) return t;
+  t = Date.parse(s.replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T'));
+  return Number.isFinite(t) ? t : null;
+}
+
+/**
+ * Normalize investment-account sync timestamps for positions / holdings.
+ * List-accounts returns `sync_status.positions` (string); account details may use `sync_status.holdings`.
+ */
+export function normalizeAccountHoldingsSync(syncStatus) {
+  if (!syncStatus) return null;
+  if (typeof syncStatus !== 'object') {
+    const ms = parseSnapTradeSyncTimestamp(syncStatus);
+    return ms != null ? { lastSuccessfulSyncMs: ms, syncInProgress: false, source: 'scalar' } : null;
+  }
+  const holdings = syncStatus.holdings;
+  if (holdings && typeof holdings === 'object') {
+    return {
+      source: 'holdings',
+      lastSuccessfulSyncMs: parseSnapTradeSyncTimestamp(holdings.last_successful_sync),
+      initialSyncCompleted: holdings.initial_sync_completed,
+      holdingsUnavailable: !!holdings.holdings_unavailable,
+      syncInProgress: !!(holdings.sync_in_progress || holdings.syncInProgress),
+    };
+  }
+  const positionsMs = parseSnapTradeSyncTimestamp(syncStatus.positions);
+  const balancesMs = parseSnapTradeSyncTimestamp(syncStatus.balances);
+  return {
+    source: 'positions',
+    lastSuccessfulSyncMs: positionsMs ?? balancesMs,
+    positionsSyncMs: positionsMs,
+    balancesSyncMs: balancesMs,
+    initialSyncCompleted: syncStatus.transactions?.initial_sync_completed,
+    syncInProgress: false,
+  };
+}
+
 export function normalizeAccountsResponse(data) {
   const results = (data && data.results) || (Array.isArray(data) ? data : []);
   const accounts = [];
@@ -98,7 +141,7 @@ export function normalizeAccountsResponse(data) {
       institution_name: row.institution_name,
       status: row.status,
       brokerage_authorization: row.brokerage_authorization,
-      sync: row.sync_status && row.sync_status.holdings,
+      sync: normalizeAccountHoldingsSync(row.sync_status),
       is_paper: !!row.is_paper,
     });
   }
