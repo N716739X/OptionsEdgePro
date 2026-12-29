@@ -1043,20 +1043,6 @@ function dteFromStr(dateStr, now) {
   return Math.round((exp - todayUTC) / 86400000);
 }
 
-// Normalize: shift Thursday expiry dates to Friday to match broker displays
-function normalizeExpiry(dateStr) {
-  const d = new Date(dateStr + 'T12:00:00Z');
-  if (d.getUTCDay() === 4) { // Thursday
-    d.setUTCDate(d.getUTCDate() + 1);
-    const y = d.getUTCFullYear();
-    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const dd = String(d.getUTCDate()).padStart(2, '0');
-    return y + '-' + m + '-' + dd;
-  }
-  return dateStr;
-}
-function normalizeExpirations(arr) { return arr.map(normalizeExpiry); }
-
 function isThirdFriday(dateStr) {
   const d = new Date(dateStr + 'T00:00:00Z');
   if (d.getUTCDay() !== 5) return false;
@@ -1250,6 +1236,12 @@ import {
   formatLeapsCompareWhyLines,
   topTwoExpiries,
 } from './leaps-expiry-compare.mjs';
+import {
+  expiryDisplayBroker,
+  matchApiExpiry,
+  chainExpirationParam,
+} from './options-expiry-api.mjs';
+export { expiryDisplayBroker, matchApiExpiry, chainExpirationParam } from './options-expiry-api.mjs';
 export {
   MR_4H_CLOSES_ET,
   MR_STALE_MS,
@@ -1729,20 +1721,6 @@ export function ccStrikeTooCloseSuggestion({
 }
 
 const BROKER_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-/** Broker-facing expiration label (Thu API dates → display Friday). */
-export function expiryDisplayBroker(isoDate) {
-  if (!isoDate) return isoDate;
-  const dt = new Date(`${isoDate}T12:00:00`);
-  if (dt.getDay() === 4) {
-    dt.setDate(dt.getDate() + 1);
-    const y = dt.getFullYear();
-    const m = String(dt.getMonth() + 1).padStart(2, '0');
-    const d = String(dt.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
-  return isoDate;
-}
 
 export function expiryBrokerLabel(isoDate) {
   const disp = expiryDisplayBroker(isoDate);
@@ -2827,6 +2805,19 @@ export async function resolveChainFetch(url, get) {
   return Object.assign({}, first, { chainMode: 'cached', url: cachedUrl });
 }
 
+export function marketDataResponseCacheable(url, status, text) {
+  if (status !== 200 && status !== 203) return false;
+  if (!isOptionChainUrl(url)) return true;
+  try {
+    const j = JSON.parse(text || '{}');
+    if (!j || j.s === 'no_data') return false;
+    if (Array.isArray(j.strike) && j.strike.length === 0) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 async function readOne(url) {
   const key = upstreamCacheKey(url);
   const mem = getCached(key);
@@ -2843,15 +2834,17 @@ async function readOne(url) {
   // Do not follow redirects. A 3xx to another host would send the vendor key along.
   let res = await fetch(url, { headers, redirect: 'manual' });
   let attempt = 0;
-  while (res.status === 429 && attempt < 3) {
+  const backoffMs = [600, 1500, 3500];
+  while (res.status === 429 && attempt < backoffMs.length) {
+    const wait = backoffMs[attempt];
     attempt++;
     try { await res.text(); } catch { /* discard the rate-limit body before retrying */ }
-    await new Promise(r => setTimeout(r, 300 * attempt));
+    await new Promise((r) => setTimeout(r, wait));
     res = await fetch(url, { headers, redirect: 'manual' });
   }
   const text = await res.text();
   const contentType = res.headers.get('Content-Type') || 'application/json';
-  if (res.status === 200 || res.status === 203) {
+  if (marketDataResponseCacheable(url, res.status, text)) {
     putCache(key, text, contentType, res.status, ttlForUrl(url));
     await sharedCachePut(url, text, res.status, contentType, ttlForUrl(url));
   }
@@ -3742,6 +3735,10 @@ function cachedCcUsable(cached) {
 export function backfillFromScoreCache(live, cached, mr) {
   if (!live || !cached) return live;
   const n = finiteMr(mr && typeof mr === 'object' && Object.prototype.hasOwnProperty.call(mr, 'value') ? mr.value : mr);
+  const rawExps = live.expirations || [];
+  function resolveCachedExpiry(exp) {
+    return matchApiExpiry(rawExps, exp) || exp;
+  }
   const out = Object.assign({}, live, {
     cc: live.cc ? Object.assign({}, live.cc) : live.cc,
     synth: live.synth ? Object.assign({}, live.synth) : live.synth,
@@ -3764,16 +3761,18 @@ export function backfillFromScoreCache(live, cached, mr) {
     out.synth = refreshCachedStrategy(cached.synth, 'synth', n);
     out.synthFromCache = true;
     if (cached.leapsExpiry) {
-      if (!out.mslExpiry) out.mslExpiry = cached.leapsExpiry;
-      if (!out.synthExpiry) out.synthExpiry = cached.leapsExpiry;
+      const resolved = resolveCachedExpiry(cached.leapsExpiry);
+      if (!out.mslExpiry) out.mslExpiry = resolved;
+      if (!out.synthExpiry) out.synthExpiry = resolved;
     }
     filled = true;
   }
   if ((!out.msl || !out.msl.chainScored) && cached.msl && cached.msl.chainScored && cached.msl.pills === 'og') {
     out.msl = refreshCachedStrategy(cached.msl, 'msl', n);
     if (cached.leapsExpiry) {
-      out.mslExpiry = cached.leapsExpiry;
-      if (!out.synthExpiry) out.synthExpiry = cached.leapsExpiry;
+      const resolved = resolveCachedExpiry(cached.leapsExpiry);
+      out.mslExpiry = resolved;
+      if (!out.synthExpiry) out.synthExpiry = resolved;
     }
     out.mslFromCache = true;
     filled = true;
@@ -3876,7 +3875,9 @@ export async function scoreTicker(ticker, env, mrRecord) {
   // Phase 2: expirations. ATR already came off the daily candles.
   const expData = await cachedFetch('https://api.marketdata.app/v1/options/expirations/' + ticker + '/?token=' + env.MD_TOKEN).catch(() => ({ expirations: [] }));
   const rawExpirations = (expData && expData.expirations) || [];
-  const expirations = normalizeExpirations(rawExpirations);
+  // Raw API dates only — Thursday settlement for monthlies. Friday labels are display-only
+  // (see options-expiry-api.mjs). Normalizing Thu→Fri broke chain requests (404 / no_data).
+  const expirations = rawExpirations;
 
   // CSP and CC share the strict 30–45 window. When the expiry matches, one
   // combined chain covers both sides. Nothing outside 30–45 is selected.
@@ -4041,7 +4042,8 @@ export async function scoreTicker(ticker, env, mrRecord) {
 
   // Auto-pick: score the two furthest LEAPS per strategy (SL >365d, MSL >730d), pick higher grade.
   async function loadLeapsChain(exp) {
-    const base = 'https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + exp + '&token=' + env.MD_TOKEN;
+    const apiExp = chainExpirationParam(exp, rawExpirations);
+    const base = 'https://api.marketdata.app/v1/options/chain/' + ticker + '/?expiration=' + apiExp + '&token=' + env.MD_TOKEN;
     const both = await cachedFetch(base).catch(() => null);
     const split = splitChainBySide(both);
     if (split) return { call: neutralOi(split.call), put: neutralOi(split.put) };
@@ -4058,9 +4060,9 @@ export async function scoreTicker(ticker, env, mrRecord) {
   const mslExpList = topTwoExpiries(expirations, MSL_LEAPS_MIN_DTE, dteFromStr, leapsNow);
   const leapsExpUnion = [...new Set([...synthExpList, ...mslExpList])];
   const seededIvPromise = computeIvRank(env, ticker, todayAtmIv);
-  await Promise.all(leapsExpUnion.map(async (exp) => {
+  await mapLimit(leapsExpUnion, 2, async (exp) => {
     if (!leapsChainCache.has(exp)) leapsChainCache.set(exp, await loadLeapsChain(exp));
-  }));
+  });
   const [synthLeaps, mslLeaps] = await Promise.all([
     pickComparedLeapsExpiry({
       rawExpirations: expirations,
@@ -4270,7 +4272,7 @@ async function handleIvSeed(req, env) {
     }
     // Today's ~30-day ATM IV from a near-dated put chain (the point we rank within the 52-week window).
     const expData = await cachedFetch('https://api.marketdata.app/v1/options/expirations/' + ticker + '/?token=' + env.MD_TOKEN).catch(() => ({ expirations: [] }));
-    const expirations = normalizeExpirations(expData.expirations || []);
+    const expirations = expData.expirations || [];
     // IV sampling only — not a scored trade expiry. Graded CSP/CC stays on 30–45.
     const bestExpiry = findBestExpiry(expirations, 30, 45) || findBestExpiry(expirations, 25, 60);
     let todayAtmIv = null;
