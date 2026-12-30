@@ -5,7 +5,15 @@ import {
   formatLeapsCompareSummary,
   pickLeapsFallbackExpiry,
   LEAPS_OI_CLEAR_RATIO,
+  noLeapsAvailabilityMessage,
+  SYNTH_LEAPS_MIN_DTE,
 } from '../leaps-expiry-compare.mjs';
+
+test('noLeapsAvailabilityMessage when furthest listed is below min DTE', () => {
+  const msg = noLeapsAvailabilityMessage(SYNTH_LEAPS_MIN_DTE, 280);
+  assert.match(msg, /366/);
+  assert.match(msg, /280d/);
+});
 
 test('pickLeapsByGradeCompare: higher score wins', () => {
   const { pick, compare } = pickLeapsByGradeCompare([
