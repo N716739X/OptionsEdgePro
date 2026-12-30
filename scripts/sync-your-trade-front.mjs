@@ -26,6 +26,9 @@ for (const [re, to] of [
 
 // Plain string — not a template literal (would interpolate ${...} from chunk neighbors if ever merged wrongly).
 const extra = `
+function expiryDisplayBroker(isoDate) {
+  return expiryDisplay(isoDate);
+}
 function analyzerTradeSnapFront(fold, mrCtx, strategy, extra) {
   extra = extra || {};
   var structPct = fold.structTotal > 0 ? fold.structScore / fold.structTotal : 0;
@@ -34,7 +37,7 @@ function analyzerTradeSnapFront(fold, mrCtx, strategy, extra) {
     structPct: structPct,
     structureStrong: structPct >= 0.70,
     hasMr: mrCtx.mr != null,
-    mrPass: mrCtx.pass,
+    mrPass: mrCtx.aPass != null ? mrCtx.aPass : mrCtx.pass,
     mrStale: mrCtx.stale,
     mr: mrCtx.mr,
     mrPendingNote: mrCtx.pendingNote || '',
@@ -98,7 +101,12 @@ function renderYourTradeBoxHtml(trade) {
   if (trade.tiles) {
     for (var ti = 0; ti < trade.tiles.length; ti++) h += renderYourTradeTileFront(trade.tiles[ti]);
   }
-  h += '</div><div class="yt-foot">';
+  h += '</div>';
+  if (trade.leapsCompareVisible) {
+    h += '<p class="yt-leaps-compare" style="font-size:11px;color:var(--text-muted);margin:8px 0 0;padding:0 2px;line-height:1.4">' +
+      yourTradeEscHtml(trade.leapsCompareVisible) + '</p>';
+  }
+  h += '<div class="yt-foot">';
   h += '<details class="yt-why"><summary>Why? ▸</summary><div class="yt-why-body">' + whyBody + '</div></details>';
   if (trade.substitutionFootnote) h += '<span class="yt-fnote yt-muted">' + trade.substitutionFootnote + '</span>';
   h += '<span class="yt-exit">' + (trade.exitShort || trade.exit) + '</span>';

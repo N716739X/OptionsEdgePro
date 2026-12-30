@@ -6434,20 +6434,6 @@ function ccStrikeTooClosePreferStrFront(suggestion, resistance) {
 /* YOUR_TRADE_TICKET_FRONT_START */
 var BROKER_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/** Broker-facing expiration label (Thu API dates → display Friday). */
-function expiryDisplayBroker(isoDate) {
-  if (!isoDate) return isoDate;
-  const dt = new Date(`${isoDate}T12:00:00`);
-  if (dt.getDay() === 4) {
-    dt.setDate(dt.getDate() + 1);
-    const y = dt.getFullYear();
-    const m = String(dt.getMonth() + 1).padStart(2, '0');
-    const d = String(dt.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  }
-  return isoDate;
-}
-
 function expiryBrokerLabel(isoDate) {
   const disp = expiryDisplayBroker(isoDate);
   if (!disp) return '';
@@ -6539,7 +6525,7 @@ function yourTradeHeadline(opts) {
   } else if (opts.mrPass === false && opts.mr != null) {
     if (strategy === 'cc') headline = 'need MR +2';
     else if (strategy === 'put' && opts.acq) headline = 'need MR −1';
-    else headline = 'need MR −2';
+    else headline = MR_BUY_A_HEADLINE_NEED;
     const now = strategy === 'cc' && opts.mr > 0 ? `+${opts.mr.toFixed(2)}` : opts.mr.toFixed(2);
     subParts.push(`MR now ${now}`);
   }
@@ -7024,6 +7010,9 @@ function buildMslYourTradeText({
 }
 
 
+function expiryDisplayBroker(isoDate) {
+  return expiryDisplay(isoDate);
+}
 function analyzerTradeSnapFront(fold, mrCtx, strategy, extra) {
   extra = extra || {};
   var structPct = fold.structTotal > 0 ? fold.structScore / fold.structTotal : 0;
@@ -7032,7 +7021,7 @@ function analyzerTradeSnapFront(fold, mrCtx, strategy, extra) {
     structPct: structPct,
     structureStrong: structPct >= 0.70,
     hasMr: mrCtx.mr != null,
-    mrPass: mrCtx.pass,
+    mrPass: mrCtx.aPass != null ? mrCtx.aPass : mrCtx.pass,
     mrStale: mrCtx.stale,
     mr: mrCtx.mr,
     mrPendingNote: mrCtx.pendingNote || '',
@@ -7189,7 +7178,8 @@ function mrCriterionPasses(mr, strategy, d) {
   if (mr == null) return null;
   var em = (d && d.ethMr) ? d.ethMr : (d ? { value: mr, updatedAt: d.mrUpdatedAt } : { value: mr });
   if (isMrStaleFront(em, Date.now())) return false;
-  return strategy === 'cc' ? mr >= 2 : mr <= -2;
+  if (strategy === 'cc') return mr >= 2;
+  return mrPassesBuyAGradeGate(mr, d && d.price, d && d.sma200, d && d.support);
 }
 function ethMrRecordForAnalyzer(ticker, pd) {
   var tk = (ticker || (pd && pd.__mrTicker) || '').toUpperCase();
@@ -7208,11 +7198,23 @@ function analyzerMrCtx(ticker, pd, strategy, opts) {
   var now = Date.now();
   var stale = mr != null && mrRec && isMrStaleFront(mrRec, now);
   var pass = null;
-  if (mr == null) pass = null;
-  else if (stale) pass = false;
-  else if (strategy === 'cc') pass = mr >= 2;
-  else if (strategy === 'put' && opts.acq) pass = mr <= -1;
-  else pass = mr <= -2;
+  var aPass = null;
+  if (mr == null) {
+    pass = null;
+    aPass = null;
+  } else if (stale) {
+    pass = false;
+    aPass = false;
+  } else if (strategy === 'cc') {
+    pass = mr >= 2;
+    aPass = pass;
+  } else if (strategy === 'put' && opts.acq) {
+    pass = mr <= -1;
+    aPass = mrPassesBuyAGradeGate(mr, pd && pd.price, pd && pd.sma200, pd && pd.support);
+  } else {
+    pass = mrPassesBuyAGradeGate(mr, pd && pd.price, pd && pd.sma200, pd && pd.support);
+    aPass = pass;
+  }
   var pendingNote = stale ? ((mrRec && mrRec.pendingNote) || formatMrPendingCtFront(now)) : '';
   var valStr;
   if (mr == null) {
@@ -7226,7 +7228,7 @@ function analyzerMrCtx(ticker, pd, strategy, opts) {
   } else {
     valStr = formatAnalyzerMrValStr(mr, mrRec);
   }
-  return { pass: pass, stale: stale, pendingNote: pendingNote, valStr: valStr, mr: mr, mrRec: mrRec, mrCaps: stale ? ['B'] : [] };
+  return { pass: pass, aPass: aPass, stale: stale, pendingNote: pendingNote, valStr: valStr, mr: mr, mrRec: mrRec, mrCaps: stale ? ['B'] : [] };
 }
 function formatAnalyzerMrValStr(mr, mrRec) {
   var v = Number(mr);
@@ -7334,22 +7336,30 @@ function gradeSnapshotPutAccumulation(d) {
   var mr = liveMrValue(d, 'put');
   var mrRec = d.ethMr || (mr != null ? { value: mr } : null);
   var mrStale = mr != null && mrRec && isMrStaleFront(mrRec, Date.now());
-  var mrPass = null;
-  if (mr == null) mrPass = null;
-  else if (mrStale) mrPass = false;
-  else mrPass = mr <= -1;
+  var mrPillPass = null;
+  var mrAGatePass = null;
+  if (mr == null) {
+    mrPillPass = null;
+    mrAGatePass = null;
+  } else if (mrStale) {
+    mrPillPass = false;
+    mrAGatePass = false;
+  } else {
+    mrPillPass = mr <= -1;
+    mrAGatePass = mrPassesBuyAGradeGate(mr, d.price, d.sma200, d.support);
+  }
   var caps = mrStale ? ['B'] : [];
   var be = (d.put_c8 === true || d.put_c8 === false) ? d.put_c8 : cspBePass(d.bestStrike, d.bestPremium, d.sma200, d.support);
   var c4 = cspPutEarningsPass(d.earningsRisk, true);
   var c7 = accumulationDtePass(d.dte);
   var g = letterFromParts([
-    flagPoint(mrPass, OG, true), flagPoint(be, OG), flagPoint(c4, OG), flagPoint(c7, OG)
-  ], mrPass, caps);
+    flagPoint(mrPillPass, OG, true), flagPoint(be, OG), flagPoint(c4, OG), flagPoint(c7, OG)
+  ], mrAGatePass, caps);
   var structPct = g.structTotal > 0 ? g.structScore / g.structTotal : 0;
   var snapCore = {
     score: g.score, total: g.total, grade: g.grade,
     structScore: g.structScore, structTotal: g.structTotal, structPct: structPct,
-    mrPass: mrPass, hasMr: mr != null, structureStrong: structPct >= 0.70,
+    mrPass: mrAGatePass, hasMr: mr != null, structureStrong: structPct >= 0.70,
     mrStale: mrStale, entryBlocked: false, mr: mr
   };
   snapCore.action = mrActionLabelFront(snapCore);
@@ -7558,7 +7568,7 @@ var GLOSSARY = {
   'IVR':   'IV Rank — where today\'s implied volatility sits in its own 52-week high/low (Barchart seed, or the app\'s own history once that is long enough). Low IV is the better time to buy LEAPS. "est" means this ticker has no seed yet. Not a scored pill.',
   'PERFECTION': 'Bonus: the daily 200-day average is at or above your strike. Laura calls this perfection. Does not change the score.',
   'IDEAL': 'Structure badge (Ideal): letter grade A with ENTRY READY — every scored pill passes, MR is fresh (not a prior 4H candle), and no entry gate is active (covered-call up day, strike too close, stale MR, etc.). Watch is structure 40%+ without full entry readiness; Wait is below 40%.',
-  'WAIT FOR MR': 'Structure is Ideal but live MR has not reached the entry line (+2 to sell calls, −2 to buy). The letter stays capped at B until MR passes.',
+  'WAIT FOR MR': 'Structure is Ideal but live MR has not reached the entry line (+2 to sell calls, −2 to buy or −1.5 at support). The letter stays capped at B until MR passes.',
   'ENTRY READY': 'Structure is Ideal and live MR has passed the entry line. The setup and the timing line up for Laura\'s entry rules.'
 };
 
@@ -7949,11 +7959,20 @@ function byGradeSort(strategy) {
     var ga = gradeSnapshot(da, strategy), gb = gradeSnapshot(db, strategy);
     var ra = gradeRank(ga.grade), rb = gradeRank(gb.grade);
     if (rb !== ra) return rb - ra;
-    var pa = ga.total > 0 ? ga.score / ga.total : -1;
-    var pb = gb.total > 0 ? gb.score / gb.total : -1;
-    if (pb !== pa) return pb - pa;
-    var ta = ga.total > 0 ? 1 : 0, tb = gb.total > 0 ? 1 : 0;
-    if (tb !== ta) return tb - ta;
+    if (ga.score === gb.score && ga.total === gb.total) {
+      var ma = liveMrValue(da, strategy), mb = liveMrValue(db, strategy);
+      var now = Date.now();
+      var tierA = mrTieFreshnessTier(ma, (da && da.ethMr) || null, now);
+      var tierB = mrTieFreshnessTier(mb, (db && db.ethMr) || null, now);
+      var mrCmp = compareMrForGradeTieBreak(ma, tierA, mb, tierB, strategy);
+      if (mrCmp !== 0) return mrCmp;
+    } else {
+      var pa = ga.total > 0 ? ga.score / ga.total : -1;
+      var pb = gb.total > 0 ? gb.score / gb.total : -1;
+      if (pb !== pa) return pb - pa;
+      var ta = ga.total > 0 ? 1 : 0, tb = gb.total > 0 ? 1 : 0;
+      if (tb !== ta) return tb - ta;
+    }
     var ia = tickers.indexOf(a), ib = tickers.indexOf(b);
     if (ia < 0) ia = 9999; if (ib < 0) ib = 9999;
     return ia - ib;
@@ -12360,9 +12379,14 @@ function hmStockShareHealth(symbol, mrResolved, now = Date.now()) {
 }
 /* HOLDING_MR_SYNC_END */
 /* MR_TILE_DEPTH_SYNC_START — scripts/sync-mr-tile-depth-front.mjs */
-/** Match sl-vs-msl-laura.mjs structure touch bands. */
-const MR_TILE_SMA_TOUCH_PCT = 2.5;
-const MR_TILE_SUPPORT_TOUCH_PCT = 2;
+/** Price within this fraction above a support level counts as “at support”. */
+const AT_SUPPORT_PCT = 0.02;
+
+/** Price within this fraction of the 200 SMA (above or below) counts as at the SMA. */
+const AT_SMA_TOUCH_PCT = 0.02;
+
+const MR_BUY_A_ROW_LABEL =
+  'MR ≤ −2 (or ≤ −1.5 at support) — required for an A';
 
 function mrTileNum(v) {
   if (v == null || v === '') return null;
@@ -12370,25 +12394,42 @@ function mrTileNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-function mrTileNearLevel(price, level, pctBand) {
+function priceNearSma(price, sma200) {
   const p = mrTileNum(price);
-  const l = mrTileNum(level);
-  if (p == null || l == null || l <= 0) return false;
-  return (Math.abs(p - l) / l) * 100 <= pctBand;
+  const s = mrTileNum(sma200);
+  if (p == null || s == null || s <= 0) return false;
+  return Math.abs(p - s) / s <= AT_SMA_TOUCH_PCT;
 }
 
-/** Price within touch bands of daily 200 SMA or listed support (same as SL vs MSL confluence). */
+/** Support must sit below spot; price at or up to AT_SUPPORT_PCT above that level. */
+function priceNearSupportAbove(price, support) {
+  const p = mrTileNum(price);
+  const s = mrTileNum(support);
+  if (p == null || s == null || s <= 0) return false;
+  if (p < s) return false;
+  return (p - s) / s <= AT_SUPPORT_PCT;
+}
+
+/**
+ * Same support / 200 SMA levels as the Find Best price bar (card support + sma200).
+ * If neither level is available, returns false (never assume at support).
+ */
 function priceAtSupportOrSma(price, sma200, support) {
   const p = mrTileNum(price);
   if (p == null) return false;
   const sma = mrTileNum(sma200);
-  if (sma != null && sma > 0 && mrTileNearLevel(p, sma, MR_TILE_SMA_TOUCH_PCT)) return true;
-  if (mrTileNearLevel(p, support, MR_TILE_SUPPORT_TOUCH_PCT)) return true;
+  const sup = mrTileNum(support);
+  const hasSma = sma != null && sma > 0;
+  const hasSup = sup != null && sup > 0;
+  if (!hasSma && !hasSup) return false;
+  if (hasSma && priceNearSma(p, sma)) return true;
+  if (hasSup && priceNearSupportAbove(p, sup)) return true;
   return false;
 }
 
 const MR_TILE_DEPTH_TOOLTIP =
-  'Mean reversion depth (display only): above −1.0 = early/wait; −1.0 to −1.5 = building; −1.5 to −2.0 = close to Laura’s buy zone; −2.0 or lower = ideal entry (★). Grading still requires MR ≤ −2 for an A.';
+  'Mean reversion depth (display only): above −1.0 = early/wait; −1.0 to −1.5 = building; −1.5 to −2.0 = close to Laura’s buy zone; −2.0 or lower = ideal entry (★). '
+  + 'An A still requires MR ≤ −2, or MR ≤ −1.5 with price at support or the 200 SMA.';
 
 /**
  * @param {number|null|undefined} mr
@@ -12418,6 +12459,69 @@ function mrTileDepthColor(band) {
   }
 }
 /* MR_TILE_DEPTH_SYNC_END */
+/* MR_A_GRADE_GATE_SYNC_START — scripts/sync-mr-a-grade-gate-front.mjs */
+const MR_BUY_A_HEADLINE_NEED = 'need MR −2, or −1.5 at support';
+
+function mrGateFiniteMr(v) {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(String(v).trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Fresh MR reading passes the buy-side A gate: MR ≤ −2, or MR ≤ −1.5 at support / 200 SMA.
+ * @returns {boolean|null} null when MR is unset
+ */
+function mrPassesBuyAGradeGate(mr, price, sma200, support) {
+  const n = mrGateFiniteMr(mr);
+  if (n == null) return null;
+  if (n <= -2) return true;
+  if (n <= -1.5 && priceAtSupportOrSma(price, sma200, support)) return true;
+  return false;
+}
+
+/** MR criterion pill for chain scoring (null when MR unset). */
+function mrBuyAGradeCriterion(mr, price, sma200, support) {
+  const pass = mrPassesBuyAGradeGate(mr, price, sma200, support);
+  if (pass === null) return null;
+  return pass;
+}
+/* MR_A_GRADE_GATE_SYNC_END */
+/* GRADE_SORT_MR_SYNC_START — scripts/sync-grade-sort-mr-front.mjs */
+function gradeSortFiniteMr(v) {
+  if (v == null || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(String(v).trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+/** 0 = fresh MR, 1 = stale MR, 2 = no MR reading */
+function mrTieFreshnessTier(mr, mrRecord, nowMs) {
+  const n = gradeSortFiniteMr(mr);
+  if (n == null) return 2;
+  const now = nowMs == null ? Date.now() : nowMs;
+  if (mrRecord && isMrStaleFront(mrRecord, now)) return 1;
+  return 0;
+}
+
+/**
+ * Within a grade+score tie: fresh MR before stale/none; then MR value
+ * (buy strategies: deepest negative first; CC: highest positive first).
+ */
+function compareMrForGradeTieBreak(mrA, tierA, mrB, tierB, strategy) {
+  const ta = Number(tierA) || 0;
+  const tb = Number(tierB) || 0;
+  if (ta !== tb) return ta - tb;
+  const a = gradeSortFiniteMr(mrA);
+  const b = gradeSortFiniteMr(mrB);
+  if (a == null && b == null) return 0;
+  if (a == null) return 1;
+  if (b == null) return -1;
+  if (strategy === 'cc') return b - a;
+  return a - b;
+}
+/* GRADE_SORT_MR_SYNC_END */
+
+
 
 /* ANALYZER_MR_SYNC_START — scripts/sync-analyzer-mr-front.mjs */
 /**
@@ -15505,7 +15609,7 @@ async function runPut(forceTicker, overrideExpiry) {
     var structStrongPut = false;
     var _putFold = letterFromParts([
       flagPoint(c2, OG, true), flagPoint(c8, OG), flagPoint(c4, OG), flagPoint(c7, OG)
-    ], c2, mrCtxPut.mrCaps);
+    ], mrCtxPut.aPass, mrCtxPut.mrCaps);
     structStrongPut = _putFold.structTotal > 0 && _putFold.structScore / _putFold.structTotal >= 0.70;
     var score = _putFold.score;
     var _putTotal = _putFold.total;
@@ -15566,7 +15670,7 @@ async function runPut(forceTicker, overrideExpiry) {
 
     var beLabel = 'Breakeven ≤ support' + (pd.support != null ? ' ' + fmtDollar(pd.support) : '') + ' or ≤ 200 SMA' + (pd.sma200 && !isNaN(pd.sma200) ? ' ' + fmtDollar(pd.sma200) : '');
     html += '<div class="scorecard scorecard-tight"><h3>Cash-Secured Puts — Score</h3><div class="criteria-list">';
-    html += critRow(1, (acq ? 'MR ≤ −1 (accumulation entry, still scored). Buy divergence is a chart note, not scored.' : 'MR ≤ −2 (Deeply Oversold) — required for an A. Buy divergence and confluence are chart notes, not scored.') + ' ' + wtPill('og'), c2, mrCtxPut.valStr);
+    html += critRow(1, (acq ? 'MR ≤ −1 (accumulation entry, still scored). Buy divergence is a chart note, not scored.' : MR_BUY_A_ROW_LABEL + '. Buy divergence and confluence are chart notes, not scored.') + ' ' + wtPill('og'), c2, mrCtxPut.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxPut);
     html += critRow(2, beLabel + ' ' + wtPill('og'), c8,
       costBasis != null ? fmtDollar(costBasis) : 'N/A');
@@ -16513,7 +16617,7 @@ async function runSynth(forceTicker, overrideExpiry) {
     var structStrongSy = false;
     var _syFold = letterFromParts([
       flagPoint(c1, OG, true), flagPoint(c3, OG), flagPoint(cSame, OG), flagPoint(cLiq, OG)
-    ], c1, mrCtxSy.mrCaps);
+    ], mrCtxSy.aPass, mrCtxSy.mrCaps);
     structStrongSy = _syFold.structTotal > 0 && _syFold.structScore / _syFold.structTotal >= 0.70;
     var score = _syFold.score;
     var _syTotal = _syFold.total;
@@ -16553,7 +16657,7 @@ async function runSynth(forceTicker, overrideExpiry) {
       expirySelectHtml(expirations, bestExpiry, "runSynth('" + ticker + "', this.value)")
     );
     html += '<div class="scorecard scorecard-tight"><h3>Synthetic Long (SL) — Score</h3><div class="criteria-list">';
-    html += critRow(1, 'MR ≤ −2 (Deeply Oversold) — required for an A ' + wtPill('og'), c1, mrCtxSy.valStr);
+    html += critRow(1, MR_BUY_A_ROW_LABEL + ' ' + wtPill('og'), c1, mrCtxSy.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxSy);
     html += critRow(2,'Furthest LEAPS beyond 1 year ' + wtPill('og'), c3, dte + ' days');
     html += critRow(3,'Same-strike ATM call and put ' + wtPill('og'), cSame, slCall.strike ? fmtDollar(slCall.strike) : 'N/A');
@@ -16902,7 +17006,7 @@ function mslComputeGrade(pd, callChain, putChain, cIdx, sIdx, bIdx, dte) {
   if (m.threeXPass === false) mslCaps.push('B');
   var _ms = letterFromParts([
     flagPoint(m.c1, OG, true), flagPoint(m.c2, OG), flagPoint(m.c3, OG), flagPoint(m.c8, OG), flagPoint(m.threeXPass, OG)
-  ], m.c1, mslCaps);
+  ], _mrMsl.aPass, mslCaps);
   m.score = _ms.score;
   m.total = _ms.total;
   m.grade = _ms.grade;
@@ -17041,7 +17145,7 @@ function synthComputeGrade(pd, callChain, putChain, callIdx, putIdx, dte) {
   var c1 = _mrCtx.pass;
   var _sy = letterFromParts([
     flagPoint(c1, OG, true), flagPoint(c3, OG), flagPoint(cSame, OG), flagPoint(cLiq, OG)
-  ], c1, _mrCtx.mrCaps);
+  ], _mrCtx.aPass, _mrCtx.mrCaps);
   var score = _sy.score;
   return { callStrike: callStrike, putStrike: putStrike, callMid: callMid, putMid: putMid,
     callDelta: callDelta, putDelta: putDelta, callOI: callOI, putOI: putOI,
@@ -17174,7 +17278,7 @@ async function gradeSynth() {
 
     // Scorecard on the USER's legs (MR not scored — manual timing call)
     html += '<div class="scorecard"><h3>Your SL — Grade</h3><div class="criteria-list">';
-    html += critRow(1, 'MR ≤ −2 (Deeply Oversold) — required for an A ' + wtPill('og'), um.c1, mrCtxGradeSy.valStr);
+    html += critRow(1, MR_BUY_A_ROW_LABEL + ' ' + wtPill('og'), um.c1, mrCtxGradeSy.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxGradeSy);
     html += critRow(2, 'Furthest LEAPS beyond 1 year ' + wtPill('og'), um.c3, dte + ' days');
     html += critRow(3, 'Same-strike ATM call and put ' + wtPill('og'), um.cSame, um.sameStrike ? 'Same strike' : 'Different strikes');
@@ -17341,7 +17445,7 @@ async function gradeMsl() {
 
     // Scorecard on the USER's legs
     html += '<div class="scorecard"><h3>Your MSL — Grade</h3><div class="criteria-list">';
-    html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), um.c1, mrCtxGradeMsl.valStr);
+    html += critRow(1, MR_BUY_A_ROW_LABEL + ' ' + wtPill('og'), um.c1, mrCtxGradeMsl.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxGradeMsl);
     html += critRow(2, 'Put credit ≥ 42% of width ' + wtPill('og'), um.c2, (um.putCreditPct != null ? fmt(um.putCreditPct, 1) + '% credit' : '—') + (um.spreadWidthPct != null ? ' · ' + fmt(um.spreadWidthPct, 0) + '% wide (watch ≤20%)' : ''));
     html += critRowMslCallIe(3, um.callRatio);
@@ -17648,7 +17752,7 @@ async function runMsl(forceTicker, overrideExpiry) {
     var structStrongMsl = false;
     var _mslFold = letterFromParts([
       flagPoint(c1, OG, true), flagPoint(c2, OG), flagPoint(c3, OG), flagPoint(c8, OG), flagPoint(threeXPass, OG)
-    ], c1, mslGradeCaps);
+    ], mrCtxMsl.aPass, mslGradeCaps);
     structStrongMsl = _mslFold.structTotal > 0 && _mslFold.structScore / _mslFold.structTotal >= 0.70;
     score = _mslFold.score;
     var _mslTotal = _mslFold.total;
@@ -17800,7 +17904,7 @@ async function runMsl(forceTicker, overrideExpiry) {
     var pPill2 = '<span class="wt-pill wt-t1"' + glossAttr('Tier-1 thesis gate — 2 points. Credit and risk have to pass before the other criteria matter.') + '>+2</span>';
     var pPill1 = '<span class="wt-pill wt-t2"' + glossAttr('Quality criterion — 1 point. I/E, net debit, DTE, and premium.') + '>+1</span>';
     html += '<div class="scorecard scorecard-tight"><h3>Modified Synthetic Long (MSL) — Score</h3><div class="criteria-list">';
-    html += critRow(1, 'MR ≤ −2 — required for an A ' + wtPill('og'), c1, mrCtxMsl.valStr);
+    html += critRow(1, MR_BUY_A_ROW_LABEL + ' ' + wtPill('og'), c1, mrCtxMsl.valStr);
     html += mrStaleScorecardNoteHtml(mrCtxMsl);
     html += critRow(2, 'Put credit ≥ 42% of width ' + wtPill('og'), c2, (putCreditPct !== null ? fmt(putCreditPct,1) + '% credit' : '—') + (spreadWidthPct !== null ? ' · ' + fmt(spreadWidthPct, 0) + '% wide' : ''));
     html += critRowMslCallIe(3, callRatio);

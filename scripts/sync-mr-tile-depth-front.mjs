@@ -7,12 +7,12 @@ import { dirname, join } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 let mjs = readFileSync(join(root, 'mr-tile-depth.mjs'), 'utf8');
-mjs = mjs.replace(/^import[\s\S]*?from '[^']+';?\n\n/m, '');
 mjs = mjs.replace(/^\/\*\*[\s\S]*?\*\/\n\n/m, '');
 
 const replacers = [
-  [/^export const MR_TILE_SMA_TOUCH_PCT/gm, 'const MR_TILE_SMA_TOUCH_PCT'],
-  [/^export const MR_TILE_SUPPORT_TOUCH_PCT/gm, 'const MR_TILE_SUPPORT_TOUCH_PCT'],
+  [/^export const AT_SUPPORT_PCT/gm, 'const AT_SUPPORT_PCT'],
+  [/^export const AT_SMA_TOUCH_PCT/gm, 'const AT_SMA_TOUCH_PCT'],
+  [/^export const MR_BUY_A_ROW_LABEL/gm, 'const MR_BUY_A_ROW_LABEL'],
   [/^export function priceAtSupportOrSma/gm, 'function priceAtSupportOrSma'],
   [/^export const MR_TILE_DEPTH_TOOLTIP/gm, 'const MR_TILE_DEPTH_TOOLTIP'],
   [/^export function classifyMrTileDepth/gm, 'function classifyMrTileDepth'],

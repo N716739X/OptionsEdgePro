@@ -1204,6 +1204,11 @@ import {
   resolveLauraLevels,
 } from './support-resistance.mjs';
 import {
+  mrPassesBuyAGradeGate,
+  mrBuyAGradeCriterion,
+  MR_BUY_A_HEADLINE_NEED,
+} from './mr-a-grade-gate.mjs';
+import {
   handleBrokerageStatus,
   handleBrokerageConnect,
   handleBrokerageAccounts,
@@ -1258,11 +1263,13 @@ export {
 };
 export const CC_MIN_OTM_PCT = 0.02;
 
-export function mrEffectivePass(mr, direction, mrRecord, nowMs) {
+export function mrEffectivePass(mr, direction, mrRecord, nowMs, levelCtx) {
   const n = finiteMr(mr);
   if (n == null) return null;
   if (isMrStale(mrRecord || {}, nowMs)) return false;
-  return mrPasses(n, direction);
+  if (direction === 'call') return mrPasses(n, direction);
+  const ctx = levelCtx || {};
+  return mrPassesBuyAGradeGate(n, ctx.price, ctx.sma200, ctx.support);
 }
 
 // null pass = unknown, omitted from both numerator and denominator.
@@ -1814,7 +1821,7 @@ export function yourTradeHeadline(opts) {
   } else if (opts.mrPass === false && opts.mr != null) {
     if (strategy === 'cc') headline = 'need MR +2';
     else if (strategy === 'put' && opts.acq) headline = 'need MR −1';
-    else headline = 'need MR −2';
+    else headline = MR_BUY_A_HEADLINE_NEED;
     const now = strategy === 'cc' && opts.mr > 0 ? `+${opts.mr.toFixed(2)}` : opts.mr.toFixed(2);
     subParts.push(`MR now ${now}`);
   }
@@ -2383,6 +2390,7 @@ export const MR_STRONG_PCT = 0.70;
 // mrWeight defaults to one OG rule (2).
 export function liveMrScore({
   structureScore, structureTotal, mr, direction, threshold, mrWeight, mrRecord, nowMs, entryBlocked,
+  price, sma200, support,
 }) {
   const passes = Math.max(0, Number(structureScore) || 0);
   const base = Math.max(0, Number(structureTotal) || 0);
@@ -2393,7 +2401,7 @@ export function liveMrScore({
   const stale = n != null && isMrStale(rec, now);
   const mrPass = n == null ? null : (stale ? false : (direction === 'call'
     ? n >= (threshold == null ? 2 : threshold)
-    : n <= (threshold == null ? -2 : threshold)));
+    : mrPassesBuyAGradeGate(n, price, sma200, support)));
   const structureStrong = base > 0 && passes / base >= MR_STRONG_PCT;
   const parts = [
     base > 0 ? { earned: passes, weight: base, mr: false } : null,
@@ -2574,10 +2582,11 @@ export function mslPutCreditGuidance(putCreditPct) {
 // \u2500\u2500 Server-side LEAPS-chain scoring for MSL + Synthetic Long \u2500\u2500
 // Ports the frontend runMslPhase3 / runSynthPhase3 logic exactly so dashboard
 // cards match the analyzers, without the client needing to fetch chains (phase 3).
-function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H) {
+function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H, levelCtx) {
   const rawCall = callChain, rawPut = putChain;
+  const ctx = levelCtx || {};
   const out = { chainScored: false, expiry: expiry, mr: mr, pills: 'og',
-    c1: mrAtMost(mr, -2), c2: null, c3: null, c4: null, c5: null, c6: null, c7: null, c8: null, c9: null,
+    c1: mrBuyAGradeCriterion(mr, price, ctx.sma200, ctx.support), c2: null, c3: null, c4: null, c5: null, c6: null, c7: null, c8: null, c9: null,
     c10: null, c11: null,
     weighted: null, t1Pass: null, score: null, callRatio: null, netDebitPct: null, putCreditPct: null, riskRatio: null,
     threeXFail: null, threeXPass: null, target3x: null, move3xPct: null };
@@ -3310,9 +3319,10 @@ async function ivRankState(env, ticker, todayIv) {
   } catch (e) { return { rank: null, source: 'proxy', samples: 0 }; }
 }
 
-function scoreSynthChains(price, mr, expiry, dte, callChain, putChain) {
+function scoreSynthChains(price, mr, expiry, dte, callChain, putChain, levelCtx) {
+  const ctx = levelCtx || {};
   const out = { chainScored: false, expiry: expiry, dte: dte, mr: mr, pills: 'og',
-    c1: mrAtMost(mr, -2), c2: null, c3: null, c4: null, c5: null, c6: null, c7: null,
+    c1: mrBuyAGradeCriterion(mr, price, ctx.sma200, ctx.support), c2: null, c3: null, c4: null, c5: null, c6: null, c7: null,
     leaps: null, sameStrike: null, liq: null, oiPick: null,
     ivRank: null, netCostPct: null, score: null };
   let slCall = null, slPut = null, strike = null;
@@ -3631,11 +3641,12 @@ async function writeScoreCache(env, ticker, partial) {
   } catch (e) { /* cache write is best-effort */ }
 }
 
-function refreshCachedStrategy(part, kind, mr) {
+function refreshCachedStrategy(part, kind, mr, levelCtx) {
   if (!part || part.pills !== 'og') return part;
   const mrRec = (mr && typeof mr === 'object') ? mr : { value: finiteMr(mr) };
   const n = finiteMr(mrRec.value != null ? mrRec.value : mrRec);
   const now = Date.now();
+  const lvl = levelCtx || {};
   if (kind === 'cc') {
     const c2 = mrEffectivePass(n, 'call', mrRec, now);
     const resist = part.resist === true || part.resist === false ? part.resist : part.c3;
@@ -3657,7 +3668,7 @@ function refreshCachedStrategy(part, kind, mr) {
     });
   }
   if (kind === 'synth') {
-    const c1 = mrEffectivePass(n, 'bull', mrRec, now);
+    const c1 = mrEffectivePass(n, 'bull', mrRec, now, lvl);
     const leaps = part.leaps === true || part.leaps === false ? part.leaps : part.c3;
     const graded = gradeFromParts(synthParts({
       mrPass: c1, leaps, sameStrike: part.sameStrike, liquidity: part.liq,
@@ -3667,6 +3678,7 @@ function refreshCachedStrategy(part, kind, mr) {
     }));
     const folded = liveMrScore({
       structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'bull', mrRecord: mrRec, nowMs: now,
+      price: lvl.price, sma200: lvl.sma200, support: lvl.support,
     });
     return Object.assign({}, part, {
       c1, mr: n, leaps, c3: leaps, chainScored: part.chainScored !== false,
@@ -3674,7 +3686,7 @@ function refreshCachedStrategy(part, kind, mr) {
     });
   }
   if (kind === 'msl') {
-    const c1 = mrEffectivePass(n, 'bull', mrRec, now);
+    const c1 = mrEffectivePass(n, 'bull', mrRec, now, lvl);
     const threeXPass = part.threeXPass === true || part.threeXPass === false
       ? part.threeXPass
       : (part.threeXFail === true ? false : (part.threeXFail === false ? true : null));
@@ -3687,6 +3699,7 @@ function refreshCachedStrategy(part, kind, mr) {
     }));
     const folded = liveMrScore({
       structureScore: struct.score, structureTotal: struct.total, mr: n, direction: 'bull', mrRecord: mrRec, nowMs: now,
+      price: lvl.price, sma200: lvl.sma200, support: lvl.support,
     });
     return Object.assign({}, part, {
       c1, mr: n, threeXPass, chainScored: true, weighted: graded.score,
@@ -3715,11 +3728,12 @@ export function backfillFromScoreCache(live, cached, mr) {
     synth: live.synth ? Object.assign({}, live.synth) : live.synth,
     msl: live.msl ? Object.assign({}, live.msl) : live.msl,
   });
+  const levelCtx = { price: out.price, sma200: out.sma200, support: out.support };
   let filled = false;
   const ccBlank = out.ccStrike == null && out.ccPremium == null && (!out.cc || (out.cc.c5 == null && out.cc.c6 == null));
   const ccMissing = out.ccChainOk === false || (out.ccChainOk == null && ccBlank);
   if (ccMissing && cachedCcUsable(cached) && cached.cc && cached.cc.pills === 'og') {
-    out.cc = refreshCachedStrategy(cached.cc, 'cc', n);
+    out.cc = refreshCachedStrategy(cached.cc, 'cc', n, levelCtx);
     if (cached.ccExpiry != null) out.ccExpiry = cached.ccExpiry;
     if (cached.ccDte != null) out.ccDte = cached.ccDte;
     if (cached.ccStrike != null) out.ccStrike = cached.ccStrike;
@@ -3729,7 +3743,7 @@ export function backfillFromScoreCache(live, cached, mr) {
     filled = true;
   }
   if ((!out.synth || !out.synth.chainScored) && cached.synth && cached.synth.chainScored && cached.synth.pills === 'og') {
-    out.synth = refreshCachedStrategy(cached.synth, 'synth', n);
+    out.synth = refreshCachedStrategy(cached.synth, 'synth', n, levelCtx);
     out.synthFromCache = true;
     if (cached.leapsExpiry) {
       const resolved = resolveCachedExpiry(cached.leapsExpiry);
@@ -3739,7 +3753,7 @@ export function backfillFromScoreCache(live, cached, mr) {
     filled = true;
   }
   if ((!out.msl || !out.msl.chainScored) && cached.msl && cached.msl.chainScored && cached.msl.pills === 'og') {
-    out.msl = refreshCachedStrategy(cached.msl, 'msl', n);
+    out.msl = refreshCachedStrategy(cached.msl, 'msl', n, levelCtx);
     if (cached.leapsExpiry) {
       const resolved = resolveCachedExpiry(cached.leapsExpiry);
       out.mslExpiry = resolved;
@@ -3973,8 +3987,10 @@ export async function scoreTicker(ticker, env, mrRecord) {
   });
 
   // Four Laura pills each. Price vs the 200 SMA is not a CSP or CC test.
+  const mrLevel = { price, sma200, support };
+
   const put_c1 = null;
-  const put_c2 = mrEffectivePass(meanRev, 'bull', mrRecord, scoreNow);
+  const put_c2 = mrEffectivePass(meanRev, 'bull', mrRecord, scoreNow, mrLevel);
   const put_c3 = null;
   const put_c4 = earningsRisk === null ? null : !earningsRisk;
   const put_c5 = null;
@@ -3990,6 +4006,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
   const putFold = liveMrScore({
     structureScore: putStruct.score, structureTotal: putStruct.total,
     mr: meanRev, direction: 'bull', mrRecord, nowMs: scoreNow,
+    price, sma200, support,
   });
 
   const cc_c1 = null;
@@ -4038,7 +4055,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
     pickComparedLeapsExpiry({
       rawExpirations: expirations,
       minDte: SYNTH_LEAPS_MIN_DTE,
-      scoreFn: scoreSynthChains,
+      scoreFn: (p, mrArg, exp, dte, call, put) => scoreSynthChains(p, mrArg, exp, dte, call, put, mrLevel),
       scorePrefixArgs: [price, weeklyMeanRev],
       loadLeapsChain,
       chainCache: leapsChainCache,
@@ -4047,7 +4064,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
     pickComparedLeapsExpiry({
       rawExpirations: expirations,
       minDte: MSL_LEAPS_MIN_DTE,
-      scoreFn: (p, mrArg, exp, dte, call, put) => scoreMslChains(p, mrArg, exp, dte, call, put, week52H),
+      scoreFn: (p, mrArg, exp, dte, call, put) => scoreMslChains(p, mrArg, exp, dte, call, put, week52H, mrLevel),
       scorePrefixArgs: [price, meanRev],
       loadLeapsChain,
       chainCache: leapsChainCache,
@@ -4064,12 +4081,12 @@ export async function scoreTicker(ticker, env, mrRecord) {
   let leapsDte = mslPick ? mslPick.dte : synthDte;
   let mslCall = mslPick ? mslPick.call : leapsCall;
   let mslPut = mslPick ? mslPick.put : leapsPut;
-  let synthCh = scoreSynthChains(price, weeklyMeanRev, null, null, null, null);
+  let synthCh = scoreSynthChains(price, weeklyMeanRev, null, null, null, null, mrLevel);
   if (synthPick) {
     synthCh = synthPick.probe || synthCh;
     synthCh.oiPick = synthPick.oiPick;
   }
-  let mslCh = scoreMslChains(price, meanRev, mslExpiry, leapsDte, mslCall, mslPut, week52H);
+  let mslCh = scoreMslChains(price, meanRev, mslExpiry, leapsDte, mslCall, mslPut, week52H, mrLevel);
   if (mslPick && mslPick.probe) mslCh = mslPick.probe;
   if (ivRank === null && synthCh.ivRank !== null) ivRank = synthCh.ivRank; // proxy until a seed/accum rank exists
   // Barchart IV_SEED (source 'seed') or a mature self-collected range (source 'accum').
@@ -4084,7 +4101,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
   }
   const chainScored = !!(synthCh.chainScored && mslCh.chainScored);
 
-  const synthMrPass = mrEffectivePass(meanRev, 'bull', mrRecord, scoreNow);
+  const synthMrPass = mrEffectivePass(meanRev, 'bull', mrRecord, scoreNow, mrLevel);
   const synthGraded = gradeFromParts(synthParts({
     mrPass: synthMrPass, leaps: synthCh.leaps, sameStrike: synthCh.sameStrike, liquidity: synthCh.liq,
   }), synthMrPass, []);
@@ -4093,9 +4110,10 @@ export async function scoreTicker(ticker, env, mrRecord) {
   }));
   const synthFold = liveMrScore({
     structureScore: synthStruct.score, structureTotal: synthStruct.total, mr: meanRev, direction: 'bull', mrRecord, nowMs: scoreNow,
+    price, sma200, support,
   });
   const mslCaps = mslLetterCaps({ threeXFail: mslCh.threeXFail });
-  const mslMrPass = mrEffectivePass(meanRev, 'bull', mrRecord, scoreNow);
+  const mslMrPass = mrEffectivePass(meanRev, 'bull', mrRecord, scoreNow, mrLevel);
   const mslGraded = gradeFromParts(mslParts({
     mrPass: mslMrPass, creditWidth: mslCh.c2, ie: mslCh.c3, riskBe: mslCh.c8, threeX: mslCh.threeXPass,
   }), mslMrPass, mslCaps);
@@ -4104,6 +4122,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
   }));
   const mslFold = liveMrScore({
     structureScore: mslStruct.score, structureTotal: mslStruct.total, mr: meanRev, direction: 'bull', mrRecord, nowMs: scoreNow,
+    price, sma200, support,
   });
   // Structure badge stays Ideal/Watch/Wait (MR excluded). `action` is the MR pill:
   // ENTRY READY, WAIT FOR MR, or CONFIRM MR when no webhook/manual reading exists yet.
