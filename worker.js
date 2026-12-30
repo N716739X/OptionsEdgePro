@@ -1241,6 +1241,8 @@ import {
   formatLeapsCompareSummary,
   formatLeapsCompareWhyLines,
   topTwoExpiries,
+  maxListedDte,
+  noLeapsAvailabilityMessage,
 } from './leaps-expiry-compare.mjs';
 import {
   expiryDisplayBroker,
@@ -3398,6 +3400,8 @@ export {
   SYNTH_LEAPS_MIN_DTE,
   topTwoExpiries,
   pickLeapsFallbackExpiry,
+  maxListedDte,
+  noLeapsAvailabilityMessage,
 } from './leaps-expiry-compare.mjs';
 
 async function pickComparedLeapsExpiry({
@@ -3410,7 +3414,16 @@ async function pickComparedLeapsExpiry({
   now,
 }) {
   const exps = topTwoExpiries(rawExpirations, minDte, dteFromStr, now);
-  if (!exps.length) return { pick: null, compare: null, compareLine: null, whyLines: [] };
+  if (!exps.length) {
+    const maxDte = maxListedDte(rawExpirations, dteFromStr, now);
+    return {
+      pick: null,
+      compare: null,
+      compareLine: null,
+      whyLines: [],
+      leapsUnavailable: noLeapsAvailabilityMessage(minDte, maxDte),
+    };
+  }
   await Promise.all(exps.map(async (exp) => {
     if (!chainCache.has(exp)) chainCache.set(exp, await loadLeapsChain(exp));
   }));
@@ -4162,6 +4175,8 @@ export async function scoreTicker(ticker, env, mrRecord) {
     ivRank, ivRankSource, ivSamples, expiry: bestExpiry, dte, bestStrike, bestPremium, premPct, earningsRisk, nextEarnings,
     atrSeries, chainScored, mslExpiry, synthExpiry, expirations: rawExpirations, dataSources,
     mslLeapsCompareLine: mslLeaps.compareLine || null,
+    synthLeapsUnavailable: synthLeaps.leapsUnavailable || null,
+    mslLeapsUnavailable: mslLeaps.leapsUnavailable || null,
     synthLeapsCompareLine: synthLeaps.compareLine || null,
     mslLeapsCompareWhy: mslLeaps.whyLines || [],
     synthLeapsCompareWhy: synthLeaps.whyLines || [],

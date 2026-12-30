@@ -20,6 +20,26 @@ export function topTwoExpiries(expirations, minDte, dteFromStr, now) {
   return filterExpiriesMinDte(expirations, minDte, dteFromStr, now).slice(0, 2);
 }
 
+/** Furthest listed expiration DTE, or null when none parse. */
+export function maxListedDte(expirations, dteFromStr, now) {
+  let max = null;
+  for (const exp of Array.isArray(expirations) ? expirations : []) {
+    const d = dteFromStr(exp, now);
+    if (d != null && (max == null || d > max)) max = d;
+  }
+  return max;
+}
+
+/** User-facing message when no expiration meets minDte (e.g. ALAB short LEAPS list). */
+export function noLeapsAvailabilityMessage(minDte, maxDte) {
+  const min = Number(minDte);
+  if (maxDte != null && Number.isFinite(Number(maxDte)) && Number(maxDte) < min) {
+    return `No LEAPS ≥ ${min} DTE (furthest listed ${Math.round(Number(maxDte))}d)`;
+  }
+  if (maxDte == null) return 'No option expirations listed';
+  return 'No LEAPS chain data';
+}
+
 /**
  * @param {Array<{expiry:string,dte:number,score:number,grade:string,legOiSum:number}>} candidates
  */
