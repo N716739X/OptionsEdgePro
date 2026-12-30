@@ -1,11 +1,16 @@
 /**
  * Display-only MR tile depth bands (dashboard / analyzer headers / watchlist cards).
- * Does not change scoring thresholds (A-grade MR ≤ −2 unchanged).
+ * Shared priceAtSupportOrSma() also feeds A-grade MR gate (mr-a-grade-gate.mjs).
  */
 
-/** Match sl-vs-msl-laura.mjs structure touch bands. */
-export const MR_TILE_SMA_TOUCH_PCT = 2.5;
-export const MR_TILE_SUPPORT_TOUCH_PCT = 2;
+/** Price within this fraction above a support level counts as “at support”. */
+export const AT_SUPPORT_PCT = 0.02;
+
+/** Price within this fraction of the 200 SMA (above or below) counts as at the SMA. */
+export const AT_SMA_TOUCH_PCT = 0.02;
+
+export const MR_BUY_A_ROW_LABEL =
+  'MR ≤ −2 (or ≤ −1.5 at support) — required for an A';
 
 function num(v) {
   if (v == null || v === '') return null;
@@ -13,25 +18,42 @@ function num(v) {
   return Number.isFinite(n) ? n : null;
 }
 
-function mrTileNearLevel(price, level, pctBand) {
+function priceNearSma(price, sma200) {
   const p = num(price);
-  const l = num(level);
-  if (p == null || l == null || l <= 0) return false;
-  return (Math.abs(p - l) / l) * 100 <= pctBand;
+  const s = num(sma200);
+  if (p == null || s == null || s <= 0) return false;
+  return Math.abs(p - s) / s <= AT_SMA_TOUCH_PCT;
 }
 
-/** Price within touch bands of daily 200 SMA or listed support (same as SL vs MSL confluence). */
+/** Support must sit below spot; price at or up to AT_SUPPORT_PCT above that level. */
+function priceNearSupportAbove(price, support) {
+  const p = num(price);
+  const s = num(support);
+  if (p == null || s == null || s <= 0) return false;
+  if (p < s) return false;
+  return (p - s) / s <= AT_SUPPORT_PCT;
+}
+
+/**
+ * Same support / 200 SMA levels as the Find Best price bar (card support + sma200).
+ * If neither level is available, returns false (never assume at support).
+ */
 export function priceAtSupportOrSma(price, sma200, support) {
   const p = num(price);
   if (p == null) return false;
   const sma = num(sma200);
-  if (sma != null && sma > 0 && mrTileNearLevel(p, sma, MR_TILE_SMA_TOUCH_PCT)) return true;
-  if (mrTileNearLevel(p, support, MR_TILE_SUPPORT_TOUCH_PCT)) return true;
+  const sup = num(support);
+  const hasSma = sma != null && sma > 0;
+  const hasSup = sup != null && sup > 0;
+  if (!hasSma && !hasSup) return false;
+  if (hasSma && priceNearSma(p, sma)) return true;
+  if (hasSup && priceNearSupportAbove(p, sup)) return true;
   return false;
 }
 
 export const MR_TILE_DEPTH_TOOLTIP =
-  'Mean reversion depth (display only): above −1.0 = early/wait; −1.0 to −1.5 = building; −1.5 to −2.0 = close to Laura’s buy zone; −2.0 or lower = ideal entry (★). Grading still requires MR ≤ −2 for an A.';
+  'Mean reversion depth (display only): above −1.0 = early/wait; −1.0 to −1.5 = building; −1.5 to −2.0 = close to Laura’s buy zone; −2.0 or lower = ideal entry (★). '
+  + 'An A still requires MR ≤ −2, or MR ≤ −1.5 with price at support or the 200 SMA.';
 
 /**
  * @param {number|null|undefined} mr
