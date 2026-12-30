@@ -1021,6 +1021,16 @@ tr.hh-flash-highlight { box-shadow: 0 0 0 2px var(--accent); transition: box-sha
 .mini-fail .mini-val { color: var(--fail); }
 .mini-na   { border-color: var(--na); }
 .mini-na   .mini-val { color: var(--text-muted); }
+.mini-mr-red { border-color: var(--fail); background: rgba(255,34,102,0.1); }
+.mini-mr-red .mini-val { color: var(--fail); }
+.mini-mr-amber { border-color: var(--yellow); background: rgba(255,180,50,0.12); }
+.mini-mr-amber .mini-val { color: var(--yellow); }
+.mini-mr-green { border-color: var(--pass); background: rgba(0,255,204,0.1); }
+.mini-mr-green .mini-val { color: var(--pass); }
+.mini-mr-ideal { border-color: #00ff88; background: rgba(0,255,136,0.14); box-shadow: 0 0 8px rgba(0,255,136,0.2); }
+.mini-mr-ideal .mini-val { color: #00ff88; }
+.mr-at-support { display: block; font-size: 8px; font-weight: 700; color: var(--text-muted); line-height: 1.15; margin-top: 2px; letter-spacing: 0.02em; }
+.stat-value .mr-at-support { display: inline; font-size: 9px; margin-left: 6px; margin-top: 0; }
 
 /* Score footer */
 .card-footer {
@@ -4282,31 +4292,45 @@ function realMeanRev(ticker) {
   if (d.meanRev != null && isFinite(Number(d.meanRev))) return Number(d.meanRev);
   return NaN;
 }
-function mrParts(ticker, value) {
-  var em = (cardData[(ticker || '').toUpperCase()] || {}).ethMr || null;
+function mrParts(ticker, value, ctx) {
+  var tk = (ticker || '').toUpperCase();
+  var d = cardData[tk] || {};
+  var em = d.ethMr || null;
   var n = (value != null && value !== '' && isFinite(Number(value))) ? Number(value) : null;
   if (n == null && em && em.value != null && isFinite(Number(em.value))) n = Number(em.value);
-  if (n == null) return { unset: true, ticker: (ticker || '').toUpperCase() };
+  if (n == null) return { unset: true, ticker: tk };
   var src = (em && em.source === 'manual') ? 'Manual' : 'TradingView';
   var age = (em && em.updatedAt) ? _mrAgo(em.updatedAt) : '';
-  var zone = mrZone(n);
-  var color = zone.cls === 'down' ? 'var(--green)' : zone.cls === 'up' ? 'var(--red)' : 'var(--text-muted)';
-  var shown = (n > 0 ? '+' : '') + n.toFixed(2);
-  return { unset: false, n: n, src: src, age: age, color: color, shown: shown, tip: src + (age ? ' · ' + age : ''), ticker: (ticker || '').toUpperCase() };
+  var depth = classifyMrTileDepth(n);
+  var atSupport = priceAtSupportOrSma(
+    (ctx && ctx.price != null) ? ctx.price : d.price,
+    (ctx && ctx.sma200 != null) ? ctx.sma200 : d.sma200,
+    (ctx && ctx.support != null) ? ctx.support : d.support
+  );
+  var color = mrTileDepthColor(depth.band);
+  var shown = (n > 0 ? '+' : '') + n.toFixed(2) + (depth.star ? ' ★' : '');
+  var tip = MR_TILE_DEPTH_TOOLTIP + ' ' + src + (age ? ' · ' + age : '') + (atSupport ? ' · Price at support or 200 SMA.' : '');
+  return {
+    unset: false, n: n, src: src, age: age, color: color, shown: shown, tip: tip, ticker: tk,
+    tileBand: depth.band, atSupport: atSupport,
+  };
 }
-function mrFooterHtml(ticker, value) {
-  var p = mrParts(ticker, value);
+function mrFooterHtml(ticker, value, ctx) {
+  var p = mrParts(ticker, value, ctx);
   if (p.unset) {
     return '<span class="mr-pill mr-unset" title="No IA-Mean-Reversion reading yet. Connect TradingView or enter it manually." onclick="event.stopPropagation(); openMrModal(\'' + p.ticker + '\')">MR Unset</span>';
   }
-  return '<span class="mr-pill" style="color:' + p.color + '" title="' + p.tip + '">MR ' + p.shown + '</span>';
+  var sup = p.atSupport ? '<span class="mr-at-support">+ at support</span>' : '';
+  return '<span class="mr-pill" style="color:' + p.color + '" title="' + p.tip.replace(/"/g, '&quot;') + '">MR ' + p.shown + sup + '</span>';
 }
-function mrStatHtml(ticker, value) {
-  var p = mrParts(ticker, value);
+function mrStatHtml(ticker, value, ctx) {
+  var p = mrParts(ticker, value, ctx);
   if (p.unset) {
     return '<div class="stat-group"><span class="mr-pill mr-unset" title="No IA-Mean-Reversion reading yet. Connect TradingView or enter it manually." onclick="openMrModal(\'' + p.ticker + '\')">MR Unset</span></div>';
   }
-  return '<div class="stat-group" title="' + p.tip + '"><span class="stat-label">MR</span><span class="stat-value" style="color:' + p.color + '">MR ' + p.shown + '</span></div>';
+  var sup = p.atSupport ? '<span class="mr-at-support">+ at support</span>' : '';
+  var tipEsc = p.tip.replace(/"/g, '&quot;');
+  return '<div class="stat-group" title="' + tipEsc + '"><span class="stat-label">MR</span><span class="stat-value" style="color:' + p.color + '">MR ' + p.shown + sup + '</span></div>';
 }
 
 function dteFromStr(dateStr) {
@@ -7667,7 +7691,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
 
   var mr      = strategy === 'msl' ? (d.mslMR != null ? d.mslMR : d.meanRev) :
                 (strategy === 'synth') ? (d.weeklyMeanRev != null ? d.weeklyMeanRev : d.meanRev) : d.meanRev;
-  var mrHtml  = mrFooterHtml(ticker, mr);
+  var mrHtml  = mrFooterHtml(ticker, mr, { price: d.price, sma200: d.sma200, support: d.support });
 
   var badgeCls, badgeTxt, badgeStale = false, badgeScore = true, badgeMr = true;
   var scoreLbl = fmtPts(score) + '/' + fmtPts(totalCriteria);
@@ -7722,6 +7746,16 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
     var cls = pass === true ? 'mini-pass' : pass === false ? 'mini-fail' : 'mini-na';
     return '<div class="mini-box ' + cls + '"' + glossAttr(tip || GLOSSARY[label]) + '><span class="mini-label">' + label + '</span><span class="mini-val">' + (val !== undefined ? val : (pass === true ? '✓' : pass === false ? '✗' : '?')) + '</span></div>';
   }
+  function mbMrDepth(mr, mrDisp, cardRow, extraTip) {
+    var depth = classifyMrTileDepth(mr);
+    var cls = 'mini-box ' + mrTileDepthCssClass(depth.band);
+    var atSup = priceAtSupportOrSma(cardRow.price, cardRow.sma200, cardRow.support);
+    var inner = mrDisp + (depth.star ? ' ★' : '');
+    if (atSup) inner += '<span class="mr-at-support">+ at support</span>';
+    var tip = MR_TILE_DEPTH_TOOLTIP + (extraTip ? ' ' + extraTip : '');
+    if (atSup) tip += ' Price at support or 200 SMA.';
+    return '<div class="' + cls + '"' + glossAttr(tip) + '><span class="mini-label">MR</span><span class="mini-val">' + inner + '</span></div>';
+  }
 
   var criteriaHtml;
   if (isScored) {
@@ -7771,7 +7805,9 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
   }
   var mrDisp = liveMr == null ? '—' : ((liveMr > 0 ? '+' : '') + fmt(liveMr, 2));
   var mrTip = strategy === 'put' ? GLOSSARY.MR : GLOSSARY.MR.replace(' On a cash-secured put, buy divergence and confluence are chart notes, not scored.', '');
-  criteriaHtml = mb('MR', mrPass, mrDisp, mrTip) + criteriaHtml;
+  criteriaHtml = (liveMr == null
+    ? mb('MR', null, '—', MR_TILE_DEPTH_TOOLTIP + ' ' + mrTip)
+    : mbMrDepth(liveMr, mrDisp, d, mrTip)) + criteriaHtml;
   var pillCount = (criteriaHtml.match(/mini-box/g) || []).length;
 
   // Footer score / label — status, MR, score, and stale are separate pills
@@ -12323,6 +12359,66 @@ function hmStockShareHealth(symbol, mrResolved, now = Date.now()) {
   };
 }
 /* HOLDING_MR_SYNC_END */
+/* MR_TILE_DEPTH_SYNC_START — scripts/sync-mr-tile-depth-front.mjs */
+/** Match sl-vs-msl-laura.mjs structure touch bands. */
+const MR_TILE_SMA_TOUCH_PCT = 2.5;
+const MR_TILE_SUPPORT_TOUCH_PCT = 2;
+
+function mrTileNum(v) {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+function mrTileNearLevel(price, level, pctBand) {
+  const p = mrTileNum(price);
+  const l = mrTileNum(level);
+  if (p == null || l == null || l <= 0) return false;
+  return (Math.abs(p - l) / l) * 100 <= pctBand;
+}
+
+/** Price within touch bands of daily 200 SMA or listed support (same as SL vs MSL confluence). */
+function priceAtSupportOrSma(price, sma200, support) {
+  const p = mrTileNum(price);
+  if (p == null) return false;
+  const sma = mrTileNum(sma200);
+  if (sma != null && sma > 0 && mrTileNearLevel(p, sma, MR_TILE_SMA_TOUCH_PCT)) return true;
+  if (mrTileNearLevel(p, support, MR_TILE_SUPPORT_TOUCH_PCT)) return true;
+  return false;
+}
+
+const MR_TILE_DEPTH_TOOLTIP =
+  'Mean reversion depth (display only): above −1.0 = early/wait; −1.0 to −1.5 = building; −1.5 to −2.0 = close to Laura’s buy zone; −2.0 or lower = ideal entry (★). Grading still requires MR ≤ −2 for an A.';
+
+/**
+ * @param {number|null|undefined} mr
+ * @returns {{ band: 'red'|'amber'|'green'|'ideal'|null, star: boolean }}
+ */
+function classifyMrTileDepth(mr) {
+  const v = mrTileNum(mr);
+  if (v == null) return { band: null, star: false };
+  if (v > -1.0) return { band: 'red', star: false };
+  if (v > -1.5) return { band: 'amber', star: false };
+  if (v > -2.0) return { band: 'green', star: false };
+  return { band: 'ideal', star: true };
+}
+
+function mrTileDepthCssClass(band) {
+  if (!band) return 'mini-na';
+  return `mini-mr-${band}`;
+}
+
+function mrTileDepthColor(band) {
+  switch (band) {
+    case 'red': return 'var(--fail)';
+    case 'amber': return 'var(--yellow)';
+    case 'green': return 'var(--pass)';
+    case 'ideal': return '#00ff88';
+    default: return 'var(--text-muted)';
+  }
+}
+/* MR_TILE_DEPTH_SYNC_END */
+
 /* ANALYZER_MR_SYNC_START — scripts/sync-analyzer-mr-front.mjs */
 /**
  * @param {string} ticker
@@ -15027,7 +15123,7 @@ function priceBarHtml(ticker, pd, tfLabel) {
     '<span class="pb-price ' + chgColor + '">' + fmtDollar(pd.price) +
       '<span style="font-size:13px;margin-left:8px">' + chgSign + fmt(pd.change) + ' (' + chgSign + fmt(pd.changePct,2) + '%)</span>' +
     '</span>' +
-    mrStatHtml(ticker, pd.meanRev) +
+    mrStatHtml(ticker, pd.meanRev, { price: pd.price, sma200: pd.sma200, support: pd.support }) +
     '<div class="stat-group"><span class="stat-label">200 SMA</span>' +
       '<span class="stat-value">' + sma200StatValueHtml(pd) + '</span></div>' +
     '<div class="stat-group"><span class="stat-label">Support</span>' +
