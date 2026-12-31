@@ -1256,6 +1256,7 @@ import {
 } from './options-expiry-api.mjs';
 export { expiryDisplayBroker, matchApiExpiry, chainExpirationParam } from './options-expiry-api.mjs';
 import { attachOpenMrToScore } from './mr-open-snapshot-worker.mjs';
+import { runIaMrCalibration, MR_IA_CALIB_TICKERS } from './mr-ia-calibration.mjs';
 export {
   MR_4H_CLOSES_ET,
   MR_STALE_MS,
@@ -4614,20 +4615,20 @@ async function handleMrWebhook(req, env, url, ctx) {
     if (scope.scope === 'user') {
       if (one) {
         const row = await env.DB.prepare(
-          "SELECT ticker, signal, mr_value, interval, source, updated_at FROM user_mr_signals WHERE user_id = ? AND ticker = ?"
+          "SELECT ticker, signal, mr_value, interval, source, updated_at, bar_key FROM user_mr_signals WHERE user_id = ? AND ticker = ?"
         ).bind(scope.userId, _normTicker(one)).first();
         return json({ signal: row || null });
       }
       const rows = await env.DB.prepare(
-        "SELECT ticker, signal, mr_value, interval, source, updated_at FROM user_mr_signals WHERE user_id = ? ORDER BY updated_at DESC"
+        "SELECT ticker, signal, mr_value, interval, source, updated_at, bar_key FROM user_mr_signals WHERE user_id = ? ORDER BY updated_at DESC"
       ).bind(scope.userId).all();
       return json({ signals: (rows && rows.results) || [] });
     }
     if (one) {
-      const row = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at FROM mr_signals WHERE ticker = ?").bind(_normTicker(one)).first();
+      const row = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at, bar_key FROM mr_signals WHERE ticker = ?").bind(_normTicker(one)).first();
       return json({ signal: row || null });
     }
-    const rows = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at FROM mr_signals ORDER BY updated_at DESC").all();
+    const rows = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at, bar_key FROM mr_signals ORDER BY updated_at DESC").all();
     return json({ signals: (rows && rows.results) || [] });
   }
 
@@ -4700,6 +4701,7 @@ async function handleMrUserSignals(req, env) {
         interval: r.interval,
         source: r.source || 'webhook',
         updated_at: r.updatedAt,
+        bar_key: r.barKey != null ? r.barKey : null,
       },
     });
   }
@@ -4712,9 +4714,35 @@ async function handleMrUserSignals(req, env) {
       interval: r.interval,
       source: r.source || 'webhook',
       updated_at: r.updatedAt,
+      bar_key: r.barKey != null ? r.barKey : null,
     };
   });
   return json({ signals });
+}
+
+async function handleMrIaCalibrate(req, env) {
+  const auth = await requireAuth(req, env);
+  if (auth.error) return auth.error;
+  const now = Math.floor(Date.now() / 1000);
+  const decision = accessDecision(auth.user, now);
+  if (!decision.ok || !decision.admin) return json({ error: 'Admin only' }, 403);
+  const url = new URL(req.url);
+  const param = url.searchParams.get('tickers');
+  const tickers = param
+    ? param.split(',').map((t) => t.trim()).filter(Boolean)
+    : MR_IA_CALIB_TICKERS;
+  const mrMap = await loadMrMap(env, auth.user.id);
+  const report = await runIaMrCalibration({
+    tickers,
+    mrMap,
+    env,
+    getJson: async (u) => {
+      const res = await fetch(u);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    },
+  });
+  return json(report);
 }
 
 async function handleMrManual(req, env) {
@@ -5125,6 +5153,9 @@ export default {
       if (url.pathname === '/api/mr/user' && request.method === 'GET') return await handleMrUserSignals(request, env);
       if (url.pathname === '/api/mr/manual' && request.method === 'POST') return await handleMrManual(request, env);
       if (url.pathname === '/api/mr') return await handleMrWebhook(request, env, url, ctx);
+      if (url.pathname === '/api/admin/mr-ia-calibrate' && request.method === 'GET') {
+        return await handleMrIaCalibrate(request, env);
+      }
 
       if (url.pathname === '/' || url.pathname === '') return await handleProxy(request, env);
 

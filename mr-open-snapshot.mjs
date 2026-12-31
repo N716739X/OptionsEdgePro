@@ -52,21 +52,26 @@ export function inOpenMrWindow(nowMs) {
 
 /**
  * Closed-candle MR is already current at the open (skip Open MR).
- * True when the webhook reading is not stale after cash open, or the last closed bar ended
- * within 90 minutes before cash open (overnight/premarket 4H close still applies at the bell).
+ * Uses the webhook's bar_key → ET 4H bar close (the same timestamp shown as "4:00 AM CT" on cards),
+ * not a generic schedule guess.
  */
 export function closedMrAlreadyCurrentAtOpen(mrRecord, nowMs) {
   if (!mrRecord || mrRecord.value == null || !Number.isFinite(Number(mrRecord.value))) return false;
   const now = nowMs == null ? Date.now() : nowMs;
   if (!isAfterCashEquityOpen(now) || !inOpenMrWindow(now)) return false;
   if (!isMrStale(mrRecord, now)) return true;
+
   const barKey = mrRecord.barKey != null ? mrRecord.barKey : mrRecord.bar_key;
   if (barKey == null || !Number.isFinite(Number(barKey))) return false;
-  const cashOpen = cashEquityOpenMs(now);
-  const latestClose = latestClosed4hBarCloseMs(now);
+
   const barClose = mrBarCloseMsFromKey(barKey);
-  if (barClose != null && barClose >= latestClose - 60000 && barClose <= cashOpen + 90 * 60000) return true;
-  return false;
+  if (barClose == null) return false;
+
+  const cashOpen = cashEquityOpenMs(now);
+  const latestAtOpen = latestClosed4hBarCloseMs(cashOpen + 60_000);
+  if (barClose < latestAtOpen - 60_000) return false;
+  if (barClose > cashOpen + 5 * 60_000) return false;
+  return !isMrStale(mrRecord, now);
 }
 
 export function shouldSkipOpenMr({ closedMr, openMr, mrRecord, nowMs }) {

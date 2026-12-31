@@ -3,8 +3,7 @@
  */
 
 import {
-  computeOpenIaMr,
-  fourHourClosesFromCandles,
+  computeOpenIaMrFromCandles,
 } from './ia-mean-reversion.mjs';
 import {
   buildOpenMrPayload,
@@ -82,8 +81,7 @@ export async function attachOpenMrToScore(env, userId, ticker, scoreRow, mrRecor
 
   if (!snap && isAfterCashEquityOpen(now)) {
     const fourHour = await loadFourHourForOpenMr(ticker, env, getJson);
-    const closes = fourHourClosesFromCandles(fourHour);
-    const openVal = closes ? computeOpenIaMr(closes, scoreRow.price) : null;
+    const openVal = fourHour ? computeOpenIaMrFromCandles(fourHour, scoreRow.price, now) : null;
     if (openVal != null && !shouldSkipOpenMr({ closedMr, openMr: openVal, mrRecord, nowMs: now })) {
       await writeOpenMrSnap(env, userId, ticker, sessionDate, openVal, now);
       snap = { value: openVal, capturedAt: now };

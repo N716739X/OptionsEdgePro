@@ -8,7 +8,7 @@ import {
   inOpenMrWindow,
   cashEquityOpenMs,
 } from '../mr-open-snapshot.mjs';
-import { nyLocalToUtcMs } from '../mr-4h-schedule.mjs';
+import { nyLocalToUtcMs, mrBarCloseMsFromKey } from '../mr-4h-schedule.mjs';
 
 test('formatOpenMrLine includes provisional and next close hint', () => {
   const now = nyLocalToUtcMs(2026, 6, 2, 10, 0);
@@ -28,14 +28,16 @@ test('skips open MR when rounded value matches closed webhook MR', () => {
   }), true);
 });
 
-test('skips open MR when closed reading is already fresh at cash open', () => {
+test('skips open MR when webhook bar close is the latest closed bar at cash open', () => {
   const sessionMorning = nyLocalToUtcMs(2026, 6, 2, 10, 0);
+  const barOpen = nyLocalToUtcMs(2026, 6, 2, 4, 0);
   const mrRecord = {
     value: -1.2,
-    barKey: nyLocalToUtcMs(2026, 6, 2, 8, 0),
-    updatedAt: nyLocalToUtcMs(2026, 6, 2, 8, 15),
+    barKey: barOpen,
+    updatedAt: mrBarCloseMsFromKey(barOpen) + 60_000,
   };
-  assert.ok(closedMrAlreadyCurrentAtOpen(mrRecord, sessionMorning) || !inOpenMrWindow(sessionMorning));
+  assert.ok(inOpenMrWindow(sessionMorning));
+  assert.equal(closedMrAlreadyCurrentAtOpen(mrRecord, sessionMorning), true);
 });
 
 test('shouldDisplayOpenMr false when skip rules apply', () => {
