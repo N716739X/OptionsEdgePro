@@ -7796,6 +7796,7 @@ function strategyShortLabel(strategy) {
 function dashScoreNormErr(raw) {
   var s = String(raw || '').trim();
   if (!s) return 'No data';
+  if (/too many subrequests/i.test(s)) return 'Stale — refresh again';
   if (/scoring timed out|timed out for/i.test(s)) return 'Scoring timed out';
   if (/no option chain/i.test(s)) return 'No option chain data';
   if (/no leaps chain/i.test(s)) return 'No LEAPS chain data';
@@ -7809,7 +7810,9 @@ function dashScoreNormErr(raw) {
 function dashScoreNormLeapsErr(raw) {
   var s = String(raw || '').trim();
   if (!s) return 'No LEAPS chain data';
+  if (/too many subrequests/i.test(s)) return 'Stale — refresh again';
   if (/scoring timed out|timed out for/i.test(s)) return 'Scoring timed out';
+  if (/no option expirations listed/i.test(s)) return 'Stale — refresh again';
   if (/no leaps ≥|furthest listed/i.test(s)) return s.length <= 36 ? s : s.slice(0, 36);
   if (/no leaps|pickleaps|no chain data/i.test(s)) return 'No LEAPS chain data';
   if (/no option chain|could not load option chains/i.test(s)) return 'No LEAPS chain data';
@@ -15244,9 +15247,13 @@ function applyServerScores(s) {
     synthLeapsCompareLine: s.synthLeapsCompareLine || null,
     mslLeapsCompareWhy: s.mslLeapsCompareWhy || [],
     synthLeapsCompareWhy: s.synthLeapsCompareWhy || [],
-    synthChainError: s.synthLeapsUnavailable ? String(s.synthLeapsUnavailable).slice(0, 80) : null,
-    mslChainError: s.mslLeapsUnavailable ? String(s.mslLeapsUnavailable).slice(0, 80) : null,
-    phase3Failed: !!(s.synthLeapsUnavailable || s.mslLeapsUnavailable),
+    synthChainError: (s.staleFromCache && /no option expirations listed/i.test(String(s.synthLeapsUnavailable || '')))
+      ? null
+      : (s.synthLeapsUnavailable ? String(s.synthLeapsUnavailable).slice(0, 80) : null),
+    mslChainError: (s.staleFromCache && /no option expirations listed/i.test(String(s.mslLeapsUnavailable || '')))
+      ? null
+      : (s.mslLeapsUnavailable ? String(s.mslLeapsUnavailable).slice(0, 80) : null),
+    phase3Failed: !!(s.synthLeapsUnavailable || s.mslLeapsUnavailable) && !s.staleFromCache,
     mslMR:     s.msl ? s.msl.mr : null,
     mslCallRatio:  s.msl ? s.msl.callRatio : null,
     mslNetDebitPct: s.msl ? s.msl.netDebitPct : null,
@@ -15334,13 +15341,63 @@ function autoSeedIvRank() {
 }
 
 var SCORES_FETCH_TIMEOUT_MS = 120000;
+var SCORES_CLIENT_BATCH_SIZE = 2;
+var SCORES_CLIENT_BATCH_CONCURRENCY = 3;
+
+function chunkTickerList(list, size) {
+  var out = [];
+  for (var i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
+function isScoresSubrequestErr(msg) {
+  return /too many subrequests/i.test(String(msg || ''));
+}
+
+function ingestScoresRow(s) {
+  if (s.retry) return;
+  try {
+    if (s.error) {
+      console.warn(s.ticker + ':', s.error);
+      if (s.price != null || s.staleFromCache || s.put) {
+        applyServerScores(s);
+        var ed = cardData[s.ticker];
+        if (ed) {
+          ed.scoreWarning = String(s.scoreFailureReason || s.error).slice(0, 120);
+          ed.staleFromCache = true;
+          ed.phase3Failed = true;
+          if (isScoresSubrequestErr(ed.scoreWarning)) {
+            ed.mslChainError = null;
+            ed.synthChainError = null;
+          }
+        }
+      } else {
+        cardData[s.ticker] = {
+          ticker: s.ticker,
+          loading: false,
+          phase: 2,
+          scoreError: String(s.scoreFailureReason || s.error).substring(0, 80),
+          phase3Failed: true
+        };
+      }
+      return;
+    }
+    applyServerScores(s);
+    if (cardData[s.ticker] && cardData[s.ticker].staleFromCache && isScoresSubrequestErr(cardData[s.ticker].scoreWarning)) {
+      cardData[s.ticker].mslChainError = null;
+      cardData[s.ticker].synthChainError = null;
+    }
+  } catch (applyErr) {
+    console.error('applyServerScores failed for', s.ticker, applyErr);
+    cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, scoreError: 'Could not render score card', phase3Failed: true };
+  }
+}
 
 function refreshDashboard(forceRefresh) {
   if (forceRefresh) clearMDCache(); // manual refresh clears cache
   cardData = {};
   _phase3Triggered = false;
   renderSkeletons();
-  // Single server-side scoring request — all logic runs on the Worker
   var headers = { 'Content-Type': 'application/json' };
   if (_authToken) headers['Authorization'] = 'Bearer ' + _authToken;
   var abortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -15350,65 +15407,63 @@ function refreshDashboard(forceRefresh) {
     renderColumns();
     scheduleMiniRankingsRefresh();
   }
-  fetch(CF_PROXY + 'api/scores', {
-    method: 'POST',
-    headers: headers,
-    body: JSON.stringify({ tickers: tickers }),
-    signal: abortCtrl ? abortCtrl.signal : undefined
-  })
-  .then(function(r) {
-    if (checkSessionKicked(r)) throw new Error('session-kicked');
-    return r.json();
-  })
-  .then(function(data) {
-    if (data.error) {
-      console.error('Scores API:', data.error);
-      finishScoresFailure(String(data.error).slice(0, 80));
-      return;
-    }
-    // Update tier from server response
-    if (data.tier) { _userTier = data.tier; applyTierUI(); }
-    (data.scores || []).forEach(function(s) {
-      try {
-        if (s.error) {
-          console.warn(s.ticker + ':', s.error);
-          if (s.price != null || s.staleFromCache || s.put) {
-            applyServerScores(s);
-            var ed = cardData[s.ticker];
-            if (ed) {
-              ed.scoreWarning = String(s.scoreFailureReason || s.error).slice(0, 120);
-              ed.staleFromCache = true;
-              ed.phase3Failed = true;
-            }
-          } else {
-            cardData[s.ticker] = {
-              ticker: s.ticker,
-              loading: false,
-              phase: 2,
-              scoreError: String(s.scoreFailureReason || s.error).substring(0, 80),
-              phase3Failed: true
-            };
-          }
-          return;
-        }
-        applyServerScores(s);
-      } catch (applyErr) {
-        console.error('applyServerScores failed for', s.ticker, applyErr);
-        cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, scoreError: 'Could not render score card', phase3Failed: true };
-      }
+  var batches = chunkTickerList(tickers, SCORES_CLIENT_BATCH_SIZE);
+  var batchIdx = 0;
+  var active = 0;
+  var batchesDone = 0;
+  var allScores = [];
+  var sawBatchError = false;
+
+  function fetchScoresBatch(batchTickers) {
+    return fetch(CF_PROXY + 'api/scores', {
+      method: 'POST',
+      headers: headers,
+      body: JSON.stringify({ tickers: batchTickers }),
+      signal: abortCtrl ? abortCtrl.signal : undefined
+    }).then(function(r) {
+      if (checkSessionKicked(r)) throw new Error('session-kicked');
+      return r.json();
+    }).then(function(data) {
+      if (data.error) throw new Error(data.error);
+      if (data.tier) { _userTier = data.tier; applyTierUI(); }
+      (data.scores || []).forEach(ingestScoresRow);
+      allScores = allScores.concat(data.scores || []);
+      renderColumns();
     });
-    finalizeWatchlistAfterScores(data.scores || []);
+  }
+
+  function onAllBatchesComplete() {
+    if (abortTimer) clearTimeout(abortTimer);
+    if (sawBatchError) return;
+    finalizeWatchlistAfterScores(allScores);
     renderColumns();
-    // Trigger phase 3 for top LEAPS/Synth tickers
     triggerPhase3();
     scheduleMiniRankingsRefresh();
-  })
-  .catch(function(err) {
-    console.error('Scores fetch failed:', err);
-    var msg = (err && err.name === 'AbortError') ? 'Scores timed out — tap Refresh' : ((err && err.message) ? String(err.message) : 'Scores unavailable');
-    finishScoresFailure(msg);
-  })
-  .then(function() { if (abortTimer) clearTimeout(abortTimer); });
+  }
+
+  function pumpBatches() {
+    while (active < SCORES_CLIENT_BATCH_CONCURRENCY && batchIdx < batches.length) {
+      active += 1;
+      var batch = batches[batchIdx++];
+      fetchScoresBatch(batch).catch(function(err) {
+        sawBatchError = true;
+        console.error('Scores batch failed:', err);
+        var msg = (err && err.name === 'AbortError') ? 'Scores timed out — tap Refresh' : ((err && err.message) ? String(err.message) : 'Scores unavailable');
+        finishScoresFailure(msg);
+      }).then(function() {
+        active -= 1;
+        batchesDone += 1;
+        if (!sawBatchError && batchesDone >= batches.length && active === 0) onAllBatchesComplete();
+        else if (!sawBatchError) pumpBatches();
+      });
+    }
+  }
+
+  if (!batches.length) {
+    if (abortTimer) clearTimeout(abortTimer);
+    return;
+  }
+  pumpBatches();
 }
 
 // Initial load — deferred until auth completes

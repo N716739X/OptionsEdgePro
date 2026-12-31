@@ -5,7 +5,7 @@ import { test } from 'node:test';
 const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
 
 test('per-ticker score errors use phase 2 and stale-recovery when possible', () => {
-  const refresh = dev.slice(dev.indexOf('function refreshDashboard'), dev.indexOf('// Initial load'));
+  const refresh = dev.slice(dev.indexOf('function ingestScoresRow'), dev.indexOf('// Initial load'));
   assert.match(refresh, /scoreFailureReason\s*\|\|\s*s\.error/);
   assert.match(refresh, /s\.price\s*!=\s*null\s*\|\|\s*s\.staleFromCache/);
   assert.match(refresh, /applyServerScores\(s\)/);
@@ -16,7 +16,7 @@ test('per-ticker score errors use phase 2 and stale-recovery when possible', () 
 test('watchlist finalizes tickers missing from /api/scores response', () => {
   assert.match(dev, /function finalizeWatchlistAfterScores/);
   const refresh = dev.slice(dev.indexOf('function refreshDashboard'), dev.indexOf('// Initial load'));
-  assert.match(refresh, /finalizeWatchlistAfterScores\(data\.scores/);
+  assert.match(refresh, /finalizeWatchlistAfterScores\(allScores/);
 });
 
 test('MSL phase-3 failures mark phase3Failed instead of silent return', () => {
