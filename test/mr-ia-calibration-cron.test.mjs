@@ -89,7 +89,6 @@ test('cron writes calibration rows using short countback fetch', async () => {
   const out = await runIaMrCalibrationCron(
     { DB: db, MD_TOKEN: 'tok' },
     {
-      initDB: async () => {},
       getJson: async (url) => {
         assert.match(url, /countback=32/);
         return fourHour;

@@ -57,7 +57,7 @@ test('attachOpenMrToScore captures once and attaches display payload', async () 
     if (String(url).includes('candles/4H')) return mock4hCloses();
     return {};
   };
-  const out = await attachOpenMrToScore(env, 'user-1', 'MU', scoreRow, mrRecord, getJson, now);
+  const out = await attachOpenMrToScore(env, 'user-1', 'MU', scoreRow, mrRecord, getJson, now, { remaining: 2 });
   assert.ok(out.ethMr);
   const label = out.ethMr.openMr && out.ethMr.openMr.label;
   if (label) {
