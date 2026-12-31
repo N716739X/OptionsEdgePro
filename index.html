@@ -4558,8 +4558,9 @@ function renderCompactNumbersRow(cellsHtml, expirySelectHtml) {
     (expirySelectHtml ? '<div class="cn-expiry"><div class="cn-label">Expiry</div>' + expirySelectHtml + '</div>' : '') +
   '</div>';
 }
-function renderChainCollapse(barLabel, expiry, dte, innerHtml) {
-  return '<details class="chain-collapse"><summary class="chain-collapse-sum">' +
+function renderChainCollapse(barLabel, expiry, dte, innerHtml, openByDefault) {
+  var openAttr = openByDefault ? ' open' : '';
+  return '<details class="chain-collapse"' + openAttr + '><summary class="chain-collapse-sum">' +
     barLabel + ' — ' + expiryDisplay(expiry) + ' (' + dte + ' DTE) ▸</summary>' +
     '<div class="chain-collapse-body">' + innerHtml + '</div></details>';
 }
@@ -18091,6 +18092,8 @@ async function runMsl(forceTicker, overrideExpiry) {
       '<div style="margin-top:6px;font-size:11px;color:var(--text-muted);text-align:right">Weighted <strong style="color:var(--accent)">' + fmtPts(mslWeighted) + '/' + fmtPts(_mslTotal) + '</strong>. Laura OG rules are 2 points (MSL credit and risk gates are 4 and cap the letter). App quality checks are 1 point. An A requires a passing MR; otherwise the letter stops at B. Ideal/Watch/Wait on the dashboard is the structure badge.</div>'
     ) + '</div>';
 
+    html += renderChainCollapse('Strike charts: call, sold put, bought put (with OI)', bestExpiry, dte, mslChainsHtml, true);
+
     // Contextual suggestions
     var suggWarn = [], suggGood = [];
     pushMrStaleAnalyzerNeed(suggWarn, mrCtxMsl, structStrongMsl);
@@ -18206,8 +18209,6 @@ async function runMsl(forceTicker, overrideExpiry) {
       }
     }
     html += renderGroupedSuggestions(suggWarn, suggGood);
-
-    html += renderChainCollapse('Put chain', bestExpiry, dte, mslChainsHtml);
 
     // P&L scenarios at expiry
     var scenarioPcts = [-30, -20, -10, 0, 10, 20, 50, 100];
