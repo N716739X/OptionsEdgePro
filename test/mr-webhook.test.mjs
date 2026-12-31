@@ -328,12 +328,25 @@ test('scoring uses the real user MR and leaves it unset when absent', async () =
     return new Response('{}', { status: 200 });
   };
   try {
-    const res = await worker.fetch(post('https://worker.test/api/scores', {
-      tickers: ['NVDA', 'AMD', 'MU', 'TSLA', 'GOOG'],
-    }, token), env);
-    const body = await res.json();
-    assert.equal(res.status, 200, JSON.stringify(body));
-    const by = Object.fromEntries((body.scores || []).map(s => [s.ticker, s]));
+    const scoreTickerList = ['NVDA', 'AMD', 'MU', 'TSLA', 'GOOG'];
+    const mergedScores = [];
+  for (let i = 0; i < scoreTickerList.length; ) {
+      const chunk = scoreTickerList.slice(i, i + 3);
+      i += chunk.length;
+      const res = await worker.fetch(post('https://worker.test/api/scores', { tickers: chunk }, token), env);
+      const body = await res.json();
+      assert.equal(res.status, 200, JSON.stringify(body));
+      const retry = (body.scores || []).filter((s) => s.retry);
+      const scored = (body.scores || []).filter((s) => !s.retry);
+      mergedScores.push(...scored);
+      for (const r of retry) {
+        const res2 = await worker.fetch(post('https://worker.test/api/scores', { tickers: [r.ticker] }, token), env);
+        const body2 = await res2.json();
+        assert.equal(res2.status, 200, JSON.stringify(body2));
+        mergedScores.push(...(body2.scores || []).filter((s) => !s.retry));
+      }
+    }
+    const by = Object.fromEntries(mergedScores.map((s) => [s.ticker, s]));
     for (const t of ['NVDA', 'AMD', 'MU', 'TSLA', 'GOOG']) {
       assert.equal(by[t].error, undefined, t + ' ' + JSON.stringify(by[t]));
     }

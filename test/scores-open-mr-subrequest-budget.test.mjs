@@ -61,7 +61,10 @@ function mock4hCloses() {
 
 test('handleScores path skips attachOpenMrToScore entirely when display flag is off', () => {
   const src = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
-  const block = src.slice(src.indexOf('async function handleScores'), src.indexOf('// ── Main fetch handler'));
+  const block = src.slice(
+    src.indexOf('export async function scoreWatchlistTickersForApi'),
+    src.indexOf('// ── Main fetch handler'),
+  );
   assert.match(block, /openMrDisplayOn/);
   assert.match(block, /if \(openMrDisplayOn\)/);
   assert.doesNotMatch(block, /attachOpenMrToScore\([\s\S]*?\);[\s\S]*attachOpenMrToScore/s);

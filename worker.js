@@ -1259,6 +1259,22 @@ import {
   createOpenMrCaptureBudget,
 } from './mr-open-snapshot-worker.mjs';
 import { isOpenMrDisplayEnabled } from './open-mr-config.mjs';
+import {
+  attachScoresBudgetToEnv,
+  budgetSpend,
+  createScoresInvocationBudget,
+  isSubrequestLimitError,
+  needsSubrequestCacheFallback,
+  partitionScoresRequest,
+  shouldPreferScoreCache,
+  stripMisleadingLeapsUnavailable,
+  SCORES_MAX_TICKERS_PER_REQUEST,
+} from './scores-invocation-budget.mjs';
+export {
+  SCORES_MAX_TICKERS_PER_REQUEST,
+  partitionScoresRequest,
+  createScoresInvocationBudget,
+} from './scores-invocation-budget.mjs';
 import { runIaMrCalibration, MR_IA_CALIB_TICKERS } from './mr-ia-calibration.mjs';
 import { runIaMrCalibrationCron } from './mr-ia-calibration-cron.mjs';
 export {
@@ -3911,6 +3927,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
   const dataSources = { quote: 'marketdata', candles: 'none', earnings: 'none', chainMode: 'cached' };
   // Same cache + chain mode=cached path as the module helper, plus telemetry for this ticker.
   async function cachedFetch(url) {
+    if (env.SCORES_INVOCATION_BUDGET) budgetSpend(env.SCORES_INVOCATION_BUDGET, 'fetch', 1);
     return sharedCachedFetch(url, {
       onChainMode(mode) { if (mode === 'live') dataSources.chainMode = 'live'; },
     });
@@ -4006,7 +4023,14 @@ export async function scoreTicker(ticker, env, mrRecord) {
   }
 
   // Phase 2: expirations. ATR already came off the daily candles.
-  const expData = await cachedFetch('https://api.marketdata.app/v1/options/expirations/' + ticker + '/?token=' + env.MD_TOKEN).catch(() => ({ expirations: [] }));
+  let expData = null;
+  let expirationsFetchErr = null;
+  try {
+    expData = await cachedFetch('https://api.marketdata.app/v1/options/expirations/' + ticker + '/?token=' + env.MD_TOKEN);
+  } catch (e) {
+    expirationsFetchErr = e;
+    expData = { expirations: [] };
+  }
   const rawExpirations = (expData && expData.expirations) || [];
   // Raw API dates only — Thursday settlement for monthlies. Friday labels are display-only
   // (see options-expiry-api.mjs). Normalizing Thu→Fri broke chain requests (404 / no_data).
@@ -4371,6 +4395,12 @@ export async function scoreTicker(ticker, env, mrRecord) {
   if ((!ccLive || !synthLive || !mslLive) && env && env.DB) {
     const cached = await readScoreCache(env, ticker);
     if (cached) result = backfillFromScoreCache(result, cached, mrRecord || meanRev);
+  }
+  if (env.SCORES_INVOCATION_BUDGET) {
+    if (shouldPreferScoreCache(env.SCORES_INVOCATION_BUDGET)
+      || (expirationsFetchErr && isSubrequestLimitError(expirationsFetchErr))) {
+      result._scoresBudgetExhausted = true;
+    }
   }
   return result;
 }
@@ -4961,6 +4991,67 @@ async function handlePositionsPut(req, env) {
   return json({ ok: true, kind, updated_at: updatedAt });
 }
 
+/** Score a bounded ticker list for one /api/scores invocation (subrequest budget). */
+export async function scoreWatchlistTickersForApi(env, tickers, mrMap, options = {}) {
+  const {
+    userId = null,
+    openMrDisplayOn = false,
+    openMrCaptureBudget = null,
+    scoreNow = Date.now(),
+  } = options;
+  const budget = createScoresInvocationBudget();
+  const scoringEnv = attachScoresBudgetToEnv(env, budget);
+  let mrOpenGetJson;
+  if (openMrDisplayOn) {
+    mrOpenGetJson = async (url) => {
+      budgetSpend(budget, 'fetch', 1);
+      return sharedCachedFetch(url);
+    };
+  }
+
+  const results = await mapLimit(tickers, 2, async (t) => {
+    const mr = mrMap[t] || null;
+    if (shouldPreferScoreCache(budget)) {
+      const recovered = await recoverScoreFromCache(
+        t, env, mr, 'Subrequest budget — serving cached snapshot',
+      );
+      if (recovered) return recovered;
+    }
+    try {
+      let row = await withScoreTimeout(scoreTicker(t, scoringEnv, mr), t);
+      if (openMrDisplayOn && userId) {
+        row = await attachOpenMrToScore(
+          scoringEnv, userId, t, row, mr, mrOpenGetJson, scoreNow, openMrCaptureBudget,
+        );
+      }
+      if (needsSubrequestCacheFallback(row, budget, null)) {
+        const recovered = await recoverScoreFromCache(
+          t,
+          env,
+          mr,
+          'Live refresh failed: Too many subrequests by single Worker invocation',
+        );
+        if (recovered) return recovered;
+        row = stripMisleadingLeapsUnavailable(row);
+      }
+      return row;
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      const recovered = await recoverScoreFromCache(t, env, mr, msg);
+      if (recovered) return recovered;
+      if (isSubrequestLimitError(msg)) {
+        return stripMisleadingLeapsUnavailable({
+          ticker: t,
+          error: msg,
+          scoreFailureReason: msg,
+        });
+      }
+      return { ticker: t, error: msg, scoreFailureReason: msg };
+    }
+  });
+  return { results, budget };
+}
+
 async function handleScores(req, env) {
   const authCheck = await requireAuth(req, env);
   if (authCheck.error) return authCheck.error;
@@ -4985,37 +5076,20 @@ async function handleScores(req, env) {
 
   if (allowedTickers.length === 0) return json({ error: 'No permitted tickers for your plan', tier: userTier }, 403);
 
-  // Real IA-Mean-Reversion readings for this user (global feed only fills gaps).
-  const mrMap = await loadMrMap(env, authCheck.user.id);
+  const { toScore, retry } = partitionScoresRequest(allowedTickers, SCORES_MAX_TICKERS_PER_REQUEST);
 
+  const mrMap = await loadMrMap(env, authCheck.user.id);
   const openMrDisplayOn = isOpenMrDisplayEnabled(env);
   const openMrCaptureBudget = openMrDisplayOn ? createOpenMrCaptureBudget() : null;
-  let mrOpenGetJson;
-  if (openMrDisplayOn) {
-    mrOpenGetJson = async (url) => sharedCachedFetch(url);
-  }
 
-  // Score allowed tickers with bounded concurrency — each ticker makes several
-  // upstream option-chain calls, so scoring all at once can trip the rate limit.
-  const scoreNow = Date.now();
-  const results = await mapLimit(allowedTickers, 3, async (t) => {
-    try {
-      let row = await withScoreTimeout(scoreTicker(t, env, mrMap[t] || null), t);
-      if (openMrDisplayOn) {
-        row = await attachOpenMrToScore(
-          env, authCheck.user.id, t, row, mrMap[t] || null, mrOpenGetJson, scoreNow, openMrCaptureBudget,
-        );
-      }
-      return row;
-    } catch (e) {
-      const msg = e && e.message ? e.message : String(e);
-      const recovered = await recoverScoreFromCache(t, env, mrMap[t] || null, msg);
-      if (recovered) return recovered;
-      return { ticker: t, error: msg, scoreFailureReason: msg };
-    }
+  const { results: scored } = await scoreWatchlistTickersForApi(env, toScore, mrMap, {
+    userId: authCheck.user.id,
+    openMrDisplayOn,
+    openMrCaptureBudget,
+    scoreNow: Date.now(),
   });
 
-  return json({ scores: results, tier: userTier, allowedTickers });
+  return json({ scores: [...scored, ...retry], tier: userTier, allowedTickers });
 }
 
 // ── Main fetch handler (ES Modules format) ────────────────────────────────────
