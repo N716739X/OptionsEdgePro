@@ -4,6 +4,7 @@ import {
   backfillFromScoreCache,
   incomeDtePass,
   liveMrScore,
+  recoverScoreFromCache,
   resolveChainFetch,
   scoreTicker,
 } from '../worker.js';
@@ -287,6 +288,55 @@ test('D1 score_cache backfill keeps CC, Synth, and MSL when upstream chains fail
   }
 });
 
+test('recoverScoreFromCache serves last snapshot with stale flags when live scoring fails', async () => {
+  const snapshot = {
+    ticker: 'MU',
+    price: 87.5,
+    change: -1.2,
+    changePct: -1.35,
+    sma200: 92,
+    support: 85,
+    expirations: ['2026-01-16', '2027-06-18'],
+    ivRank: 42,
+    dte: 28,
+    expiry: '2026-01-16',
+    bestStrike: 82,
+    bestPremium: 1.85,
+    put: {
+      pills: 'og', score: 5, total: 7, grade: 'B', action: 'WAIT FOR MR',
+      c1: null, c2: true, c3: null, c4: true, c5: true, c6: true, c7: true, c8: true,
+    },
+    cc: {
+      pills: 'og', score: 4, total: 6, grade: 'C', action: 'WAIT FOR MR', resist: true,
+      c1: null, c2: false, c3: true, c4: true, c5: true, c6: true, c7: true,
+    },
+    synth: {
+      pills: 'og', chainScored: true, score: 7, total: 8, grade: 'B', action: 'WAIT FOR MR',
+      leaps: true, sameStrike: true, liq: true, c1: false, c2: true, c3: true,
+    },
+    msl: {
+      pills: 'og', chainScored: true, score: 6, total: 8, grade: 'B', action: 'WAIT FOR MR',
+      c1: false, c2: true, c3: true, c8: true, threeXPass: true, threeXFail: false,
+    },
+    ccStrike: 95,
+    ccExpiry: '2026-01-16',
+    mslExpiry: '2027-06-18',
+    synthExpiry: '2027-06-18',
+  };
+  const db = createScoreDb({ MU: { snapshot } });
+  const out = await recoverScoreFromCache('MU', { DB: db }, { value: -2.1, updatedAt: Date.now() }, 'Scoring timed out for MU');
+  assert.ok(out);
+  assert.equal(out.price, 87.5);
+  assert.equal(out.staleFromCache, true);
+  assert.equal(out.staleChains, true);
+  assert.match(out.scoreWarning, /timed out/i);
+  assert.equal(out.put.pills, 'og');
+  assert.equal(out.ccFromCache, true);
+  assert.equal(out.synth.chainScored, true);
+  assert.equal(out.msl.chainScored, true);
+  assert.equal(out.put.c2, true);
+});
+
 test('same near-term expiry fetches one combined chain and does not add strikeLimit on a cached hit', async () => {
   const near = ymd(35);
   const leaps = ymd(620);
@@ -318,8 +368,8 @@ test('same near-term expiry fetches one combined chain and does not add strikeLi
   });
   try {
     const out = await scoreTicker('ZCOMBO', { DB: createScoreDb(), TD_KEY: 'td', MD_TOKEN: 'md' }, null);
-    const nearExp = normalizeExpiry(near);
-    const nearCalls = calls.filter(u => u.includes('/options/chain/') && u.includes('expiration=' + nearExp));
+    // Chain URLs use raw API Thursday dates — not Friday display normalization.
+    const nearCalls = calls.filter((u) => u.includes('/options/chain/') && u.includes('expiration=' + near));
     assert.equal(nearCalls.length, 1);
     const fetched = new URL(nearCalls[0]);
     assert.equal(fetched.searchParams.has('side'), false);

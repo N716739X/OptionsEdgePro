@@ -958,6 +958,8 @@ export const EARNINGS_FALLBACK = {
 // Run an async fn over items with a bounded concurrency (keeps the dashboard
 // scan from firing every ticker's option-chain calls at once and rate-limiting).
 const SCORE_TICKER_TIMEOUT_MS = 45000;
+/** Cap 4H S/R candle load so tickers that miss 4H and fall back to 1H extended cannot burn the whole score budget (seen on MU). */
+const SCORE_FOUR_H_SR_BUDGET_MS = 12000;
 
 function scoreTickerTimeoutError(ticker) {
   const err = new Error(`Scoring timed out for ${ticker}`);
@@ -3635,7 +3637,96 @@ function mergeScoreCachePayload(prev, next) {
     base.ivSamples = next.ivSamples;
   }
   if (next.chainScored) base.chainScored = true;
+  if (next.snapshot && typeof next.snapshot === 'object') base.snapshot = next.snapshot;
   return base;
+}
+
+/** Persist last good dashboard row for full-score failure recovery (timeouts, upstream errors). */
+function pickScoreCacheSnapshot(result) {
+  if (!result || !Number.isFinite(result.price)) return null;
+  try {
+    return JSON.parse(JSON.stringify(result));
+  } catch (e) {
+    return null;
+  }
+}
+
+function refreshScoreMrFromSnapshot(result, mrRecord) {
+  if (!result || typeof result !== 'object') return result;
+  const mrRec = mrRecord && typeof mrRecord === 'object' ? mrRecord : { value: finiteMr(mrRecord) };
+  const levelCtx = { price: result.price, sma200: result.sma200, support: result.support };
+  const out = Object.assign({}, result, {
+    put: result.put ? Object.assign({}, result.put) : result.put,
+    cc: result.cc ? Object.assign({}, result.cc) : result.cc,
+    synth: result.synth ? Object.assign({}, result.synth) : result.synth,
+    msl: result.msl ? Object.assign({}, result.msl) : result.msl,
+  });
+  if (out.put && out.put.pills === 'og') out.put = refreshCachedStrategy(out.put, 'put', mrRec, levelCtx);
+  if (out.cc && out.cc.pills === 'og') out.cc = refreshCachedStrategy(out.cc, 'cc', mrRec, levelCtx);
+  if (out.synth && out.synth.pills === 'og') out.synth = refreshCachedStrategy(out.synth, 'synth', mrRec, levelCtx);
+  if (out.msl && out.msl.pills === 'og') out.msl = refreshCachedStrategy(out.msl, 'msl', mrRec, levelCtx);
+  const n = finiteMr(mrRec.value);
+  if (n != null) {
+    out.meanRev = n;
+    out.weeklyMeanRev = n;
+  }
+  return out;
+}
+
+/** When scoreTicker throws or times out, rebuild the API row from score_cache (+ live MR). */
+export async function recoverScoreFromCache(ticker, env, mrRecord, reason) {
+  const cached = await readScoreCache(env, ticker);
+  if (!cached) return null;
+  let base = null;
+  if (cached.snapshot && Number.isFinite(cached.snapshot.price)) {
+    base = JSON.parse(JSON.stringify(cached.snapshot));
+    base.ticker = ticker;
+  } else if (cachedCcUsable(cached) || (cached.synth && cached.synth.chainScored) || (cached.msl && cached.msl.chainScored)) {
+    base = {
+      ticker,
+      put: { pills: 'og', score: 0, total: 4 },
+      cc: { pills: 'og', score: 0, total: 4 },
+      synth: { pills: 'og', chainScored: false, score: 0, total: 3 },
+      msl: { pills: 'og', chainScored: false, score: 0, total: 5 },
+      chainScored: false,
+      expirations: (cached.snapshot && cached.snapshot.expirations) || [],
+    };
+    if (cached.snapshot) {
+      Object.assign(base, cached.snapshot);
+      base.ticker = ticker;
+    }
+    if (!Number.isFinite(base.price) && env) {
+      try {
+        const quote = await loadQuote(ticker, env, {
+          getJson: async (u) => {
+            const r = await fetch(u);
+            if (!r.ok) throw new Error('quote fetch failed');
+            return r.json();
+          },
+        });
+        if (quote && Number.isFinite(quote.price)) {
+          base.price = quote.price;
+          base.change = quote.change;
+          base.changePct = quote.changePct;
+          base.week52H = quote.week52H;
+          base.week52L = quote.week52L;
+        }
+      } catch (e) { /* quote-only recovery is best-effort */ }
+    }
+    base = backfillFromScoreCache(base, cached, mrRecord);
+  } else {
+    return null;
+  }
+  if (!base || !Number.isFinite(base.price)) return null;
+  const out = refreshScoreMrFromSnapshot(base, mrRecord);
+  out.staleFromCache = true;
+  out.staleChains = true;
+  out.scoreWarning = reason || 'Live refresh failed';
+  out.ccFromCache = true;
+  out.synthFromCache = true;
+  out.mslFromCache = true;
+  out.putFromCache = true;
+  return out;
 }
 
 async function writeScoreCache(env, ticker, partial) {
@@ -3660,6 +3751,26 @@ function refreshCachedStrategy(part, kind, mr, levelCtx) {
   const n = finiteMr(mrRec.value != null ? mrRec.value : mrRec);
   const now = Date.now();
   const lvl = levelCtx || {};
+  if (kind === 'put') {
+    const c2 = mrEffectivePass(n, 'bull', mrRec, now, lvl);
+    const c8 = part.c8;
+    const c4 = part.c4;
+    const c7 = part.c7;
+    const graded = gradeFromParts(cspParts({
+      mrPass: c2, breakeven: c8, earn: c4, dte: c7,
+    }), c2, []);
+    const struct = sumGradeParts(cspParts({
+      mrPass: null, breakeven: c8, earn: c4, dte: c7,
+    }));
+    const folded = liveMrScore({
+      structureScore: struct.score, structureTotal: struct.total,
+      mr: n, direction: 'bull', mrRecord: mrRec, nowMs: now,
+      price: lvl.price, sma200: lvl.sma200, support: lvl.support,
+    });
+    return Object.assign({}, part, {
+      c2, score: graded.score, total: graded.total, grade: graded.grade, action: folded.action,
+    });
+  }
   if (kind === 'cc') {
     const c2 = mrEffectivePass(n, 'call', mrRec, now);
     const resist = part.resist === true || part.resist === false ? part.resist : part.c3;
@@ -3811,10 +3922,25 @@ export async function scoreTicker(ticker, env, mrRecord) {
     stale: mrStaleFlag,
     pendingNote: mrStaleFlag ? formatMrPendingCt(scoreNow) : null,
   };
+  async function loadFourHourWithinBudget() {
+    let timer;
+    try {
+      return await Promise.race([
+        loadFourHourExtendedCandles(ticker, cachedFetch, env),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(null), SCORE_FOUR_H_SR_BUDGET_MS);
+        }),
+      ]);
+    } catch (e) {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
   const [quote, candles, fourHour] = await Promise.all([
     loadQuote(ticker, env, { getJson: cachedFetch }),
     loadCandleIndicators(ticker, env, { getJson: cachedFetch }),
-    loadFourHourExtendedCandles(ticker, cachedFetch, env).catch(() => null),
+    loadFourHourWithinBudget(),
   ]);
   dataSources.quote = quote.source;
   dataSources.candles = candles.source;
@@ -4225,7 +4351,13 @@ export async function scoreTicker(ticker, env, mrRecord) {
       partial.ivSamples = result.ivSamples;
     }
     if (synthLive && mslLive) partial.chainScored = true;
+    const snap = pickScoreCacheSnapshot(result);
+    if (snap) partial.snapshot = snap;
     await writeScoreCache(env, ticker, partial);
+  }
+  if (Number.isFinite(result.price) && env && env.DB) {
+    const snapOnly = pickScoreCacheSnapshot(result);
+    if (snapOnly) await writeScoreCache(env, ticker, { snapshot: snapOnly });
   }
   if ((!ccLive || !synthLive || !mslLive) && env && env.DB) {
     const cached = await readScoreCache(env, ticker);
@@ -4826,7 +4958,10 @@ async function handleScores(req, env) {
     try {
       return await withScoreTimeout(scoreTicker(t, env, mrMap[t] || null), t);
     } catch (e) {
-      return { ticker: t, error: e && e.message ? e.message : String(e) };
+      const msg = e && e.message ? e.message : String(e);
+      const recovered = await recoverScoreFromCache(t, env, mrMap[t] || null, msg);
+      if (recovered) return recovered;
+      return { ticker: t, error: msg, scoreFailureReason: msg };
     }
   });
 
