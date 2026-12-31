@@ -368,8 +368,8 @@ test('same near-term expiry fetches one combined chain and does not add strikeLi
   });
   try {
     const out = await scoreTicker('ZCOMBO', { DB: createScoreDb(), TD_KEY: 'td', MD_TOKEN: 'md' }, null);
-    const nearExp = normalizeExpiry(near);
-    const nearCalls = calls.filter(u => u.includes('/options/chain/') && u.includes('expiration=' + nearExp));
+    // Chain URLs use raw API Thursday dates — not Friday display normalization.
+    const nearCalls = calls.filter((u) => u.includes('/options/chain/') && u.includes('expiration=' + near));
     assert.equal(nearCalls.length, 1);
     const fetched = new URL(nearCalls[0]);
     assert.equal(fetched.searchParams.has('side'), false);

@@ -958,6 +958,8 @@ export const EARNINGS_FALLBACK = {
 // Run an async fn over items with a bounded concurrency (keeps the dashboard
 // scan from firing every ticker's option-chain calls at once and rate-limiting).
 const SCORE_TICKER_TIMEOUT_MS = 45000;
+/** Cap 4H S/R candle load so tickers that miss 4H and fall back to 1H extended cannot burn the whole score budget (seen on MU). */
+const SCORE_FOUR_H_SR_BUDGET_MS = 12000;
 
 function scoreTickerTimeoutError(ticker) {
   const err = new Error(`Scoring timed out for ${ticker}`);
@@ -3920,10 +3922,25 @@ export async function scoreTicker(ticker, env, mrRecord) {
     stale: mrStaleFlag,
     pendingNote: mrStaleFlag ? formatMrPendingCt(scoreNow) : null,
   };
+  async function loadFourHourWithinBudget() {
+    let timer;
+    try {
+      return await Promise.race([
+        loadFourHourExtendedCandles(ticker, cachedFetch, env),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(null), SCORE_FOUR_H_SR_BUDGET_MS);
+        }),
+      ]);
+    } catch (e) {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
   const [quote, candles, fourHour] = await Promise.all([
     loadQuote(ticker, env, { getJson: cachedFetch }),
     loadCandleIndicators(ticker, env, { getJson: cachedFetch }),
-    loadFourHourExtendedCandles(ticker, cachedFetch, env).catch(() => null),
+    loadFourHourWithinBudget(),
   ]);
   dataSources.quote = quote.source;
   dataSources.candles = candles.source;

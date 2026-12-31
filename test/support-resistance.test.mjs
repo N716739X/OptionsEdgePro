@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  FOUR_H_1H_FALLBACK_COUNTBACK,
   PIVOT_WING_4H,
   findPivots,
   lauraSupportResistance,
@@ -139,4 +140,9 @@ test('mergeCandidateList combines nearby levels', () => {
   assert.equal(merged.length, 1);
   assert.equal(merged[0].strong, true);
   assert.ok(merged[0].label.includes('200 SMA'));
+});
+
+test('1H extended fallback countback stays bounded for scoreTicker budget', () => {
+  assert.equal(FOUR_H_1H_FALLBACK_COUNTBACK, 480);
+  assert.ok(FOUR_H_1H_FALLBACK_COUNTBACK < 1200);
 });

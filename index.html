@@ -6311,7 +6311,7 @@ async function loadFourHourExtendedCandlesFront(ticker) {
     }
   } catch (e) { if (e && e.billing) throw e; }
   try {
-    var raw1 = await fetchMD('stocks/candles/1H/' + sym + '/', { extended: 'true', countback: '1200' }, { soft: true });
+    var raw1 = await fetchMD('stocks/candles/1H/' + sym + '/', { extended: 'true', countback: '480' }, { soft: true });
     var agg = aggregate1hTo4h(raw1);
     if (agg && agg.c.length >= PIVOT_WING_4H * 2 + 5) {
       return { h: agg.h, l: agg.l, c: agg.c, t: agg.t, via: '1H-agg' };

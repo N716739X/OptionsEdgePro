@@ -4,9 +4,12 @@ import { test } from 'node:test';
 
 const dev = readFileSync(new URL('../marketwatch-dev.html', import.meta.url), 'utf8');
 
-test('per-ticker score errors use phase 2 so cards never stay on Loading', () => {
+test('per-ticker score errors use phase 2 and stale-recovery when possible', () => {
   const refresh = dev.slice(dev.indexOf('function refreshDashboard'), dev.indexOf('// Initial load'));
-  assert.match(refresh, /phase:\s*2,\s*scoreError: String\(s\.error\)/);
+  assert.match(refresh, /scoreFailureReason\s*\|\|\s*s\.error/);
+  assert.match(refresh, /s\.price\s*!=\s*null\s*\|\|\s*s\.staleFromCache/);
+  assert.match(refresh, /applyServerScores\(s\)/);
+  assert.match(refresh, /phase:\s*2,\s*scoreError:/);
   assert.doesNotMatch(refresh, /phase:\s*0,\s*error: String\(s\.error\)/);
 });
 

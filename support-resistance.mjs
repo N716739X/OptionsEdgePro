@@ -302,6 +302,8 @@ export function lauraSupportResistance(opts) {
 
 /** Daily-bar fallback (legacy swingLevels + ccFixedResistance for resistance). */
 export const FOUR_H_CANDLE_COUNTBACK = 300;
+/** 1H extended fallback when 4H is sparse — ~120×1H → ~30 4H bars (enough for pivots; 1200 stalled MU scoring). */
+export const FOUR_H_1H_FALLBACK_COUNTBACK = 480;
 
 export async function loadFourHourExtendedCandles(symbol, getJson, env) {
   const sym = String(symbol || '').toUpperCase();
@@ -316,7 +318,7 @@ export async function loadFourHourExtendedCandles(symbol, getJson, env) {
     }
   } catch { /* try 1H aggregate */ }
   try {
-    const url1h = `https://api.marketdata.app/v1/stocks/candles/1H/${sym}/?extended=true&countback=1200&token=${env.MD_TOKEN}`;
+    const url1h = `https://api.marketdata.app/v1/stocks/candles/1H/${sym}/?extended=true&countback=${FOUR_H_1H_FALLBACK_COUNTBACK}&token=${env.MD_TOKEN}`;
     const raw1 = await getJson(url1h);
     const agg = aggregate1hTo4h(raw1);
     if (agg && agg.c.length >= PIVOT_WING_4H * 2 + 5) {
