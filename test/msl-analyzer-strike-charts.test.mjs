@@ -28,20 +28,28 @@ test('MSL analyzer puts strike charts open under score box before suggestions', 
   assert.match(msl, /mslChainsHtml, true\)/);
 });
 
-test('MSL strike chart tables use fixed layout and aligned Strike/Mid/Δ/OI columns', () => {
+test('MSL strike chart tables use full-width leaps-table-wrap and shared 7-column grid', () => {
   const msl = runMslHtmlSlice();
-  assert.match(dev, /\.msl-strike-chart-table/);
-  assert.match(msl, /msl-strike-charts/);
-  assert.match(msl, /mslStrikeColsCall/);
-  assert.match(msl, /table class="msl-strike-chart-table"/);
-  assert.match(msl, /th class="msc-num">Mid<\/th><th class="msc-num">Δ<\/th><th class="msc-num">OI<\/th>/);
+  assert.match(dev, /table\.msl-strike-grid/);
+  assert.match(dev, /width:100%.*table-layout:fixed/s);
+  assert.match(msl, /mslStrikeCols7/);
+  assert.match(msl, /leaps-table-wrap"><table class="msl-strike-grid"/);
+  assert.doesNotMatch(msl, /msl-strike-table-wrap/);
+  assert.doesNotMatch(msl, /msl-strike-chart-table/);
+});
+
+test('Short Put strike chart matches 7-column layout with put intrinsic/extrinsic', () => {
+  const msl = runMslHtmlSlice();
+  assert.match(msl, /Short Put \(ATM Anchor\)[\s\S]*?<th>Intrinsic<\/th><th>Extrinsic<\/th><th>Dist from Price<\/th>/);
+  assert.match(msl, /Math\.max\(0, sStr - pd\.price\)/);
+  assert.match(msl, /sMd - sIntr/);
 });
 
 test('MSL leg chain tables show Mid/Δ/OI without Bid/Ask and ~5 rows around pick', () => {
   const msl = runMslHtmlSlice();
-  assert.match(msl, /Deep ITM Calls[\s\S]*?<th class="msc-num">Mid<\/th><th class="msc-num">Δ<\/th><th class="msc-num">OI<\/th>/);
-  assert.match(msl, /Short Put \(ATM Anchor\)[\s\S]*?<th class="strike-cell">Strike<\/th><th class="msc-num">Mid<\/th><th class="msc-num">Δ<\/th><th class="msc-num">OI<\/th>/);
-  assert.match(msl, /Bull Put Spread Strikes[\s\S]*?<th class="strike-cell">Strike<\/th><th class="msc-num">Mid<\/th><th class="msc-num">Δ<\/th><th class="msc-num">OI<\/th>/);
+  assert.match(msl, /Deep ITM Calls[\s\S]*?<th>Strike<\/th><th>Mid<\/th><th>Δ<\/th><th>OI<\/th>/);
+  assert.match(msl, /Short Put \(ATM Anchor\)[\s\S]*?<th>Strike<\/th><th>Mid<\/th><th>Δ<\/th><th>OI<\/th>/);
+  assert.match(msl, /Bull Put Spread Strikes[\s\S]*?<th>Lower Strike<\/th><th>Mid<\/th><th>Δ<\/th><th>OI<\/th>/);
   assert.doesNotMatch(msl, /mslChainsHtml[\s\S]*?<th>Bid<\/th><th>Ask<\/th>/);
   assert.match(msl, /recCallPos - 2[\s\S]*recCallPos \+ 3/);
   assert.match(msl, /soldPutIdx - 2[\s\S]*soldPutIdx \+ 3/);
