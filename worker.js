@@ -145,6 +145,9 @@ async function initDB(db) {
     "CREATE TABLE IF NOT EXISTS user_mr_signals (user_id TEXT NOT NULL, ticker TEXT NOT NULL, signal TEXT, mr_value REAL, interval TEXT, source TEXT DEFAULT 'webhook', updated_at INTEGER NOT NULL, bar_key INTEGER, PRIMARY KEY (user_id, ticker))"
   ).run();
   await db.prepare("ALTER TABLE user_mr_signals ADD COLUMN bar_key INTEGER").run().catch(() => {});
+  await db.prepare(
+    "CREATE TABLE IF NOT EXISTS user_mr_open_snap (user_id TEXT NOT NULL, ticker TEXT NOT NULL, session_date TEXT NOT NULL, mr_value REAL NOT NULL, captured_at INTEGER NOT NULL, PRIMARY KEY (user_id, ticker, session_date))"
+  ).run();
   // Last good CC / Synth / MSL scores. Created here so a deploy needs no manual migration.
   await db.prepare(
     "CREATE TABLE IF NOT EXISTS score_cache (ticker TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)"
@@ -1252,6 +1255,7 @@ import {
   chainExpirationParam,
 } from './options-expiry-api.mjs';
 export { expiryDisplayBroker, matchApiExpiry, chainExpirationParam } from './options-expiry-api.mjs';
+import { attachOpenMrToScore } from './mr-open-snapshot-worker.mjs';
 export {
   MR_4H_CLOSES_ET,
   MR_STALE_MS,
@@ -4954,9 +4958,15 @@ async function handleScores(req, env) {
 
   // Score allowed tickers with bounded concurrency — each ticker makes several
   // upstream option-chain calls, so scoring all at once can trip the rate limit.
+  async function mrOpenGetJson(url) {
+    return sharedCachedFetch(url);
+  }
+  const scoreNow = Date.now();
   const results = await mapLimit(allowedTickers, 3, async (t) => {
     try {
-      return await withScoreTimeout(scoreTicker(t, env, mrMap[t] || null), t);
+      let row = await withScoreTimeout(scoreTicker(t, env, mrMap[t] || null), t);
+      row = await attachOpenMrToScore(env, authCheck.user.id, t, row, mrMap[t] || null, mrOpenGetJson, scoreNow);
+      return row;
     } catch (e) {
       const msg = e && e.message ? e.message : String(e);
       const recovered = await recoverScoreFromCache(t, env, mrMap[t] || null, msg);
