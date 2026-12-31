@@ -1600,17 +1600,21 @@ tbody td:first-child { text-align:left; }
 /* LEAPS table */
 .leaps-table-wrap { overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:8px;border:1px solid var(--border);margin-bottom:14px; }
 .leaps-table-wrap table { min-width: 640px; }
-/* MSL analyzer strike charts — shared column grid, compact (no full-width stretch) */
-.msl-strike-charts .msl-strike-table-wrap { display:inline-block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:8px;border:1px solid var(--border);margin-bottom:10px; }
-.msl-strike-charts .msl-strike-chart-table { table-layout:fixed;width:auto;min-width:0;border-collapse:collapse; }
-.msl-strike-charts .msl-strike-chart-table col.msc-strike { width:78px; }
-.msl-strike-charts .msl-strike-chart-table col.msc-mid { width:64px; }
-.msl-strike-charts .msl-strike-chart-table col.msc-delta { width:46px; }
-.msl-strike-charts .msl-strike-chart-table col.msc-oi { width:54px; }
-.msl-strike-charts .msl-strike-chart-table col.msc-extra { width:76px; }
-.msl-strike-charts .msl-strike-chart-table th.msc-num,
-.msl-strike-charts .msl-strike-chart-table td.msc-num { text-align:right; }
-.msl-strike-charts .msl-strike-chart-table td.strike-cell { text-align:left; }
+/* MSL strike charts — full-width tables (#233) with aligned 7-column grid */
+.msl-strike-charts { width:100%; }
+.msl-strike-charts .leaps-table-wrap { width:100%; }
+.msl-strike-charts .leaps-table-wrap table.msl-strike-grid { width:100%;min-width:0;table-layout:fixed;border-collapse:collapse; }
+.msl-strike-charts table.msl-strike-grid col.msc-w-strike { width:14%; }
+.msl-strike-charts table.msl-strike-grid col.msc-w-mid { width:13%; }
+.msl-strike-charts table.msl-strike-grid col.msc-w-delta { width:9%; }
+.msl-strike-charts table.msl-strike-grid col.msc-w-oi { width:9%; }
+.msl-strike-charts table.msl-strike-grid col.msc-w-leg { width:18.333%; }
+.msl-strike-charts table.msl-strike-grid th,
+.msl-strike-charts table.msl-strike-grid td { padding:7px 10px;vertical-align:middle; }
+.msl-strike-charts table.msl-strike-grid th:first-child,
+.msl-strike-charts table.msl-strike-grid td.strike-cell { text-align:left; }
+.msl-strike-charts table.msl-strike-grid th:not(:first-child),
+.msl-strike-charts table.msl-strike-grid td:not(.strike-cell) { text-align:right; }
 
 /* Scenarios */
 .scenarios { display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:16px; }
@@ -17998,9 +18002,7 @@ async function runMsl(forceTicker, overrideExpiry) {
   );
 
     var mslChainsHtml = '';
-    var mslStrikeColsCall = '<colgroup><col class="msc-strike"><col class="msc-mid"><col class="msc-delta"><col class="msc-oi"><col class="msc-extra"><col class="msc-extra"><col class="msc-extra"></colgroup>';
-    var mslStrikeColsShort = '<colgroup><col class="msc-strike"><col class="msc-mid"><col class="msc-delta"><col class="msc-oi"><col class="msc-extra"></colgroup>';
-    var mslStrikeColsSpread = mslStrikeColsCall;
+    var mslStrikeCols7 = '<colgroup><col class="msc-w-strike"><col class="msc-w-mid"><col class="msc-w-delta"><col class="msc-w-oi"><col class="msc-w-leg"><col class="msc-w-leg"><col class="msc-w-leg"></colgroup>';
 
     // Chain table: show ITM calls with intrinsic/extrinsic ratio
     if (callChain && callChain.strike) {
@@ -18014,9 +18016,9 @@ async function runMsl(forceTicker, overrideExpiry) {
       var cEnd   = Math.min(itmCalls.length, recCallPos + 3);
 
       mslChainsHtml += '<div class="chain-section"><h3>Deep ITM Calls <span style="color:var(--text-muted);font-weight:400;font-size:11px">— targeting ~50/50 intrinsic/extrinsic, ★ = recommended</span></h3>' +
-        '<div class="msl-strike-table-wrap"><table class="msl-strike-chart-table">' + mslStrikeColsCall + '<thead><tr>' +
-        '<th class="strike-cell">Strike</th><th class="msc-num">Mid</th><th class="msc-num">Δ</th><th class="msc-num">OI</th>' +
-        '<th class="msc-num">Intrinsic</th><th class="msc-num">Extrinsic</th><th class="msc-num">I/E Ratio</th>' +
+        '<div class="leaps-table-wrap"><table class="msl-strike-grid">' + mslStrikeCols7 + '<thead><tr>' +
+        '<th>Strike</th><th>Mid</th><th>Δ</th><th>OI</th>' +
+        '<th>Intrinsic</th><th>Extrinsic</th><th>I/E Ratio</th>' +
         '</tr></thead><tbody>';
       for (var cx = cStart; cx < cEnd; cx++) {
         var cidx = itmCalls[cx];
@@ -18030,12 +18032,12 @@ async function runMsl(forceTicker, overrideExpiry) {
         var cRat  = (cMd !== null && cMd > 0) ? (cIntr / cMd * 100) : null;
         mslChainsHtml += '<tr' + (isRec ? ' class="recommended"' : '') + '>' +
           '<td class="strike-cell">' + (isRec ? '<span class="star">★</span>' : '') + fmtDollar(cStr) + '</td>' +
-          '<td class="msc-num"><strong>' + fmtDollar(cMd) + '</strong></td>' +
-          '<td class="msc-num">' + (cDlt !== null ? fmt(Math.abs(cDlt),2) : '—') + '</td>' +
-          '<td class="msc-num">' + oiSpan(cOi) + '</td>' +
-          '<td class="msc-num">' + fmtDollar(cIntr) + '</td>' +
-          '<td class="msc-num">' + (cExtr !== null ? fmtDollar(cExtr) : '—') + '</td>' +
-          '<td class="msc-num"' + (cRat !== null && cRat >= 40 && cRat <= 60 ? ' style="color:var(--green)"' : '') + '>' + (cRat !== null ? fmt(cRat,1) + '% / ' + fmt(100-cRat,1) + '%' : '—') + '</td></tr>';
+          '<td><strong>' + fmtDollar(cMd) + '</strong></td>' +
+          '<td>' + (cDlt !== null ? fmt(Math.abs(cDlt),2) : '—') + '</td>' +
+          '<td>' + oiSpan(cOi) + '</td>' +
+          '<td>' + fmtDollar(cIntr) + '</td>' +
+          '<td>' + (cExtr !== null ? fmtDollar(cExtr) : '—') + '</td>' +
+          '<td' + (cRat !== null && cRat >= 40 && cRat <= 60 ? ' style="color:var(--green)"' : '') + '>' + (cRat !== null ? fmt(cRat,1) + '% / ' + fmt(100-cRat,1) + '%' : '—') + '</td></tr>';
       }
       mslChainsHtml += '</tbody></table></div></div>';
     }
@@ -18045,8 +18047,9 @@ async function runMsl(forceTicker, overrideExpiry) {
       var spStart = Math.max(0, soldPutIdx - 2);
       var spEnd   = Math.min(putChain.strike.length, soldPutIdx + 3);
       mslChainsHtml += '<div class="chain-section"><h3>Short Put (ATM Anchor) <span style="color:var(--text-muted);font-weight:400;font-size:11px">— nearest to price (Course 301 sells the ATM put spread), ★ = recommended</span></h3>' +
-        '<div class="msl-strike-table-wrap"><table class="msl-strike-chart-table">' + mslStrikeColsShort + '<thead><tr>' +
-        '<th class="strike-cell">Strike</th><th class="msc-num">Mid</th><th class="msc-num">Δ</th><th class="msc-num">OI</th><th class="msc-num">Dist from Price</th>' +
+        '<div class="leaps-table-wrap"><table class="msl-strike-grid">' + mslStrikeCols7 + '<thead><tr>' +
+        '<th>Strike</th><th>Mid</th><th>Δ</th><th>OI</th>' +
+        '<th>Intrinsic</th><th>Extrinsic</th><th>Dist from Price</th>' +
         '</tr></thead><tbody>';
       for (var sx = spStart; sx < spEnd; sx++) {
         var spRec = sx === soldPutIdx;
@@ -18054,13 +18057,17 @@ async function runMsl(forceTicker, overrideExpiry) {
         var sMd   = putChain.mid ? putChain.mid[sx] : null;
         var sDlt  = putChain.delta ? putChain.delta[sx] : null;
         var sOi   = putChain.openInterest ? putChain.openInterest[sx] : null;
+        var sIntr = (pd.price != null) ? Math.max(0, sStr - pd.price) : null;
+        var sExtr = (sMd !== null && sIntr != null) ? sMd - sIntr : null;
         var sDist = pd.price ? ((sStr - pd.price) / pd.price * 100) : null;
         mslChainsHtml += '<tr' + (spRec ? ' class="recommended"' : '') + '>' +
           '<td class="strike-cell">' + (spRec ? '<span class="star">★</span>' : '') + fmtDollar(sStr) + '</td>' +
-          '<td class="msc-num"><strong>' + fmtDollar(sMd) + '</strong></td>' +
-          '<td class="msc-num">' + (sDlt !== null ? fmt(Math.abs(sDlt),2) : '—') + '</td>' +
-          '<td class="msc-num">' + oiSpan(sOi) + '</td>' +
-          '<td class="msc-num">' + (sDist !== null ? (sDist >= 0 ? '+' : '') + fmt(sDist,1) + '%' : '—') + '</td></tr>';
+          '<td><strong>' + fmtDollar(sMd) + '</strong></td>' +
+          '<td>' + (sDlt !== null ? fmt(Math.abs(sDlt),2) : '—') + '</td>' +
+          '<td>' + oiSpan(sOi) + '</td>' +
+          '<td>' + (sIntr != null ? fmtDollar(sIntr) : '—') + '</td>' +
+          '<td>' + (sExtr !== null ? fmtDollar(sExtr) : '—') + '</td>' +
+          '<td>' + (sDist !== null ? (sDist >= 0 ? '+' : '') + fmt(sDist,1) + '%' : '—') + '</td></tr>';
       }
       mslChainsHtml += '</tbody></table></div></div>';
     }
@@ -18077,9 +18084,9 @@ async function runMsl(forceTicker, overrideExpiry) {
       var pEnd   = Math.min(lowerPuts.length, recPutPos + 3);
 
       mslChainsHtml += '<div class="chain-section"><h3>Bull Put Spread Strikes <span style="color:var(--text-muted);font-weight:400;font-size:11px">— sold ' + fmtDollar(soldPutStrike) + (soldPutOtmPct != null ? ' (' + fmt(soldPutOtmPct,0) + '% vs price)' : '') + ', ★ = recommended lower</span></h3>' +
-        '<div class="msl-strike-table-wrap"><table class="msl-strike-chart-table">' + mslStrikeColsSpread + '<thead><tr>' +
-        '<th class="strike-cell">Strike</th><th class="msc-num">Mid</th><th class="msc-num">Δ</th><th class="msc-num">OI</th>' +
-        '<th class="msc-num">Width</th><th class="msc-num">Credit</th><th class="msc-num">Credit %</th>' +
+        '<div class="leaps-table-wrap"><table class="msl-strike-grid">' + mslStrikeCols7 + '<thead><tr>' +
+        '<th>Lower Strike</th><th>Mid</th><th>Δ</th><th>OI</th>' +
+        '<th>Width</th><th>Credit</th><th>Credit %</th>' +
         '</tr></thead><tbody>';
       for (var px = pStart; px < pEnd; px++) {
         var pidx = lowerPuts[px];
@@ -18093,12 +18100,12 @@ async function runMsl(forceTicker, overrideExpiry) {
         var rowCreditPct = (rowCredit !== null && rowWidth > 0) ? (rowCredit / rowWidth * 100) : null;
         mslChainsHtml += '<tr' + (isRec ? ' class="recommended"' : '') + '>' +
           '<td class="strike-cell">' + (isRec ? '<span class="star">★</span>' : '') + fmtDollar(pStr) + '</td>' +
-          '<td class="msc-num"><strong>' + fmtDollar(pMd) + '</strong></td>' +
-          '<td class="msc-num">' + (pDlt !== null ? fmt(Math.abs(pDlt),2) : '—') + '</td>' +
-          '<td class="msc-num">' + oiSpan(pOi) + '</td>' +
-          '<td class="msc-num">$' + fmt(rowWidth,0) + '</td>' +
-          '<td class="msc-num">' + (rowCredit !== null ? fmtDollar(rowCredit) : '—') + '</td>' +
-          '<td class="msc-num"' + (rowCreditPct !== null && rowCreditPct >= 50 ? ' style="color:var(--green);font-weight:600"' : (rowCreditPct !== null && rowCreditPct >= 42 ? ' style="color:var(--green)"' : '')) + '>' + (rowCreditPct !== null ? fmt(rowCreditPct,1) + '%' : '—') + '</td></tr>';
+          '<td><strong>' + fmtDollar(pMd) + '</strong></td>' +
+          '<td>' + (pDlt !== null ? fmt(Math.abs(pDlt),2) : '—') + '</td>' +
+          '<td>' + oiSpan(pOi) + '</td>' +
+          '<td>$' + fmt(rowWidth,0) + '</td>' +
+          '<td>' + (rowCredit !== null ? fmtDollar(rowCredit) : '—') + '</td>' +
+          '<td' + (rowCreditPct !== null && rowCreditPct >= 50 ? ' style="color:var(--green);font-weight:600"' : (rowCreditPct !== null && rowCreditPct >= 42 ? ' style="color:var(--green)"' : '')) + '>' + (rowCreditPct !== null ? fmt(rowCreditPct,1) + '%' : '—') + '</td></tr>';
       }
       mslChainsHtml += '</tbody></table></div></div>';
     }
