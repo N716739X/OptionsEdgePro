@@ -7685,7 +7685,7 @@ function strategyShortLabel(strategy) {
 function dashScoreNormErr(raw) {
   var s = String(raw || '').trim();
   if (!s) return 'No data';
-  if (/scoring timed out/i.test(s)) return 'Scoring timed out';
+  if (/scoring timed out|timed out for/i.test(s)) return 'Scoring timed out';
   if (/no option chain/i.test(s)) return 'No option chain data';
   if (/no leaps chain/i.test(s)) return 'No LEAPS chain data';
   if (/could not load option chains/i.test(s)) return 'No option chain data';
@@ -7698,7 +7698,7 @@ function dashScoreNormErr(raw) {
 function dashScoreNormLeapsErr(raw) {
   var s = String(raw || '').trim();
   if (!s) return 'No LEAPS chain data';
-  if (/scoring timed out/i.test(s)) return 'Scoring timed out';
+  if (/scoring timed out|timed out for/i.test(s)) return 'Scoring timed out';
   if (/no leaps ≥|furthest listed/i.test(s)) return s.length <= 36 ? s : s.slice(0, 36);
   if (/no leaps|pickleaps|no chain data/i.test(s)) return 'No LEAPS chain data';
   if (/no option chain|could not load option chains/i.test(s)) return 'No LEAPS chain data';
@@ -7781,6 +7781,7 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
   if (strategy === 'synth' && d.synthChainStale) badgeStale = true;
   if (strategy === 'msl' && d.mslChainStale) badgeStale = true;
   if (strategy === 'cc' && d.ccChainStale) badgeStale = true;
+  if (strategy === 'put' && d.putChainStale) badgeStale = true;
 
   // Price / change
   var priceDisp = d.price ? fmtDollar(d.price) : '—';
@@ -7938,6 +7939,9 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
   }
   if (d.phase >= 2 && strategy === 'cc' && snap.entryBlocked && !snap.mrStale && d.change != null && Number(d.change) <= 0) {
     compactNotes += '<span class="cc-note">Wait for an up day (price above prior close).</span>';
+  }
+  if (d.phase >= 2 && d.scoreWarning && !d.scoreError) {
+    compactNotes += '<span class="cc-note">Stale — live refresh failed: ' + String(d.scoreWarning).replace(/</g, '&lt;') + '</span>';
   }
   return '<div class="col-card col-card-compact' + cardGlowCls + '" id="colrow-' + ticker + '-' + strategy + '" onclick="navigateToAnalyzer(\'' + ticker + '\',\'' + strategy + '\')">' +
     '<div class="cc-row-head">' +
@@ -15140,10 +15144,13 @@ function applyServerScores(s) {
     msl_c1: s.msl ? s.msl.c1 : null, msl_c2: s.msl ? s.msl.c2 : null, msl_c3: s.msl ? s.msl.c3 : null,
     msl_c4: s.msl ? s.msl.c4 : null, msl_c5: s.msl ? s.msl.c5 : null, msl_c6: s.msl ? s.msl.c6 : null, msl_c7: s.msl ? s.msl.c7 : null, msl_c8: s.msl ? s.msl.c8 : null, msl_c9: s.msl ? s.msl.c9 : null,
     msl_c10: s.msl ? s.msl.c10 : null, msl_c11: s.msl ? s.msl.c11 : null,
-    ccChainStale: !!s.ccFromCache,
-    synthChainStale: !!s.synthFromCache,
-    mslChainStale: !!s.mslFromCache,
-    staleChains: !!s.staleChains,
+    ccChainStale: !!(s.ccFromCache || s.staleFromCache),
+    synthChainStale: !!(s.synthFromCache || s.staleFromCache),
+    mslChainStale: !!(s.mslFromCache || s.staleFromCache),
+    putChainStale: !!(s.putFromCache || s.staleFromCache),
+    staleFromCache: !!s.staleFromCache,
+    staleChains: !!(s.staleChains || s.staleFromCache),
+    scoreWarning: s.scoreWarning ? String(s.scoreWarning).slice(0, 120) : null,
     // Legacy fields for card rendering
     score: s.put.score,
     c1: s.put.c1, c2: s.put.c2, c3: s.put.c3, c4: s.put.c4, c5: s.put.c5, c6: s.put.c6, c7: s.put.c7
@@ -15253,7 +15260,23 @@ function refreshDashboard(forceRefresh) {
       try {
         if (s.error) {
           console.warn(s.ticker + ':', s.error);
-          cardData[s.ticker] = { ticker: s.ticker, loading: false, phase: 2, scoreError: String(s.error).substring(0, 80), phase3Failed: true };
+          if (s.price != null || s.staleFromCache || s.put) {
+            applyServerScores(s);
+            var ed = cardData[s.ticker];
+            if (ed) {
+              ed.scoreWarning = String(s.scoreFailureReason || s.error).slice(0, 120);
+              ed.staleFromCache = true;
+              ed.phase3Failed = true;
+            }
+          } else {
+            cardData[s.ticker] = {
+              ticker: s.ticker,
+              loading: false,
+              phase: 2,
+              scoreError: String(s.scoreFailureReason || s.error).substring(0, 80),
+              phase3Failed: true
+            };
+          }
           return;
         }
         applyServerScores(s);

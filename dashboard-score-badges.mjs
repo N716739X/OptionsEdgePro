@@ -6,7 +6,7 @@
 export function normalizeDashboardErrorLabel(raw) {
   const s = String(raw || '').trim();
   if (!s) return 'No data';
-  if (/scoring timed out/i.test(s)) return 'Scoring timed out';
+  if (/scoring timed out|timed out for/i.test(s)) return 'Scoring timed out';
   if (/no option chain/i.test(s)) return 'No option chain data';
   if (/no leaps chain/i.test(s)) return 'No LEAPS chain data';
   if (/could not load option chains/i.test(s)) return 'No option chain data';
@@ -19,7 +19,7 @@ export function normalizeDashboardErrorLabel(raw) {
 export function normalizeLeapsChainErrorLabel(raw) {
   const s = String(raw || '').trim();
   if (!s) return 'No LEAPS chain data';
-  if (/scoring timed out/i.test(s)) return 'Scoring timed out';
+  if (/scoring timed out|timed out for/i.test(s)) return 'Scoring timed out';
   if (/no leaps|pickleaps|no chain data/i.test(s)) return 'No LEAPS chain data';
   if (/no option chain|could not load option chains/i.test(s)) return 'No LEAPS chain data';
   return normalizeDashboardErrorLabel(s);
