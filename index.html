@@ -4319,6 +4319,82 @@ function renderGroupedSuggestions(suggWarn, suggGood) {
   out += '</div>';
   return out;
 }
+
+// MSL analyzer: collapsed headlines for need/watch; strengths + how it's built in one closed block.
+function _suggLeadIcon(s) {
+  var m = String(s || '').match(/^(⏳|❌|⚠️|⚠|💡|✅|ℹ️)/);
+  return m ? m[1] : '';
+}
+function _suggHeadlineText(s) {
+  var inner = String(s || '').replace(/^(⏳|❌|⚠️|⚠|💡|✅|ℹ️)\s*/, '');
+  var targetM = inner.match(/(?:~|at\s+)?\$[\d,]+\.?\d*/);
+  var moveM = inner.match(/\+[\d,]+\s*% from here/);
+  var moveP = moveM ? moveM[0].replace(/\s*from here/, '').trim() : (inner.match(/\+[\d,]+\s*%/) || [])[0];
+  if (/3×|3\\u00d7/i.test(inner) && targetM) {
+    return '3× target ' + targetM[0].replace(/^at\s+/, '') + (moveP ? ' (' + moveP + ')' : '');
+  }
+  var strong = inner.match(/<strong>([\s\S]*?)<\/strong>/);
+  var head = strong ? strong[1].replace(/<[^>]+>/g, '').trim() : inner.replace(/<[^>]+>/g, '').trim();
+  var colon = head.indexOf(':');
+  if (colon >= 0) head = head.slice(0, colon).trim();
+  if (head.length > 72) head = head.slice(0, 69) + '…';
+  return head || 'Details';
+}
+function _suggFoldRow(s, borderColor) {
+  var icon = _suggLeadIcon(s);
+  var head = _suggHeadlineText(s);
+  return '<details class="sugg-fold" style="margin:0">' +
+    '<summary style="cursor:pointer;list-style:none;display:flex;align-items:flex-start;gap:6px;font-size:12px;line-height:1.4;color:var(--text-primary)">' +
+      '<span style="flex-shrink:0">' + icon + '</span>' +
+      '<span style="flex:1">' + head + '</span>' +
+      '<span style="color:var(--text-muted);font-size:10px;flex-shrink:0">▸</span>' +
+    '</summary>' +
+    '<div class="suggestion-item" style="margin:6px 0 0 0;border-left:3px solid ' + borderColor + '">' + s + '</div>' +
+  '</details>';
+}
+function renderGroupedSuggestionsMsl(suggWarn, suggGood) {
+  var all = (suggWarn || []).concat(suggGood || []);
+  if (!all.length) return '';
+  var groups = { need: [], watch: [], str: [], info: [] };
+  all.forEach(function(s) {
+    var b = 'watch';
+    if (s.indexOf('⏳') === 0 || s.indexOf('❌') === 0) b = 'need';
+    else if (s.indexOf('✅') === 0) b = 'str';
+    else if (s.indexOf('ℹ️') === 0) b = 'info';
+    groups[b].push(s);
+  });
+  var out = '<div class="suggestions-box" style="display:flex;flex-direction:column;gap:14px">';
+  [['need', "What's needed", '#f5a623'], ['watch', 'Watch', '#f5a623']].forEach(function(sec) {
+    var key = sec[0], title = sec[1], color = sec[2];
+    var items = groups[key];
+    if (!items.length) return;
+    out += '<div style="display:flex;flex-direction:column;gap:7px">' +
+      '<div style="font-size:10px;letter-spacing:.15em;text-transform:uppercase;font-weight:700;color:' + color + ';display:flex;align-items:center;gap:7px">' +
+        '<span style="width:7px;height:7px;border-radius:50%;background:' + color + ';display:inline-block"></span>' + title + '</div>' +
+      items.map(function(s) { return _suggFoldRow(s, color); }).join('') +
+    '</div>';
+  });
+  var bundle = groups.str.concat(groups.info);
+  if (bundle.length) {
+    var nStr = groups.str.length;
+    var bundleLabel = nStr + (nStr === 1 ? ' strength' : ' strengths');
+    if (groups.info.length) bundleLabel += (nStr ? ' · ' : '') + groups.info.length + ' how it\u2019s built';
+    bundleLabel += ' ▸';
+    out += '<details class="sugg-fold" style="margin:0">' +
+      '<summary style="cursor:pointer;font-size:12px;color:var(--green);font-weight:600;padding:4px 0">' + bundleLabel + '</summary>' +
+      '<div style="display:flex;flex-direction:column;gap:7px;margin-top:8px">';
+    groups.str.forEach(function(s) {
+      out += '<div class="suggestion-item" style="margin:0;border-left:3px solid var(--green)">' + s + '</div>';
+    });
+    groups.info.forEach(function(s) {
+      out += '<div class="suggestion-item" style="margin:0;border-left:3px solid #8791a6;opacity:.82">' + s + '</div>';
+    });
+    out += '</div></details>';
+  }
+  out += '</div>';
+  return out;
+}
+
 // Real IA-Mean-Reversion reading for a ticker (TradingView webhook or manual entry).
 // NaN when unset — callers' !isNaN checks then leave MR criteria unset. Never a local RSI/EMA proxy.
 function realMeanRev(ticker) {
@@ -17919,20 +17995,19 @@ async function runMsl(forceTicker, overrideExpiry) {
         if (callChain.strike[ti] < pd.price) itmCalls.push(ti);
       }
       var recCallPos = itmCalls.indexOf(bestCallIdx);
-      var cStart = Math.max(0, recCallPos - 4);
-      var cEnd   = Math.min(itmCalls.length, recCallPos + 5);
+      if (recCallPos < 0) recCallPos = Math.max(0, Math.floor(itmCalls.length / 2));
+      var cStart = Math.max(0, recCallPos - 2);
+      var cEnd   = Math.min(itmCalls.length, recCallPos + 3);
 
       mslChainsHtml += '<div class="chain-section"><h3>Deep ITM Calls <span style="color:var(--text-muted);font-weight:400;font-size:11px">— targeting ~50/50 intrinsic/extrinsic, ★ = recommended</span></h3>' +
         '<div class="leaps-table-wrap"><table><thead><tr>' +
-        '<th>Strike</th><th>Bid</th><th>Ask</th><th>Mid</th><th>Δ</th><th>OI</th>' +
+        '<th>Strike</th><th>Mid</th><th>Δ</th><th>OI</th>' +
         '<th>Intrinsic</th><th>Extrinsic</th><th>I/E Ratio</th>' +
         '</tr></thead><tbody>';
       for (var cx = cStart; cx < cEnd; cx++) {
         var cidx = itmCalls[cx];
         var isRec = cidx === bestCallIdx;
         var cStr  = callChain.strike[cidx];
-        var cBid  = callChain.bid ? callChain.bid[cidx] : null;
-        var cAsk  = callChain.ask ? callChain.ask[cidx] : null;
         var cMd   = callChain.mid ? callChain.mid[cidx] : null;
         var cDlt  = callChain.delta ? callChain.delta[cidx] : null;
         var cOi   = callChain.openInterest ? callChain.openInterest[cidx] : null;
@@ -17941,7 +18016,6 @@ async function runMsl(forceTicker, overrideExpiry) {
         var cRat  = (cMd !== null && cMd > 0) ? (cIntr / cMd * 100) : null;
         mslChainsHtml += '<tr' + (isRec ? ' class="recommended"' : '') + '>' +
           '<td class="strike-cell">' + (isRec ? '<span class="star">★</span>' : '') + fmtDollar(cStr) + '</td>' +
-          '<td>' + fmtDollar(cBid) + '</td><td>' + fmtDollar(cAsk) + '</td>' +
           '<td><strong>' + fmtDollar(cMd) + '</strong></td>' +
           '<td>' + (cDlt !== null ? fmt(Math.abs(cDlt),2) : '—') + '</td>' +
           '<td>' + oiSpan(cOi) + '</td>' +
@@ -17954,24 +18028,21 @@ async function runMsl(forceTicker, overrideExpiry) {
 
     // Chain table: the SOLD ATM put (the anchor leg) — shown for parity with the other two legs
     if (putChain && putChain.strike) {
-      var spStart = Math.max(0, soldPutIdx - 4);
-      var spEnd   = Math.min(putChain.strike.length, soldPutIdx + 5);
+      var spStart = Math.max(0, soldPutIdx - 2);
+      var spEnd   = Math.min(putChain.strike.length, soldPutIdx + 3);
       mslChainsHtml += '<div class="chain-section"><h3>Short Put (ATM Anchor) <span style="color:var(--text-muted);font-weight:400;font-size:11px">— nearest to price (Course 301 sells the ATM put spread), ★ = recommended</span></h3>' +
         '<div class="leaps-table-wrap"><table><thead><tr>' +
-        '<th>Strike</th><th>Bid</th><th>Ask</th><th>Mid</th><th>Δ</th><th>OI</th><th>Dist from Price</th>' +
+        '<th>Strike</th><th>Mid</th><th>Δ</th><th>OI</th><th>Dist from Price</th>' +
         '</tr></thead><tbody>';
       for (var sx = spStart; sx < spEnd; sx++) {
         var spRec = sx === soldPutIdx;
         var sStr  = putChain.strike[sx];
-        var sBid  = putChain.bid ? putChain.bid[sx] : null;
-        var sAsk  = putChain.ask ? putChain.ask[sx] : null;
         var sMd   = putChain.mid ? putChain.mid[sx] : null;
         var sDlt  = putChain.delta ? putChain.delta[sx] : null;
         var sOi   = putChain.openInterest ? putChain.openInterest[sx] : null;
         var sDist = pd.price ? ((sStr - pd.price) / pd.price * 100) : null;
         mslChainsHtml += '<tr' + (spRec ? ' class="recommended"' : '') + '>' +
           '<td class="strike-cell">' + (spRec ? '<span class="star">★</span>' : '') + fmtDollar(sStr) + '</td>' +
-          '<td>' + fmtDollar(sBid) + '</td><td>' + fmtDollar(sAsk) + '</td>' +
           '<td><strong>' + fmtDollar(sMd) + '</strong></td>' +
           '<td>' + (sDlt !== null ? fmt(Math.abs(sDlt),2) : '—') + '</td>' +
           '<td>' + oiSpan(sOi) + '</td>' +
@@ -17987,20 +18058,19 @@ async function runMsl(forceTicker, overrideExpiry) {
         if (putChain.strike[pi] < soldPutStrike) lowerPuts.push(pi);
       }
       var recPutPos = lowerPuts.indexOf(boughtPutIdx);
-      var pStart = Math.max(0, recPutPos - 4);
-      var pEnd   = Math.min(lowerPuts.length, recPutPos + 5);
+      if (recPutPos < 0) recPutPos = Math.max(0, Math.floor(lowerPuts.length / 2));
+      var pStart = Math.max(0, recPutPos - 2);
+      var pEnd   = Math.min(lowerPuts.length, recPutPos + 3);
 
       mslChainsHtml += '<div class="chain-section"><h3>Bull Put Spread Strikes <span style="color:var(--text-muted);font-weight:400;font-size:11px">— sold ' + fmtDollar(soldPutStrike) + (soldPutOtmPct != null ? ' (' + fmt(soldPutOtmPct,0) + '% vs price)' : '') + ', ★ = recommended lower</span></h3>' +
         '<div class="leaps-table-wrap"><table><thead><tr>' +
-        '<th>Lower Strike</th><th>Bid</th><th>Ask</th><th>Mid</th><th>Δ</th><th>OI</th>' +
+        '<th>Lower Strike</th><th>Mid</th><th>Δ</th><th>OI</th>' +
         '<th>Width</th><th>Credit</th><th>Credit %</th>' +
         '</tr></thead><tbody>';
       for (var px = pStart; px < pEnd; px++) {
         var pidx = lowerPuts[px];
         var isRec = pidx === boughtPutIdx;
         var pStr  = putChain.strike[pidx];
-        var pBid  = putChain.bid ? putChain.bid[pidx] : null;
-        var pAsk  = putChain.ask ? putChain.ask[pidx] : null;
         var pMd   = putChain.mid ? putChain.mid[pidx] : null;
         var pDlt  = putChain.delta ? putChain.delta[pidx] : null;
         var pOi   = putChain.openInterest ? putChain.openInterest[pidx] : null;
@@ -18009,7 +18079,6 @@ async function runMsl(forceTicker, overrideExpiry) {
         var rowCreditPct = (rowCredit !== null && rowWidth > 0) ? (rowCredit / rowWidth * 100) : null;
         mslChainsHtml += '<tr' + (isRec ? ' class="recommended"' : '') + '>' +
           '<td class="strike-cell">' + (isRec ? '<span class="star">★</span>' : '') + fmtDollar(pStr) + '</td>' +
-          '<td>' + fmtDollar(pBid) + '</td><td>' + fmtDollar(pAsk) + '</td>' +
           '<td><strong>' + fmtDollar(pMd) + '</strong></td>' +
           '<td>' + (pDlt !== null ? fmt(Math.abs(pDlt),2) : '—') + '</td>' +
           '<td>' + oiSpan(pOi) + '</td>' +
@@ -18117,9 +18186,6 @@ async function runMsl(forceTicker, overrideExpiry) {
     // Contextual suggestions
     var suggWarn = [], suggGood = [];
     pushMrStaleAnalyzerNeed(suggWarn, mrCtxMsl, structStrongMsl);
-    if (!c1 && !mrCtxMsl.stale && !ethMrActive(ticker, 'bottom') && !isNaN(pd.meanRev) && pd.meanRev <= -1 && pd.meanRev > -2) {
-      suggWarn.push('💡 <strong>MR approaching:</strong> 4H Mean Reversion is ' + mrZone(pd.meanRev).label + ' — not yet at the −2 (Deeply Oversold) entry. Wait for a continued dip.');
-    }
     if (!c2 && putCreditPct !== null) {
       suggWarn.push('💡 <strong>Low put credit:</strong> ' + fmt(putCreditPct,1) + '% of spread width — below Laura’s 42% floor. She targets ~50%+ so the spread "pays for itself."');
     }
@@ -18175,28 +18241,27 @@ async function runMsl(forceTicker, overrideExpiry) {
     function mslLegGuard(name, strike, bid, ask, mid, oi) {
       var g = legLiquidity(bid, ask, mid, oi);
       if (g.wideSpread) suggWarn.push('⚠ <strong>Wide bid-ask:</strong> the ' + fmtDollar(strike) + ' ' + name + ' is ' + fmt(g.spreadPct, 0) + '% wide (bid ' + fmtDollar(bid) + ' / ask ' + fmtDollar(ask) + '). The mid likely won\'t fill — treat the prices above as optimistic and work a limit.');
-      if (g.thinOi) suggWarn.push('⚠ <strong>Thin open interest:</strong> only ' + oi + ' contracts at the ' + fmtDollar(strike) + ' ' + name + ' — may be hard to fill at a fair price.');
       return g;
     }
     var callLiq = mslLegGuard('call', callStrike, callBid, callAsk, callMid, callOI);
-    var soldLiq = mslLegGuard('short put', soldPutStrike, soldPutBid, soldPutAsk, soldPutMid, soldPutOI);
-    var boughtLiq = mslLegGuard('long put', boughtPutStrike, boughtPutBid, boughtPutAsk, boughtPutMid, boughtPutOI);
-    // Liquidity — HARD REJECT below floor (no real market), WARN below 500 (slippage risk).
-    // Skip the <500 note when the <100 thin-OI guard already fired for that leg.
+    mslLegGuard('short put', soldPutStrike, soldPutBid, soldPutAsk, soldPutMid, soldPutOI);
+    mslLegGuard('long put', boughtPutStrike, boughtPutBid, boughtPutAsk, boughtPutMid, boughtPutOI);
+    // Liquidity — HARD REJECT below floor (no real market); sub-500 OI merged into one Watch line.
     if (callOI !== null && callOI < MSL_OI_FLOOR_CALL) {
       suggWarn.push('❌ <strong>Untradeable ITM call:</strong> Selected $' + fmt(callStrike,2) + ' call has OI of only ' + oiSpan(callOI) + ' — below the ' + MSL_OI_FLOOR_CALL + '-contract floor. No real market exists; mid-quote is stale. Pick a different ITM strike.');
-    } else if (callOI !== null && callOI < 500 && !callLiq.thinOi) {
-      suggWarn.push('⚠️ <strong>Low call liquidity:</strong> Selected $' + fmt(callStrike,2) + ' deep ITM call has OI of ' + oiSpan(callOI) + ' — below the 500 threshold. Wider bid/ask and slippage are likely. Use a limit order at the mid, and consider checking the next nearest 50/50 strike if fills are poor.');
     }
     if (soldPutOI !== null && soldPutOI < MSL_OI_FLOOR_PUT) {
       suggWarn.push('❌ <strong>Untradeable sold put:</strong> Selected $' + fmt(soldPutStrike,2) + ' sold put has OI of only ' + oiSpan(soldPutOI) + ' — below the ' + MSL_OI_FLOOR_PUT + '-contract floor. Spread leg has no real market; entry and exit will both slip badly.');
-    } else if (soldPutOI !== null && soldPutOI < 500 && !soldLiq.thinOi) {
-      suggWarn.push('⚠️ <strong>Low sold-put liquidity:</strong> Selected $' + fmt(soldPutStrike,2) + ' sold put has OI of ' + oiSpan(soldPutOI) + ' — below the 500 threshold. Wider bid/ask and slippage are likely on the spread leg. Use a limit order at the mid.');
     }
     if (boughtPutOI !== null && boughtPutOI < MSL_OI_FLOOR_PUT) {
       suggWarn.push('❌ <strong>Untradeable bought put:</strong> Selected $' + fmt(boughtPutStrike,2) + ' bought put has OI of only ' + oiSpan(boughtPutOI) + ' — below the ' + MSL_OI_FLOOR_PUT + '-contract floor. Long leg of the spread has no real market; the protective wing is unreliable.');
-    } else if (boughtPutOI !== null && boughtPutOI < 500 && !boughtLiq.thinOi) {
-      suggWarn.push('⚠️ <strong>Low bought-put liquidity:</strong> Selected $' + fmt(boughtPutStrike,2) + ' bought put has OI of ' + oiSpan(boughtPutOI) + ' — below the 500 threshold. Use a limit order at the mid for the bull put spread.');
+    }
+    var thinOiLegs = [];
+    if (callOI !== null && callOI >= MSL_OI_FLOOR_CALL && callOI < 500 && !callLiq.thinOi) thinOiLegs.push('call ' + callOI);
+    if (soldPutOI !== null && soldPutOI >= MSL_OI_FLOOR_PUT && soldPutOI < 500) thinOiLegs.push('sold put ' + soldPutOI);
+    if (boughtPutOI !== null && boughtPutOI >= MSL_OI_FLOOR_PUT && boughtPutOI < 500) thinOiLegs.push('bought put ' + boughtPutOI);
+    if (thinOiLegs.length) {
+      suggWarn.push('⚠️ <strong>Thin OI:</strong> ' + thinOiLegs.join(' · ') + ' — use limit orders at the mid.');
     }
     if ((callOI !== null && callOI > 0) || (soldPutOI !== null && soldPutOI > 0) || (boughtPutOI !== null && boughtPutOI > 0)) {
       suggGood.push('ℹ️ <strong>Strikes chosen for open interest:</strong> Among the strikes that pass the rules, the analyzer picks the one with the higher open interest (usually the round/even strike) — Laura\'s roll-ability rule, so future rolls & adjustments fill cleanly.');
@@ -18228,7 +18293,7 @@ async function runMsl(forceTicker, overrideExpiry) {
         suggWarn.push('⚠️ ' + beMsg + ', OUTSIDE Laura\'s "within 10% of the SL" guideline. The MSL breakeven is drifting too far above the same-strike ATM synthetic — the risk reduction may not be worth the upside you give up. Consider a tighter put spread or a deeper-ITM call.');
       }
     }
-    html += renderGroupedSuggestions(suggWarn, suggGood);
+    html += renderGroupedSuggestionsMsl(suggWarn, suggGood);
 
     // P&L scenarios at expiry
     var scenarioPcts = [-30, -20, -10, 0, 10, 20, 50, 100];

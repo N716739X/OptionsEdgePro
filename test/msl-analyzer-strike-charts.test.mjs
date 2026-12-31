@@ -28,14 +28,31 @@ test('MSL analyzer puts strike charts open under score box before suggestions', 
   assert.match(msl, /mslChainsHtml, true\)/);
 });
 
-test('MSL leg chain tables include OI column headers', () => {
+test('MSL leg chain tables show Mid/Δ/OI without Bid/Ask and ~5 rows around pick', () => {
   const msl = runMslHtmlSlice();
-  assert.match(msl, /Deep ITM Calls[\s\S]*?<th>OI<\/th>/);
-  assert.match(msl, /Short Put \(ATM Anchor\)[\s\S]*?<th>OI<\/th>/);
-  assert.match(msl, /Bull Put Spread Strikes[\s\S]*?<th>OI<\/th>/);
+  assert.match(msl, /Deep ITM Calls[\s\S]*?<th>Strike<\/th><th>Mid<\/th><th>Δ<\/th><th>OI<\/th>/);
+  assert.match(msl, /Short Put \(ATM Anchor\)[\s\S]*?<th>Strike<\/th><th>Mid<\/th><th>Δ<\/th><th>OI<\/th>/);
+  assert.match(msl, /Bull Put Spread Strikes[\s\S]*?<th>Lower Strike<\/th><th>Mid<\/th><th>Δ<\/th><th>OI<\/th>/);
+  assert.doesNotMatch(msl, /mslChainsHtml[\s\S]*?<th>Bid<\/th><th>Ask<\/th>/);
+  assert.match(msl, /recCallPos - 2[\s\S]*recCallPos \+ 3/);
+  assert.match(msl, /soldPutIdx - 2[\s\S]*soldPutIdx \+ 3/);
+  assert.match(msl, /recPutPos - 2[\s\S]*recPutPos \+ 3/);
   assert.match(msl, /oiSpan\(cOi\)/);
   assert.match(msl, /oiSpan\(sOi\)/);
   assert.match(msl, /oiSpan\(pOi\)/);
+});
+
+test('MSL suggestions condense: folded UI, merged thin OI, no MR approaching', () => {
+  const msl = runMslHtmlSlice();
+  assert.match(msl, /renderGroupedSuggestionsMsl\(suggWarn, suggGood\)/);
+  assert.match(dev, /function renderGroupedSuggestionsMsl\(/);
+  assert.match(msl, /<strong>Thin OI:<\/strong>.*use limit orders at the mid/);
+  assert.doesNotMatch(msl, /MR approaching/);
+  assert.doesNotMatch(msl, /Low call liquidity/);
+  assert.doesNotMatch(msl, /Low sold-put liquidity/);
+  assert.doesNotMatch(msl, /Low bought-put liquidity/);
+  assert.match(msl, /Untradeable ITM call/);
+  assert.match(dev, /class="sugg-fold"/);
 });
 
 test('index.html stays byte-identical to marketwatch-dev.html', () => {
