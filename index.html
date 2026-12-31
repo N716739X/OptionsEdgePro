@@ -5373,14 +5373,38 @@ var MSL_LEAPS_MIN_DTE = 730;
 var SYNTH_LEAPS_MIN_DTE = 366;
 var LEAPS_SCORE_TIE_POINTS = 1;
 var LEAPS_OI_CLEAR_RATIO = 1.5;
-function pickLeapsByGradeCompare(candidates) {
-  var cs = (candidates || []).filter(function(c) {
-    return c && c.expiry != null && isFinite(Number(c.score));
-  }).sort(function(a, b) { return (Number(b.dte) || 0) - (Number(a.dte) || 0); });
-  if (!cs.length) return { pick: null, compare: null };
-  if (cs.length === 1) return { pick: cs[0], compare: { candidates: cs, reason: 'only_leap', pick: cs[0] } };
-  var longer = cs[0], shorter = cs[1];
-  if (!shorter) return { pick: longer, compare: { candidates: [longer], reason: 'only_leap', pick: longer } };
+var MSL_OI_FLOOR_CALL_COMPARE = 10;
+var MSL_OI_FLOOR_PUT_COMPARE = 25;
+var SYNTH_OI_FLOOR_COMPARE = 100;
+var LEAPS_CALL_OI_FLOOR_COMPARE = 100;
+function expiryOiRuleOutReasonFront(strategy, tradeLegOi) {
+  if (!tradeLegOi) return null;
+  var strat = String(strategy || 'msl');
+  if (strat === 'msl') {
+    if (tradeLegOi.call != null && Number(tradeLegOi.call) < MSL_OI_FLOOR_CALL_COMPARE) {
+      return 'ITM call OI ' + Math.round(Number(tradeLegOi.call));
+    }
+    if (tradeLegOi.soldPut != null && Number(tradeLegOi.soldPut) < MSL_OI_FLOOR_PUT_COMPARE) {
+      return 'sold put OI ' + Math.round(Number(tradeLegOi.soldPut));
+    }
+    if (tradeLegOi.boughtPut != null && Number(tradeLegOi.boughtPut) < MSL_OI_FLOOR_PUT_COMPARE) {
+      return 'bought put OI ' + Math.round(Number(tradeLegOi.boughtPut));
+    }
+  } else if (strat === 'synth') {
+    if (tradeLegOi.call != null && Number(tradeLegOi.call) < SYNTH_OI_FLOOR_COMPARE) {
+      return 'ATM call OI ' + Math.round(Number(tradeLegOi.call));
+    }
+    if (tradeLegOi.put != null && Number(tradeLegOi.put) < SYNTH_OI_FLOOR_COMPARE) {
+      return 'short put OI ' + Math.round(Number(tradeLegOi.put));
+    }
+  } else if (strat === 'leaps') {
+    if (tradeLegOi.call != null && Number(tradeLegOi.call) < LEAPS_CALL_OI_FLOOR_COMPARE) {
+      return 'call OI ' + Math.round(Number(tradeLegOi.call));
+    }
+  }
+  return null;
+}
+function gradeComparePairFront(longer, shorter) {
   var scoreLong = Number(longer.score), scoreShort = Number(shorter.score);
   var tie = Math.abs(scoreLong - scoreShort) <= LEAPS_SCORE_TIE_POINTS
     || (longer.grade && shorter.grade && longer.grade === shorter.grade);
@@ -5396,6 +5420,36 @@ function pickLeapsByGradeCompare(candidates) {
   }
   return { pick: pick, compare: { candidates: [longer, shorter], pick: pick, reason: reason, longer: longer, shorter: shorter } };
 }
+function pickLeapsByGradeCompare(candidates, options) {
+  options = options || {};
+  var strategy = options.strategy || 'msl';
+  var cs = (candidates || []).filter(function(c) {
+    return c && c.expiry != null && isFinite(Number(c.score));
+  }).sort(function(a, b) { return (Number(b.dte) || 0) - (Number(a.dte) || 0); });
+  if (!cs.length) return { pick: null, compare: null };
+  var ruledOut = [];
+  cs.forEach(function(c) {
+    var ro = expiryOiRuleOutReasonFront(strategy, c.tradeLegOi);
+    if (ro) ruledOut.push({ expiry: c.expiry, reason: ro });
+  });
+  var viable = cs.filter(function(c) { return !expiryOiRuleOutReasonFront(strategy, c.tradeLegOi); });
+  if (cs.length === 1) return { pick: cs[0], compare: { candidates: cs, reason: 'only_leap', pick: cs[0], ruledOut: ruledOut } };
+  var longer = cs[0], shorter = cs[1];
+  if (!shorter) return { pick: longer, compare: { candidates: [longer], reason: 'only_leap', pick: longer, ruledOut: ruledOut } };
+  if (viable.length === 1) {
+    return { pick: viable[0], compare: { candidates: [longer, shorter], pick: viable[0], reason: 'ruled_out_thin_oi', ruledOut: ruledOut, longer: longer, shorter: shorter } };
+  }
+  var graded = gradeComparePairFront(longer, shorter);
+  if (ruledOut.length) graded.compare.ruledOut = ruledOut;
+  return graded;
+}
+function ruledOutCompareSuffixFront(compare) {
+  if (!compare || !compare.ruledOut || !compare.ruledOut.length) return '';
+  var parts = compare.ruledOut.map(function(ro) {
+    return leapsMonthYearLabel(ro.expiry) + ' ruled out: ' + ro.reason;
+  });
+  return parts.length ? ' (' + parts.join('; ') + ')' : '';
+}
 function leapsMonthYearLabel(expiry) {
   if (!expiry) return '—';
   var disp = expiryDisplay(expiry);
@@ -5410,25 +5464,31 @@ function formatLeapsCompareSummary(compare) {
   var a = leapsMonthYearLabel(longer.expiry), b = leapsMonthYearLabel(shorter.expiry);
   var pickLbl = leapsMonthYearLabel(compare.pick.expiry);
   var base = 'Compared ' + a + ' vs ' + b + ': picked ' + pickLbl;
-  if (compare.reason === 'higher_grade') return base + ' (higher grade)';
+  var ruledSuffix = ruledOutCompareSuffixFront(compare);
+  if (compare.reason === 'ruled_out_thin_oi') return base + ruledSuffix;
+  if (compare.reason === 'higher_grade') return base + ' (higher grade)' + ruledSuffix;
   if (compare.reason === 'similar_grade_more_oi') {
     var win = compare.pick === longer ? longer : shorter;
     var lose = compare.pick === longer ? shorter : longer;
     var wOi = Math.round(Number(win.legOiSum) || 0);
     var lOi = Math.round(Number(lose.legOiSum) || 0);
-    return base + ' (similar grade, more open interest: ' + wOi.toLocaleString('en-US') + ' vs ' + lOi.toLocaleString('en-US') + ')';
+    return base + ' (similar grade, more open interest: ' + wOi.toLocaleString('en-US') + ' vs ' + lOi.toLocaleString('en-US') + ')' + ruledSuffix;
   }
-  if (compare.reason === 'similar_grade_longer') return base + ' (similar grade, longer expiry)';
-  return base;
+  if (compare.reason === 'similar_grade_longer') return base + ' (similar grade, longer expiry)' + ruledSuffix;
+  return base + ruledSuffix;
 }
 function formatLeapsCompareWhyLines(compare) {
   if (!compare || !compare.candidates || !compare.candidates.length) return [];
+  var ruled = {};
+  (compare.ruledOut || []).forEach(function(r) { ruled[r.expiry] = r.reason; });
   return compare.candidates.map(function(c) {
     var lbl = leapsMonthYearLabel(c.expiry);
     var grade = c.grade != null ? String(c.grade) : '—';
     var score = c.score != null ? String(c.score) : '—';
     var oi = Math.round(Number(c.legOiSum) || 0).toLocaleString('en-US');
-    return { label: lbl, text: 'Grade ' + grade + ' (' + score + ' pts) · leg OI ' + oi };
+    var text = 'Grade ' + grade + ' (' + score + ' pts) · leg OI ' + oi;
+    if (ruled[c.expiry]) text += ' · ruled out: ' + ruled[c.expiry];
+    return { label: lbl, text: text };
   });
 }
 function synthLeapsGradeMetrics(price, meanRev, callChain, putChain, dte) {
@@ -5454,7 +5514,11 @@ function synthLeapsGradeMetrics(price, meanRev, callChain, putChain, dte) {
   var fold = letterFromParts([
     flagPoint(c1, OG, true), flagPoint(c3, OG), flagPoint(cSame, OG), flagPoint(cLiq, OG)
   ], c1, []);
-  return { score: fold.score, grade: fold.grade, legOiSum: (Number(slCall.oi) || 0) + (Number(slPut.oi) || 0) };
+  return {
+    score: fold.score, grade: fold.grade,
+    legOiSum: (Number(slCall.oi) || 0) + (Number(slPut.oi) || 0),
+    tradeLegOi: { call: slCall.oi, put: slPut.oi }
+  };
 }
 function mslLeapsGradeMetrics(price, meanRev, callChain, putChain, week52H, dte) {
   if (!(dte > 365) || !callChain || !putChain) return null;
@@ -5498,7 +5562,11 @@ function mslLeapsGradeMetrics(price, meanRev, callChain, putChain, week52H, dte)
   var fold = letterFromParts([
     flagPoint(c1, OG, true), flagPoint(c2, OG), flagPoint(c3, OG), flagPoint(c8, OG), flagPoint(threeXPass, OG)
   ], c1, mslGradeCaps);
-  return { score: fold.score, grade: fold.grade, legOiSum: (Number(callOI) || 0) + (Number(soldPutOI) || 0) + (Number(boughtPutOI) || 0) };
+  return {
+    score: fold.score, grade: fold.grade,
+    legOiSum: (Number(callOI) || 0) + (Number(soldPutOI) || 0) + (Number(boughtPutOI) || 0),
+    tradeLegOi: { call: callOI, soldPut: soldPutOI, boughtPut: boughtPutOI }
+  };
 }
 function maxListedDteFront(expirations) {
   var max = null;
@@ -5546,7 +5614,8 @@ async function pickLeapsExpiryChains(ticker, price, expirations, options) {
     if (!metrics || metrics.score == null) continue;
     candidates.push({
       expiry: exp, dte: dte, callChain: callChain, putChain: putChain,
-      score: metrics.score, grade: metrics.grade, legOiSum: metrics.legOiSum
+      score: metrics.score, grade: metrics.grade, legOiSum: metrics.legOiSum,
+      tradeLegOi: metrics.tradeLegOi || null
     });
   }
   if (!candidates.length) {
@@ -5580,7 +5649,7 @@ async function pickLeapsExpiryChains(ticker, price, expirations, options) {
       fallback: true
     };
   }
-  var cmp = pickLeapsByGradeCompare(candidates);
+  var cmp = pickLeapsByGradeCompare(candidates, { strategy: strategy });
   var pick = cmp.pick || candidates[0];
   if (!pick) return { error: 'Could not pick a LEAPS expiry — try choosing one manually.' };
   var chosen = candidates.find(function(c) { return c.expiry === pick.expiry; }) || candidates[0];

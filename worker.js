@@ -2697,6 +2697,7 @@ function scoreMslChains(price, mr, expiry, dte, callChain, putChain, week52H, le
   out.t1Pass = (out.c2 === true && out.c8 === true && !oiHardReject);
   out.chainScored = true;
   out.legOiSum = (Number(callOI) || 0) + (Number(soldPutOI) || 0) + (Number(boughtPutOI) || 0);
+  out.tradeLegOi = { call: callOI, soldPut: soldPutOI, boughtPut: boughtPutOI };
   return out;
 }
 export { scoreMslChains };
@@ -3397,6 +3398,7 @@ function scoreSynthChains(price, mr, expiry, dte, callChain, putChain, levelCtx)
   out.grade = graded.grade;
   out.chainScored = true;
   out.legOiSum = (Number(slCall.oi) || 0) + (Number(slPut.oi) || 0);
+  out.tradeLegOi = { call: slCall.oi, put: slPut.oi };
   return out;
 }
 
@@ -3434,12 +3436,14 @@ export {
 async function pickComparedLeapsExpiry({
   rawExpirations,
   minDte,
+  leapsStrategy,
   scoreFn,
   scorePrefixArgs,
   loadLeapsChain,
   chainCache,
   now,
 }) {
+  const strategy = leapsStrategy || (minDte >= MSL_LEAPS_MIN_DTE ? 'msl' : 'synth');
   const exps = topTwoExpiries(rawExpirations, minDte, dteFromStr, now);
   if (!exps.length) {
     const maxDte = maxListedDte(rawExpirations, dteFromStr, now);
@@ -3466,6 +3470,7 @@ async function pickComparedLeapsExpiry({
       score: scored.score,
       grade: scored.grade,
       legOiSum: scored.legOiSum != null ? scored.legOiSum : 0,
+      tradeLegOi: scored.tradeLegOi || null,
       call,
       put,
       probe: scored,
@@ -3484,7 +3489,7 @@ async function pickComparedLeapsExpiry({
       whyLines: [],
     };
   }
-  const { pick, compare } = pickLeapsByGradeCompare(candidates);
+  const { pick, compare } = pickLeapsByGradeCompare(candidates, { strategy });
   if (!pick) {
     const exp = exps[0];
     if (exp) {
@@ -4227,6 +4232,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
     pickComparedLeapsExpiry({
       rawExpirations: expirations,
       minDte: SYNTH_LEAPS_MIN_DTE,
+      leapsStrategy: 'synth',
       scoreFn: (p, mrArg, exp, dte, call, put) => scoreSynthChains(p, mrArg, exp, dte, call, put, mrLevel),
       scorePrefixArgs: [price, weeklyMeanRev],
       loadLeapsChain,
@@ -4236,6 +4242,7 @@ export async function scoreTicker(ticker, env, mrRecord) {
     pickComparedLeapsExpiry({
       rawExpirations: expirations,
       minDte: MSL_LEAPS_MIN_DTE,
+      leapsStrategy: 'msl',
       scoreFn: (p, mrArg, exp, dte, call, put) => scoreMslChains(p, mrArg, exp, dte, call, put, week52H, mrLevel),
       scorePrefixArgs: [price, meanRev],
       loadLeapsChain,

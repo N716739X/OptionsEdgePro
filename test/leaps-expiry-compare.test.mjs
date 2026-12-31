@@ -7,6 +7,7 @@ import {
   LEAPS_OI_CLEAR_RATIO,
   noLeapsAvailabilityMessage,
   SYNTH_LEAPS_MIN_DTE,
+  expiryOiRuleOutReason,
 } from '../leaps-expiry-compare.mjs';
 
 test('noLeapsAvailabilityMessage when furthest listed is below min DTE', () => {
@@ -61,6 +62,59 @@ test('pickLeapsFallbackExpiry uses first loaded expiry when compare had no score
   assert.ok(fb);
   assert.equal(fb.expiry, '2028-12-15');
   assert.equal(fb.fallback, true);
+});
+
+test('MSL compare: longer expiry thin OI on sold put loses to shorter', () => {
+  const { pick, compare } = pickLeapsByGradeCompare([
+    {
+      expiry: '2029-06-15', dte: 897, score: 9, grade: 'B',
+      legOiSum: 40,
+      tradeLegOi: { call: 20, soldPut: 11, boughtPut: 9 },
+    },
+    {
+      expiry: '2029-01-19', dte: 760, score: 7, grade: 'C',
+      legOiSum: 800,
+      tradeLegOi: { call: 400, soldPut: 200, boughtPut: 200 },
+    },
+  ], { strategy: 'msl' });
+  assert.equal(pick.expiry, '2029-01-19');
+  assert.equal(compare.reason, 'ruled_out_thin_oi');
+  assert.equal(expiryOiRuleOutReason('msl', { call: 20, soldPut: 11, boughtPut: 9 }), 'sold put OI 11');
+  const line = formatLeapsCompareSummary(compare, (e) => e);
+  assert.match(line, /Jun 2029 ruled out: sold put OI 11/i);
+  assert.match(line, /picked Jan 2029/i);
+});
+
+test('MSL compare: both tradeable uses higher grade (existing rule)', () => {
+  const { pick, compare } = pickLeapsByGradeCompare([
+    {
+      expiry: '2029-01-19', dte: 1100, score: 6, grade: 'C', legOiSum: 5000,
+      tradeLegOi: { call: 2000, soldPut: 2000, boughtPut: 1000 },
+    },
+    {
+      expiry: '2028-12-15', dte: 1050, score: 8, grade: 'B', legOiSum: 400,
+      tradeLegOi: { call: 200, soldPut: 100, boughtPut: 100 },
+    },
+  ], { strategy: 'msl' });
+  assert.equal(pick.expiry, '2028-12-15');
+  assert.equal(compare.reason, 'higher_grade');
+  assert.equal(compare.ruledOut?.length || 0, 0);
+});
+
+test('MSL compare: both below OI floor keeps grade pick and records ruled-out legs', () => {
+  const { pick, compare } = pickLeapsByGradeCompare([
+    {
+      expiry: '2029-06-15', dte: 897, score: 9, grade: 'B', legOiSum: 30,
+      tradeLegOi: { call: 5, soldPut: 11, boughtPut: 14 },
+    },
+    {
+      expiry: '2029-01-19', dte: 760, score: 7, grade: 'C', legOiSum: 50,
+      tradeLegOi: { call: 8, soldPut: 20, boughtPut: 22 },
+    },
+  ], { strategy: 'msl' });
+  assert.equal(pick.expiry, '2029-06-15');
+  assert.equal(compare.reason, 'higher_grade');
+  assert.equal(compare.ruledOut.length, 2);
 });
 
 test('formatLeapsCompareSummary mentions reason', () => {
