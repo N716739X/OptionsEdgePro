@@ -28,11 +28,20 @@ test('MSL analyzer puts strike charts open under score box before suggestions', 
   assert.match(msl, /mslChainsHtml, true\)/);
 });
 
+test('MSL strike chart tables use fixed layout and aligned Strike/Mid/Δ/OI columns', () => {
+  const msl = runMslHtmlSlice();
+  assert.match(dev, /\.msl-strike-chart-table/);
+  assert.match(msl, /msl-strike-charts/);
+  assert.match(msl, /mslStrikeColsCall/);
+  assert.match(msl, /table class="msl-strike-chart-table"/);
+  assert.match(msl, /th class="msc-num">Mid<\/th><th class="msc-num">Δ<\/th><th class="msc-num">OI<\/th>/);
+});
+
 test('MSL leg chain tables show Mid/Δ/OI without Bid/Ask and ~5 rows around pick', () => {
   const msl = runMslHtmlSlice();
-  assert.match(msl, /Deep ITM Calls[\s\S]*?<th>Strike<\/th><th>Mid<\/th><th>Δ<\/th><th>OI<\/th>/);
-  assert.match(msl, /Short Put \(ATM Anchor\)[\s\S]*?<th>Strike<\/th><th>Mid<\/th><th>Δ<\/th><th>OI<\/th>/);
-  assert.match(msl, /Bull Put Spread Strikes[\s\S]*?<th>Lower Strike<\/th><th>Mid<\/th><th>Δ<\/th><th>OI<\/th>/);
+  assert.match(msl, /Deep ITM Calls[\s\S]*?<th class="msc-num">Mid<\/th><th class="msc-num">Δ<\/th><th class="msc-num">OI<\/th>/);
+  assert.match(msl, /Short Put \(ATM Anchor\)[\s\S]*?<th class="strike-cell">Strike<\/th><th class="msc-num">Mid<\/th><th class="msc-num">Δ<\/th><th class="msc-num">OI<\/th>/);
+  assert.match(msl, /Bull Put Spread Strikes[\s\S]*?<th class="strike-cell">Strike<\/th><th class="msc-num">Mid<\/th><th class="msc-num">Δ<\/th><th class="msc-num">OI<\/th>/);
   assert.doesNotMatch(msl, /mslChainsHtml[\s\S]*?<th>Bid<\/th><th>Ask<\/th>/);
   assert.match(msl, /recCallPos - 2[\s\S]*recCallPos \+ 3/);
   assert.match(msl, /soldPutIdx - 2[\s\S]*soldPutIdx \+ 3/);
