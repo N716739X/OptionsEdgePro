@@ -1,0 +1,5 @@
+{
+  "note": "Optional live snapshot: replace rows with production admin /api/admin/mr-ia-calibrate output + embedded fourHour candles. Unit test skips when this file only has the note.",
+  "maxAllowed": 0.15,
+  "rows": []
+}

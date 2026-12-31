@@ -1063,6 +1063,8 @@ tr.hh-flash-highlight { box-shadow: 0 0 0 2px var(--accent); transition: box-sha
 .mini-mr-ideal .mini-val { color: #00ff88; }
 .mr-at-support { display: block; font-size: 8px; font-weight: 700; color: var(--text-muted); line-height: 1.15; margin-top: 2px; letter-spacing: 0.02em; }
 .stat-value .mr-at-support { display: inline; font-size: 9px; margin-left: 6px; margin-top: 0; }
+.mr-open-prov { display: block; font-size: 10px; font-weight: 600; color: var(--text-muted); line-height: 1.25; margin-top: 3px; letter-spacing: 0.01em; }
+.mini-box .mr-open-prov { font-size: 8px; margin-top: 2px; font-weight: 700; }
 
 /* Score footer */
 .card-footer {
@@ -4350,13 +4352,21 @@ function mrParts(ticker, value, ctx) {
     tileBand: depth.band, atSupport: atSupport,
   };
 }
+var OPEN_MR_DISPLAY_ENABLED = false;
+function mrOpenProvHtml(ethMr) {
+  if (!OPEN_MR_DISPLAY_ENABLED) return '';
+  if (!ethMr || !ethMr.openMr || !ethMr.openMr.label) return '';
+  return '<span class="mr-open-prov">' + String(ethMr.openMr.label).replace(/</g, '&lt;') + '</span>';
+}
 function mrFooterHtml(ticker, value, ctx) {
   var p = mrParts(ticker, value, ctx);
   if (p.unset) {
     return '<span class="mr-pill mr-unset" title="No IA-Mean-Reversion reading yet. Connect TradingView or enter it manually." onclick="event.stopPropagation(); openMrModal(\'' + p.ticker + '\')">MR Unset</span>';
   }
   var sup = p.atSupport ? '<span class="mr-at-support">+ at support</span>' : '';
-  return '<span class="mr-pill" style="color:' + p.color + '" title="' + p.tip.replace(/"/g, '&quot;') + '">MR ' + p.shown + sup + '</span>';
+  var em = (cardData[p.ticker] || {}).ethMr;
+  var openLine = mrOpenProvHtml(em);
+  return '<span class="mr-pill" style="color:' + p.color + '" title="' + p.tip.replace(/"/g, '&quot;') + '">MR ' + p.shown + sup + '</span>' + openLine;
 }
 function mrStatHtml(ticker, value, ctx) {
   var p = mrParts(ticker, value, ctx);
@@ -4365,7 +4375,9 @@ function mrStatHtml(ticker, value, ctx) {
   }
   var sup = p.atSupport ? '<span class="mr-at-support">+ at support</span>' : '';
   var tipEsc = p.tip.replace(/"/g, '&quot;');
-  return '<div class="stat-group" title="' + tipEsc + '"><span class="stat-label">MR</span><span class="stat-value" style="color:' + p.color + '">MR ' + p.shown + sup + '</span></div>';
+  var em = (cardData[p.ticker] || {}).ethMr;
+  var openLine = mrOpenProvHtml(em);
+  return '<div class="stat-group" title="' + tipEsc + '"><span class="stat-label">MR</span><span class="stat-value" style="color:' + p.color + '">MR ' + p.shown + sup + openLine + '</span></div>';
 }
 
 function dteFromStr(dateStr) {
@@ -7281,6 +7293,13 @@ function analyzerMrCtx(ticker, pd, strategy, opts) {
     valStr += ' · from prior session';
     if (candle) valStr += ' (' + candle + ')';
     valStr += ' — ' + pendingNote.replace(/^MR pending — /, '');
+    var om = mrRec && mrRec.openMr && mrRec.openMr.label;
+    if (!om && pd && pd.ethMr && pd.ethMr.openMr && pd.ethMr.openMr.label) om = pd.ethMr.openMr.label;
+    if (!om) {
+      var cd = cardData[(ticker || '').toUpperCase()] || {};
+      if (cd.ethMr && cd.ethMr.openMr && cd.ethMr.openMr.label) om = cd.ethMr.openMr.label;
+    }
+    if (om) valStr += '. ' + om;
   } else {
     valStr = formatAnalyzerMrValStr(mr, mrRec);
   }
@@ -7822,7 +7841,8 @@ function buildColCard(ticker, d, strategy, rank, isBestTrade, compact) {
     var supCorner = atSup ? '<span class="mr-at-support-corner" title="At support or 200 SMA"></span>' : '';
     var tip = MR_TILE_DEPTH_TOOLTIP + (extraTip ? ' ' + extraTip : '');
     if (atSup) tip += ' Price at support or 200 SMA (+ dot).';
-    return '<div class="' + cls + '"' + glossAttr(tip) + '>' + supCorner + '<span class="mini-label">MR</span><span class="mini-val">' + inner + '</span></div>';
+    var openLine = mrOpenProvHtml(cardRow.ethMr);
+    return '<div class="' + cls + '"' + glossAttr(tip) + '>' + supCorner + '<span class="mini-label">MR</span><span class="mini-val">' + inner + openLine + '</span></div>';
   }
 
   var criteriaHtml;

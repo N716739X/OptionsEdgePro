@@ -13,6 +13,7 @@
 //   STRIPE_TRADER_ANNUAL_PRICE
 //   MR_TOKEN                          optional shared TradingView webhook (global mr_signals).
 //                                     Per-user tokens live on users.mr_token.
+//   OPEN_MR_DISPLAY_ENABLED           optional; true/1 to show display-only Open MR (default off).
 //   SNAPTRADE_CLIENT_ID               optional; enables brokerage (SnapTrade) when set with:
 //   SNAPTRADE_CONSUMER_KEY            SnapTrade Commercial API credentials (server-only).
 // Optional:
@@ -145,6 +146,12 @@ async function initDB(db) {
     "CREATE TABLE IF NOT EXISTS user_mr_signals (user_id TEXT NOT NULL, ticker TEXT NOT NULL, signal TEXT, mr_value REAL, interval TEXT, source TEXT DEFAULT 'webhook', updated_at INTEGER NOT NULL, bar_key INTEGER, PRIMARY KEY (user_id, ticker))"
   ).run();
   await db.prepare("ALTER TABLE user_mr_signals ADD COLUMN bar_key INTEGER").run().catch(() => {});
+  await db.prepare(
+    "CREATE TABLE IF NOT EXISTS user_mr_open_snap (user_id TEXT NOT NULL, ticker TEXT NOT NULL, session_date TEXT NOT NULL, mr_value REAL NOT NULL, captured_at INTEGER NOT NULL, PRIMARY KEY (user_id, ticker, session_date))"
+  ).run();
+  await db.prepare(
+    "CREATE TABLE IF NOT EXISTS mr_ia_calibration (ticker TEXT NOT NULL, bar_key INTEGER NOT NULL, webhook_mr REAL, computed_mr REAL, abs_diff REAL, computed_at INTEGER NOT NULL, PRIMARY KEY (ticker, bar_key))"
+  ).run();
   // Last good CC / Synth / MSL scores. Created here so a deploy needs no manual migration.
   await db.prepare(
     "CREATE TABLE IF NOT EXISTS score_cache (ticker TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)"
@@ -1252,6 +1259,9 @@ import {
   chainExpirationParam,
 } from './options-expiry-api.mjs';
 export { expiryDisplayBroker, matchApiExpiry, chainExpirationParam } from './options-expiry-api.mjs';
+import { attachOpenMrToScore } from './mr-open-snapshot-worker.mjs';
+import { runIaMrCalibration, MR_IA_CALIB_TICKERS } from './mr-ia-calibration.mjs';
+import { runIaMrCalibrationCron } from './mr-ia-calibration-cron.mjs';
 export {
   MR_4H_CLOSES_ET,
   MR_STALE_MS,
@@ -4610,20 +4620,20 @@ async function handleMrWebhook(req, env, url, ctx) {
     if (scope.scope === 'user') {
       if (one) {
         const row = await env.DB.prepare(
-          "SELECT ticker, signal, mr_value, interval, source, updated_at FROM user_mr_signals WHERE user_id = ? AND ticker = ?"
+          "SELECT ticker, signal, mr_value, interval, source, updated_at, bar_key FROM user_mr_signals WHERE user_id = ? AND ticker = ?"
         ).bind(scope.userId, _normTicker(one)).first();
         return json({ signal: row || null });
       }
       const rows = await env.DB.prepare(
-        "SELECT ticker, signal, mr_value, interval, source, updated_at FROM user_mr_signals WHERE user_id = ? ORDER BY updated_at DESC"
+        "SELECT ticker, signal, mr_value, interval, source, updated_at, bar_key FROM user_mr_signals WHERE user_id = ? ORDER BY updated_at DESC"
       ).bind(scope.userId).all();
       return json({ signals: (rows && rows.results) || [] });
     }
     if (one) {
-      const row = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at FROM mr_signals WHERE ticker = ?").bind(_normTicker(one)).first();
+      const row = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at, bar_key FROM mr_signals WHERE ticker = ?").bind(_normTicker(one)).first();
       return json({ signal: row || null });
     }
-    const rows = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at FROM mr_signals ORDER BY updated_at DESC").all();
+    const rows = await env.DB.prepare("SELECT ticker, signal, mr_value, interval, updated_at, bar_key FROM mr_signals ORDER BY updated_at DESC").all();
     return json({ signals: (rows && rows.results) || [] });
   }
 
@@ -4696,6 +4706,7 @@ async function handleMrUserSignals(req, env) {
         interval: r.interval,
         source: r.source || 'webhook',
         updated_at: r.updatedAt,
+        bar_key: r.barKey != null ? r.barKey : null,
       },
     });
   }
@@ -4708,9 +4719,35 @@ async function handleMrUserSignals(req, env) {
       interval: r.interval,
       source: r.source || 'webhook',
       updated_at: r.updatedAt,
+      bar_key: r.barKey != null ? r.barKey : null,
     };
   });
   return json({ signals });
+}
+
+async function handleMrIaCalibrate(req, env) {
+  const auth = await requireAuth(req, env);
+  if (auth.error) return auth.error;
+  const now = Math.floor(Date.now() / 1000);
+  const decision = accessDecision(auth.user, now);
+  if (!decision.ok || !decision.admin) return json({ error: 'Admin only' }, 403);
+  const url = new URL(req.url);
+  const param = url.searchParams.get('tickers');
+  const tickers = param
+    ? param.split(',').map((t) => t.trim()).filter(Boolean)
+    : MR_IA_CALIB_TICKERS;
+  const mrMap = await loadMrMap(env, auth.user.id);
+  const report = await runIaMrCalibration({
+    tickers,
+    mrMap,
+    env,
+    getJson: async (u) => {
+      const res = await fetch(u);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    },
+  });
+  return json(report);
 }
 
 async function handleMrManual(req, env) {
@@ -4954,9 +4991,15 @@ async function handleScores(req, env) {
 
   // Score allowed tickers with bounded concurrency — each ticker makes several
   // upstream option-chain calls, so scoring all at once can trip the rate limit.
+  async function mrOpenGetJson(url) {
+    return sharedCachedFetch(url);
+  }
+  const scoreNow = Date.now();
   const results = await mapLimit(allowedTickers, 3, async (t) => {
     try {
-      return await withScoreTimeout(scoreTicker(t, env, mrMap[t] || null), t);
+      let row = await withScoreTimeout(scoreTicker(t, env, mrMap[t] || null), t);
+      row = await attachOpenMrToScore(env, authCheck.user.id, t, row, mrMap[t] || null, mrOpenGetJson, scoreNow);
+      return row;
     } catch (e) {
       const msg = e && e.message ? e.message : String(e);
       const recovered = await recoverScoreFromCache(t, env, mrMap[t] || null, msg);
@@ -4982,12 +5025,26 @@ async function cronLoadQuote(ticker, env) {
 
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runHoldingAlertCron(env, {
-      isOptionsMarketHoursCT,
-      loadQuote: cronLoadQuote,
-      loadMrMap,
-      initDB,
-    }));
+    ctx.waitUntil((async () => {
+      await runHoldingAlertCron(env, {
+        isOptionsMarketHoursCT,
+        loadQuote: cronLoadQuote,
+        loadMrMap,
+        initDB,
+      });
+      try {
+        await runIaMrCalibrationCron(env, {
+          initDB,
+          getJson: async (u) => {
+            const r = await fetch(u);
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          },
+        });
+      } catch (e) {
+        console.error('MR IA calibration cron failed:', e && e.message ? e.message : e);
+      }
+    })());
   },
   async fetch(request, env, ctx) {
     try {
@@ -5115,6 +5172,9 @@ export default {
       if (url.pathname === '/api/mr/user' && request.method === 'GET') return await handleMrUserSignals(request, env);
       if (url.pathname === '/api/mr/manual' && request.method === 'POST') return await handleMrManual(request, env);
       if (url.pathname === '/api/mr') return await handleMrWebhook(request, env, url, ctx);
+      if (url.pathname === '/api/admin/mr-ia-calibrate' && request.method === 'GET') {
+        return await handleMrIaCalibrate(request, env);
+      }
 
       if (url.pathname === '/' || url.pathname === '') return await handleProxy(request, env);
 

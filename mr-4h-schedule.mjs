@@ -159,7 +159,7 @@ export function formatMrPendingCt(nowMs) {
 }
 
 /** True if ms is within one minute of an ET 4H bar open (04/08/12/16) or close (08/12/16/20). */
-function alignsToEt4hBoundary(ms) {
+export function alignsToEt4hBoundary(ms) {
   const p = nyDateParts(ms);
   if (p.mi !== 0) return null;
   const opens = [4, 8, 12, 16];

@@ -305,10 +305,11 @@ export const FOUR_H_CANDLE_COUNTBACK = 300;
 /** 1H extended fallback when 4H is sparse — ~120×1H → ~30 4H bars (enough for pivots; 1200 stalled MU scoring). */
 export const FOUR_H_1H_FALLBACK_COUNTBACK = 480;
 
-export async function loadFourHourExtendedCandles(symbol, getJson, env) {
+export async function loadFourHourExtendedCandles(symbol, getJson, env, opts) {
   const sym = String(symbol || '').toUpperCase();
   if (!getJson || !env || !env.MD_TOKEN) return null;
-  const q = `extended=true&countback=${FOUR_H_CANDLE_COUNTBACK}&token=${env.MD_TOKEN}`;
+  const countback = (opts && opts.countback != null) ? Number(opts.countback) : FOUR_H_CANDLE_COUNTBACK;
+  const q = `extended=true&countback=${countback}&token=${env.MD_TOKEN}`;
   const url4h = `https://api.marketdata.app/v1/stocks/candles/4H/${sym}/?${q}`;
   try {
     const raw = await getJson(url4h);
