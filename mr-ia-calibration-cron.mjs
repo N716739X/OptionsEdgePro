@@ -8,6 +8,8 @@ import { loadFourHourExtendedCandles } from './support-resistance.mjs';
 export const MR_IA_CALIB_CRON_TICKER_LIMIT = 5;
 /** Enough for IA_MR_MIN_CLOSES (30) with a small margin; still far below scoring’s 300. */
 export const MR_IA_CALIB_CRON_COUNTBACK = 32;
+/** Hard cap on MarketData candle fetches in one scheduled calibration run. */
+export const MR_IA_CALIB_CRON_MAX_FETCHES = 5;
 
 export const MR_IA_CALIBRATION_DDL = `CREATE TABLE IF NOT EXISTS mr_ia_calibration (
   ticker TEXT NOT NULL,
@@ -92,12 +94,10 @@ export async function persistCalibrationRow(db, row, computedAtMs) {
 
 /**
  * @param {object} env
- * @param {{ initDB: Function, getJson?: Function }} deps
+ * @param {{ getJson?: Function, maxFetches?: number }} deps — no full initDB; schema only via ensureMrIaCalibrationTable
  */
 export async function runIaMrCalibrationCron(env, deps) {
   if (!env?.DB || !env.MD_TOKEN) return { skipped: 'no_db_or_md' };
-  const initDB = deps && deps.initDB;
-  if (initDB) await initDB(env.DB);
   await ensureMrIaCalibrationTable(env.DB);
   const signals = await selectWebhookSignalsForCalibration(env.DB, MR_IA_CALIB_CRON_TICKER_LIMIT);
   if (!signals.length) return { written: 0, tickers: [] };
@@ -107,13 +107,19 @@ export async function runIaMrCalibrationCron(env, deps) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     return res.json();
   });
+  const maxFetches = (deps && deps.maxFetches != null)
+    ? Number(deps.maxFetches)
+    : MR_IA_CALIB_CRON_MAX_FETCHES;
+  let fetchesUsed = 0;
 
   const now = Date.now();
   const written = [];
   for (const sig of signals) {
+    if (fetchesUsed >= maxFetches) break;
     const ticker = sig.ticker;
     let fourHour = null;
     try {
+      fetchesUsed += 1;
       fourHour = await loadFourHourExtendedCandles(ticker, getJson, env, { countback: MR_IA_CALIB_CRON_COUNTBACK });
     } catch (e) { /* skip ticker */ }
     if (!fourHour) continue;

@@ -146,12 +146,7 @@ async function initDB(db) {
     "CREATE TABLE IF NOT EXISTS user_mr_signals (user_id TEXT NOT NULL, ticker TEXT NOT NULL, signal TEXT, mr_value REAL, interval TEXT, source TEXT DEFAULT 'webhook', updated_at INTEGER NOT NULL, bar_key INTEGER, PRIMARY KEY (user_id, ticker))"
   ).run();
   await db.prepare("ALTER TABLE user_mr_signals ADD COLUMN bar_key INTEGER").run().catch(() => {});
-  await db.prepare(
-    "CREATE TABLE IF NOT EXISTS user_mr_open_snap (user_id TEXT NOT NULL, ticker TEXT NOT NULL, session_date TEXT NOT NULL, mr_value REAL NOT NULL, captured_at INTEGER NOT NULL, PRIMARY KEY (user_id, ticker, session_date))"
-  ).run();
-  await db.prepare(
-    "CREATE TABLE IF NOT EXISTS mr_ia_calibration (ticker TEXT NOT NULL, bar_key INTEGER NOT NULL, webhook_mr REAL, computed_mr REAL, abs_diff REAL, computed_at INTEGER NOT NULL, PRIMARY KEY (ticker, bar_key))"
-  ).run();
+  // user_mr_open_snap + mr_ia_calibration: created lazily (open MR worker + calibration cron), not on every request.
   // Last good CC / Synth / MSL scores. Created here so a deploy needs no manual migration.
   await db.prepare(
     "CREATE TABLE IF NOT EXISTS score_cache (ticker TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL)"
@@ -1259,7 +1254,11 @@ import {
   chainExpirationParam,
 } from './options-expiry-api.mjs';
 export { expiryDisplayBroker, matchApiExpiry, chainExpirationParam } from './options-expiry-api.mjs';
-import { attachOpenMrToScore } from './mr-open-snapshot-worker.mjs';
+import {
+  attachOpenMrToScore,
+  createOpenMrCaptureBudget,
+} from './mr-open-snapshot-worker.mjs';
+import { isOpenMrDisplayEnabled } from './open-mr-config.mjs';
 import { runIaMrCalibration, MR_IA_CALIB_TICKERS } from './mr-ia-calibration.mjs';
 import { runIaMrCalibrationCron } from './mr-ia-calibration-cron.mjs';
 export {
@@ -4989,16 +4988,24 @@ async function handleScores(req, env) {
   // Real IA-Mean-Reversion readings for this user (global feed only fills gaps).
   const mrMap = await loadMrMap(env, authCheck.user.id);
 
+  const openMrDisplayOn = isOpenMrDisplayEnabled(env);
+  const openMrCaptureBudget = openMrDisplayOn ? createOpenMrCaptureBudget() : null;
+  let mrOpenGetJson;
+  if (openMrDisplayOn) {
+    mrOpenGetJson = async (url) => sharedCachedFetch(url);
+  }
+
   // Score allowed tickers with bounded concurrency — each ticker makes several
   // upstream option-chain calls, so scoring all at once can trip the rate limit.
-  async function mrOpenGetJson(url) {
-    return sharedCachedFetch(url);
-  }
   const scoreNow = Date.now();
   const results = await mapLimit(allowedTickers, 3, async (t) => {
     try {
       let row = await withScoreTimeout(scoreTicker(t, env, mrMap[t] || null), t);
-      row = await attachOpenMrToScore(env, authCheck.user.id, t, row, mrMap[t] || null, mrOpenGetJson, scoreNow);
+      if (openMrDisplayOn) {
+        row = await attachOpenMrToScore(
+          env, authCheck.user.id, t, row, mrMap[t] || null, mrOpenGetJson, scoreNow, openMrCaptureBudget,
+        );
+      }
       return row;
     } catch (e) {
       const msg = e && e.message ? e.message : String(e);
@@ -5025,16 +5032,15 @@ async function cronLoadQuote(ticker, env) {
 
 export default {
   async scheduled(event, env, ctx) {
+    ctx.waitUntil(runHoldingAlertCron(env, {
+      isOptionsMarketHoursCT,
+      loadQuote: cronLoadQuote,
+      loadMrMap,
+      initDB,
+    }));
     ctx.waitUntil((async () => {
-      await runHoldingAlertCron(env, {
-        isOptionsMarketHoursCT,
-        loadQuote: cronLoadQuote,
-        loadMrMap,
-        initDB,
-      });
       try {
         await runIaMrCalibrationCron(env, {
-          initDB,
           getJson: async (u) => {
             const r = await fetch(u);
             if (!r.ok) throw new Error('HTTP ' + r.status);
