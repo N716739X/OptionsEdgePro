@@ -46,7 +46,7 @@ function mock4hCloses() {
 
 test('attachOpenMrToScore captures once and attaches display payload', async () => {
   const now = nyLocalToUtcMs(2026, 6, 2, 10, 0);
-  const env = { DB: createOpenMrDb(), MD_TOKEN: 'tok' };
+  const env = { DB: createOpenMrDb(), MD_TOKEN: 'tok', OPEN_MR_DISPLAY_ENABLED: 'true' };
   const scoreRow = {
     ticker: 'MU',
     price: 92,
@@ -64,4 +64,12 @@ test('attachOpenMrToScore captures once and attaches display payload', async () 
     assert.match(label, /Open MR/);
     assert.match(label, /provisional/i);
   }
+});
+
+test('attachOpenMrToScore is a no-op when display flag is off', async () => {
+  const now = nyLocalToUtcMs(2026, 6, 2, 10, 0);
+  const env = { DB: createOpenMrDb(), MD_TOKEN: 'tok' };
+  const scoreRow = { ticker: 'MU', price: 92, ethMr: { value: -1.45, source: 'webhook' } };
+  const out = await attachOpenMrToScore(env, 'u1', 'MU', scoreRow, { value: -1.45, source: 'webhook' }, async () => ({}), now);
+  assert.equal(out.ethMr.openMr, undefined);
 });

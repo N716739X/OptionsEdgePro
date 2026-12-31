@@ -13,6 +13,7 @@ import {
   shouldSkipOpenMr,
 } from './mr-open-snapshot.mjs';
 import { loadFourHourExtendedCandles } from './support-resistance.mjs';
+import { isOpenMrDisplayEnabled } from './open-mr-config.mjs';
 
 const OPEN_MR_DDL = `CREATE TABLE IF NOT EXISTS user_mr_open_snap (
   user_id TEXT NOT NULL,
@@ -70,6 +71,7 @@ async function loadFourHourForOpenMr(ticker, env, getJson) {
  * Ensure one open MR per session after cash open; attach display payload to score row ethMr.
  */
 export async function attachOpenMrToScore(env, userId, ticker, scoreRow, mrRecord, getJson, nowMs) {
+  if (!isOpenMrDisplayEnabled(env)) return scoreRow;
   if (!scoreRow || !userId || !Number.isFinite(scoreRow.price)) return scoreRow;
   if (!mrRecord || mrRecord.source === 'manual') return scoreRow;
   const now = nowMs == null ? Date.now() : nowMs;

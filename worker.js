@@ -13,6 +13,7 @@
 //   STRIPE_TRADER_ANNUAL_PRICE
 //   MR_TOKEN                          optional shared TradingView webhook (global mr_signals).
 //                                     Per-user tokens live on users.mr_token.
+//   OPEN_MR_DISPLAY_ENABLED           optional; true/1 to show display-only Open MR (default off).
 //   SNAPTRADE_CLIENT_ID               optional; enables brokerage (SnapTrade) when set with:
 //   SNAPTRADE_CONSUMER_KEY            SnapTrade Commercial API credentials (server-only).
 // Optional:
@@ -147,6 +148,9 @@ async function initDB(db) {
   await db.prepare("ALTER TABLE user_mr_signals ADD COLUMN bar_key INTEGER").run().catch(() => {});
   await db.prepare(
     "CREATE TABLE IF NOT EXISTS user_mr_open_snap (user_id TEXT NOT NULL, ticker TEXT NOT NULL, session_date TEXT NOT NULL, mr_value REAL NOT NULL, captured_at INTEGER NOT NULL, PRIMARY KEY (user_id, ticker, session_date))"
+  ).run();
+  await db.prepare(
+    "CREATE TABLE IF NOT EXISTS mr_ia_calibration (ticker TEXT NOT NULL, bar_key INTEGER NOT NULL, webhook_mr REAL, computed_mr REAL, abs_diff REAL, computed_at INTEGER NOT NULL, PRIMARY KEY (ticker, bar_key))"
   ).run();
   // Last good CC / Synth / MSL scores. Created here so a deploy needs no manual migration.
   await db.prepare(
@@ -1257,6 +1261,7 @@ import {
 export { expiryDisplayBroker, matchApiExpiry, chainExpirationParam } from './options-expiry-api.mjs';
 import { attachOpenMrToScore } from './mr-open-snapshot-worker.mjs';
 import { runIaMrCalibration, MR_IA_CALIB_TICKERS } from './mr-ia-calibration.mjs';
+import { runIaMrCalibrationCron } from './mr-ia-calibration-cron.mjs';
 export {
   MR_4H_CLOSES_ET,
   MR_STALE_MS,
@@ -5020,12 +5025,26 @@ async function cronLoadQuote(ticker, env) {
 
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runHoldingAlertCron(env, {
-      isOptionsMarketHoursCT,
-      loadQuote: cronLoadQuote,
-      loadMrMap,
-      initDB,
-    }));
+    ctx.waitUntil((async () => {
+      await runHoldingAlertCron(env, {
+        isOptionsMarketHoursCT,
+        loadQuote: cronLoadQuote,
+        loadMrMap,
+        initDB,
+      });
+      try {
+        await runIaMrCalibrationCron(env, {
+          initDB,
+          getJson: async (u) => {
+            const r = await fetch(u);
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+          },
+        });
+      } catch (e) {
+        console.error('MR IA calibration cron failed:', e && e.message ? e.message : e);
+      }
+    })());
   },
   async fetch(request, env, ctx) {
     try {

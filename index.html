@@ -4352,7 +4352,9 @@ function mrParts(ticker, value, ctx) {
     tileBand: depth.band, atSupport: atSupport,
   };
 }
+var OPEN_MR_DISPLAY_ENABLED = false;
 function mrOpenProvHtml(ethMr) {
+  if (!OPEN_MR_DISPLAY_ENABLED) return '';
   if (!ethMr || !ethMr.openMr || !ethMr.openMr.label) return '';
   return '<span class="mr-open-prov">' + String(ethMr.openMr.label).replace(/</g, '&lt;') + '</span>';
 }
