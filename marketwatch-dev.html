@@ -17321,7 +17321,10 @@ function mslComputeGrade(pd, callChain, putChain, cIdx, sIdx, bIdx, dte) {
   var callIeGM = mslEvaluateCallIntrinsicExtrinsic(callRatio);
   m.c3 = callIeGM.pass;
   m.callIeWarn = callIeGM.amber;
-  m.c4 = null;
+  var dteN = (dte != null && !isNaN(Number(dte))) ? Number(dte) : null;
+  m.c4 = dteN != null ? dteN >= 365 : null;
+  m.c4Ideal = dteN != null ? dteN >= 540 : null;
+  m.dte = dteN;
   m.c5 = null;
   var atmSl = sameStrikeAtmSynthetic(price, callChain, putChain);
   var slRiskM = (atmSl && atmSl.netDebit != null) ? (atmSl.strike + atmSl.netDebit) : null;
@@ -17831,7 +17834,8 @@ async function gradeMsl() {
     if (um.c3 !== true && um.callRatio != null) sw.push('💡 <strong>Call not near 50/50 (' + fmt(um.callRatio * 100, 0) + '/' + fmt((1 - um.callRatio) * 100, 0) + '):</strong> ' + (um.callRatio > 0.60 ? 'too deep — try a higher strike' : 'not deep enough — try a lower strike') + ' (app picks ' + (rm ? fmtDollar(rm.callStrike) : '—') + ').');
     if (um.c5 !== true && um.netDebitPct != null) sw.push('💡 <strong>Net debit ' + fmt(um.netDebitPct, 1) + '% (> 45%):</strong> the put-spread credit isn\'t offsetting enough of the call cost (sanity cap is ≤45% of price; course MSLs run 24-42%).');
     if (um.c9 !== true && um.premOfPricePct != null) sw.push('💡 <strong>Thin premium credit ' + fmt(um.premOfPricePct, 1) + '% of price (< 6%):</strong> the put spread isn\'t collecting enough income relative to the stock — Laura targets ≥6%.');
-    if (um.c4 !== true) sw.push('💡 <strong>Under 365 DTE:</strong> Laura anchors MSLs in LEAPS — prefer ≥540 days.');
+    if (um.c4 === false && dte != null) sw.push('💡 <strong>Below LEAPS threshold:</strong> ' + dte + ' DTE is under 365-day LEAPS "line in the sand." Laura uses farthest Dec LEAPS — prefer ≥540 (3yr if available).');
+    else if (um.c4 === true && um.c4Ideal === false && dte != null) sw.push('⚠️ <strong>LEAPS but under ideal:</strong> ' + dte + ' DTE qualifies as LEAPS but Laura prefers ≥540 (1.5yr+). Time decay accelerates in the last 90 DTE.');
     var umStructW = um.weighted - (um.c1 === true ? 2 : 0); // structure only — MR not scored
     if (um.t1Pass && umStructW >= 7) sg.push('✅ <strong>Strong structure (' + umStructW + '/8):</strong> both Tier-1 gates pass. Confirm MR on your ETH chart, then enter.');
     else if (um.t1Pass) sg.push('✅ <strong>Tier-1 thesis passes:</strong> credit and risk both clear. Confirm MR on your ETH chart.');
